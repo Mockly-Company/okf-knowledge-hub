@@ -10,6 +10,7 @@ import { RepositoryPicker } from "./RepositoryPicker";
 import { RepositoryPurposePanel } from "./RepositoryPurposePanel";
 import { BoardPicker } from "./BoardPicker";
 import { WorkspaceReview } from "./WorkspaceReview";
+import { WorkspaceConfigurationFlow } from "./WorkspaceConfigurationFlow";
 import { WorkspaceSaveFeedback } from "./WorkspaceSaveFeedback";
 import type { PendingWorkspaceChanges, SaveOutcome } from "./workspace-save";
 import { useWorkspaceEditor } from "./useWorkspaceEditor";
@@ -41,6 +42,8 @@ export function WorkspaceManagementPage({ gateway, titleId = "workspace-manageme
   const [detailError, setDetailError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [configuring, setConfiguring] = useState(false);
+  const [inspectSource, setInspectSource] = useState<WorkspaceSourceRef | null>(null);
   const [pendingSaves, setPendingSaves] = useState<PendingWorkspaceChanges>({ items: [], hasMore: false });
   const [pendingError, setPendingError] = useState<string | null>(null);
   const pendingGeneration = useRef(0);
@@ -68,11 +71,11 @@ export function WorkspaceManagementPage({ gateway, titleId = "workspace-manageme
   useEffect(() => { void loadList(); return () => { listGeneration.current += 1; }; }, [loadList]);
   useEffect(() => { void loadPending(); return () => { pendingGeneration.current += 1; }; }, [loadPending]);
   useEffect(() => { if (selected) void loadDetail(selected); return () => { readGeneration.current += 1; }; }, [selected, loadDetail]);
-  useEffect(() => { setSelected(null); setDetail(null); setEditDialog(null); setReviewing(false); setPendingLeave(null); }, [authorityKey]);
+  useEffect(() => { setSelected(null); setDetail(null); setEditDialog(null); setReviewing(false); setPendingLeave(null); setConfiguring(false); setImporting(false); }, [authorityKey]);
   const changes = editor.state ? summarizeEdit(editor.state) : null;
   const dirty = !!changes && (changes.repositories.length > 0 || changes.projects.length > 0 || changes.defaultProject !== null);
   useEffect(() => dirty ? navigation.register(action => setPendingLeave(() => action)) : undefined, [dirty, navigation]);
-  useEffect(() => { if (editor.state && !dirty && !editDialog && !reviewing && !editor.busy && !editor.locked && !openingEditor) void editor.cancel(); }, [editor.state, dirty, editDialog, reviewing, editor.busy, editor.locked, openingEditor, editor.cancel]);
+  useEffect(() => { if (editor.state?.session.mode === "existing" && !dirty && !editDialog && !reviewing && !editor.busy && !editor.locked && !openingEditor) void editor.cancel(); }, [editor.state, dirty, editDialog, reviewing, editor.busy, editor.locked, openingEditor, editor.cancel]);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
@@ -103,7 +106,7 @@ export function WorkspaceManagementPage({ gateway, titleId = "workspace-manageme
   async function afterOutcome(result: SaveOutcome | null) {
     if (!result) return;
     void loadPending();
-    if (result.status === "saved" && !result.localRegistrationPending) { void loadList(); if (selected) void loadDetail(selected); await Promise.resolve(onRegistrationChange?.()).catch(error => setDetailError(describe(error))); }
+    if (result.status === "saved" && !result.localRegistrationPending) { void loadList(); if (configuring) { setConfiguring(false); choose(result.workspaceId); } else if (selected) void loadDetail(selected); await Promise.resolve(onRegistrationChange?.()).catch(error => setDetailError(describe(error))); }
   }
   async function submitSave() { const result = await editor.save(); if (result) { setReviewing(false); await afterOutcome(result); } }
   async function resolveSave(requestId?: string) { await afterOutcome(await editor.resolveSave(requestId)); }
@@ -119,8 +122,9 @@ export function WorkspaceManagementPage({ gateway, titleId = "workspace-manageme
   function back() { readGeneration.current += 1; setSelected(null); setDetail(null); setDetailError(null); }
   function choose(id: string) { readGeneration.current += 1; setDetail(null); setDetailError(null); setSelected(id); }
   function openRepository(source: WorkspaceSourceRef) { void gateway.openRepository(source).catch(error => setDetailError(describe(error))); }
+  const feedback = <><WorkspaceSaveFeedback outcome={editor.saveOutcome} busy={editor.busy} onResolve={() => void resolveSave(editor.saveOutcome?.requestId)} onClose={() => requestLeave(() => { setConfiguring(false); })} />{configuring && editor.saveOutcome?.status === "conflict" && editor.state && <Button variant="secondary" onClick={()=>{setInspectSource(editor.state!.session.source);setImporting(true);}}>기존 설정 확인</Button>}</>;
   return <div className="workspace-management">
-    {selected ? <WorkspaceDetail result={detail} title={list?.workspaces.find(item => item.id === selected)?.title ?? "워크스페이스"} titleId={titleId} refreshing={refreshing} error={detailError} onBack={() => requestLeave(back)} onRefresh={() => void loadDetail(selected)} onOpen={openRepository} editor={editor.state ? { state: editor.state, dispatch: editor.dispatch } : undefined} editingBusy={editor.busy || editor.locked} actions={detail?.status === "live" ? { onAddRepository: () => void openEditor("repositories"), onEditRepository: id => void openEditor("purposes", id), onEditBoards: () => void openEditor("boards"), onDefaultProject: id => void setDefault(id) } : undefined} /> : <>
+    {configuring && editor.state ? <WorkspaceConfigurationFlow editor={editor} gateway={gateway} authorityKey={authorityKey} titleId={titleId} onCancel={() => requestLeave(() => {setConfiguring(false);back();})} onReview={() => void submitSave()} feedback={feedback} /> : selected ? <WorkspaceDetail result={detail} title={list?.workspaces.find(item => item.id === selected)?.title ?? "워크스페이스"} titleId={titleId} refreshing={refreshing} error={detailError} onBack={() => requestLeave(back)} onRefresh={() => void loadDetail(selected)} onOpen={openRepository} editor={editor.state ? { state: editor.state, dispatch: editor.dispatch } : undefined} editingBusy={editor.busy || editor.locked} actions={detail?.status === "live" ? { onAddRepository: () => void openEditor("repositories"), onEditRepository: id => void openEditor("purposes", id), onEditBoards: () => void openEditor("boards"), onDefaultProject: id => void setDefault(id) } : undefined} /> : <>
       <PageHeader title="Workspaces" titleId={titleId} actions={<><IconButton label="새로고침" disabled={loading} onClick={() => void loadList()}><RefreshCw aria-hidden="true" /></IconButton><Button variant="ghost" onClick={() => setImporting(true)}>저장소에서 가져오기</Button></>} />
       {loading && <p role="status">워크스페이스를 불러오는 중…</p>}
       {listError && <p role="alert">{listError}</p>}
@@ -130,9 +134,9 @@ export function WorkspaceManagementPage({ gateway, titleId = "workspace-manageme
       {list && !listError && !list.legacyError && !list.workspaces.length && <p>등록된 워크스페이스가 없어요.</p>}
       {!!list?.workspaces.length && <ul className="workspace-management-rows">{list.workspaces.map(item => <li key={item.id} className="workspace-management-list-row"><Button variant="ghost" className="workspace-management-list-button" onClick={() => choose(item.id)}><span className="truncate">{item.title ?? item.source?.fullName ?? "워크스페이스"}</span></Button>{item.error && <p role="alert">{item.error.message}</p>}</li>)}</ul>}
     </>}
-    {editor.error && !editDialog && <p role="alert">{editor.error}</p>}
-    <WorkspaceSaveFeedback outcome={editor.saveOutcome} busy={editor.busy} onResolve={() => void resolveSave(editor.saveOutcome?.requestId)} onClose={() => requestLeave(() => {})} />
-    {dirty && editor.state && !editDialog && !editor.locked && <div className="workspace-picker-footer workspace-flow-actions"><Button variant="secondary" onClick={() => requestLeave(() => {})}>취소</Button><Button loading={editor.busy} disabled={!canReviewEdit(editor.state)} onClick={() => void openReview()}>변경 저장</Button></div>}
+    {editor.error && !editDialog && !configuring && <p role="alert">{editor.error}</p>}
+    {!configuring && feedback}
+    {dirty && editor.state && !configuring && !editDialog && !editor.locked && <div className="workspace-picker-footer workspace-flow-actions"><Button variant="secondary" onClick={() => requestLeave(() => {})}>취소</Button><Button loading={editor.busy} disabled={!canReviewEdit(editor.state)} onClick={() => void openReview()}>변경 저장</Button></div>}
     <Dialog open={editDialog !== null && editor.state !== null} onOpenChange={open => { if (!open) cancelDialog(); }}><DialogContent className="workspace-edit-dialog"><DialogHeader><DialogTitle>{editDialog?.kind === "boards" ? "프로젝트 보드 편집" : editDialog?.kind === "repositories" ? "저장소 선택" : "저장소 편집"}</DialogTitle><DialogCloseButton label="편집 닫기" /></DialogHeader><DialogBody className="workspace-edit-dialog-body">
       {editor.error && <p role="alert">{editor.error}</p>}
       {editor.state && editDialog?.kind === "repositories" && <RepositoryPicker gateway={gateway} state={editor.state} authorityKey={authorityKey} dispatch={editor.dispatch} submitting={editor.busy} onCancel={cancelDialog} onNext={() => void choosePurposes()} />}
@@ -141,6 +145,6 @@ export function WorkspaceManagementPage({ gateway, titleId = "workspace-manageme
     </DialogBody></DialogContent></Dialog>
     <Dialog open={reviewing && editor.state !== null && editor.preview !== null} onOpenChange={open => { if (!open && !editor.busy) closeReview(); }}><DialogContent className="workspace-review-dialog" onEscapeKeyDown={event => { if (editor.busy) event.preventDefault(); }} onInteractOutside={event => { if (editor.busy) event.preventDefault(); }}><DialogHeader><DialogTitle>변경 내용 확인</DialogTitle><DialogCloseButton label="확인 닫기" disabled={editor.busy} /></DialogHeader><DialogBody>{editor.state && editor.preview && <WorkspaceReview state={editor.state} preview={editor.preview} />}</DialogBody><DialogFooter><Button variant="secondary" disabled={editor.busy} onClick={closeReview}>취소</Button><Button loading={editor.busy} onClick={() => void submitSave()}>저장</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={pendingLeave !== null} onOpenChange={open => { if (!open) setPendingLeave(null); }}><DialogContent><DialogHeader><DialogTitle>{editor.locked ? "저장 결과 확인을 나갈까요?" : "변경 내용을 버릴까요?"}</DialogTitle></DialogHeader>{editor.locked && <DialogBody>요청한 변경은 취소되지 않아요.</DialogBody>}<DialogFooter><Button variant="secondary" onClick={() => setPendingLeave(null)}>{editor.locked ? "계속 확인" : "계속 편집"}</Button><Button variant="destructive" onClick={() => { const action = pendingLeave; setPendingLeave(null); void editor.cancel(); action?.(); }}>{editor.locked ? "나가기" : "버리기"}</Button></DialogFooter></DialogContent></Dialog>
-    <WorkspaceImportDialog open={importing} onOpenChange={setImporting} gateway={gateway} onRegistered={() => { setImporting(false); void loadList(); void Promise.resolve(onRegistrationChange?.()).catch(error => setListError(describe(error))); }} />
+    <WorkspaceImportDialog open={importing} initialSource={inspectSource} onOpenChange={open=>{setImporting(open);if(!open)setInspectSource(null);}} gateway={gateway} setupError={editor.error} onSetup={configuring ? undefined : async(source,name,signal)=>{ const state=await editor.begin({mode:"new",source,name});if(!state)return false;if(signal.aborted){await editor.cancel();return false;}setConfiguring(true);setImporting(false);return true; }} onRegistered={result => { setImporting(false);setInspectSource(null);if(configuring){void editor.cancel();setConfiguring(false);choose(result.workspace.id);}void loadList(); void Promise.resolve(onRegistrationChange?.()).catch(error => setListError(describe(error))); }} />
   </div>;
 }

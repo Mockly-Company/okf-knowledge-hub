@@ -6,11 +6,12 @@ import { FakeWorkspaceManagementGateway, managementDefinition, managementSource 
 import { withAppProviders } from "./decorators/AppProviders";
 import { PageStoryFrame } from "./decorators/PageStoryFrame";
 
-function ProductSettings({ empty = false, saveScenario = "saved" }: { empty?: boolean; saveScenario?: "saved" | "unknown" }) {
+function ProductSettings({ empty = false, missingSettings = false, saveScenario = "saved" }: { empty?: boolean; missingSettings?: boolean; saveScenario?: "saved" | "unknown" }) {
   const gateway = useMemo(() => {
     const api = new FakeWorkspaceManagementGateway();
     api.saveScenario = saveScenario;
     if (empty) api.workspaces = { workspaces: [], legacyError: null };
+    if (missingSettings) api.preview = {previewId:null,expiresAtUnix:null,requiresForkConfirmation:false,lookup:{status:"missing",provenance:managementDefinition.provenance}};
     const code = { key: "application", label: "Application", github: { id: "R_CODE", full_name: "example-team/application" }, roles: ["frontend" as const, "backend" as const] };
     const projects = [{ id: "P0", owner: "example-team", number: 1, scope: "organization" as const }, { id: "P1", owner: "example-team", number: 2, scope: "organization" as const }];
     if (api.readResult.status === "live") api.readResult = { status: "live", detail: { ...api.readResult.detail, workspace: { ...structuredClone(managementDefinition), registrationRequired: false, codeRepositories: [code], projects, projectTitles: { P0: "제품 개발", P1: "운영 개선" }, defaultProjectId: "P0" } } };
@@ -24,7 +25,7 @@ function ProductSettings({ empty = false, saveScenario = "saved" }: { empty?: bo
       for (const [parent, paths] of [[".", ["docs", "src", "tests"]], ["docs", Array.from({ length: 30 }, (_, i) => `docs/section-${String(i).padStart(2, "0")}`)], ["src", []], ["tests", []]] as Array<[string, string[]]>) api.folderPages.set(`${id}:${parent}:`, { repository: ref, parent, commit: "a".repeat(40), nodes: paths.map(path => ({ path, name: path.split("/").at(-1)! })), hasMore: false, continuation: null, truncated: false, recursiveFallback: false });
     }
     return api;
-  }, [empty, saveScenario]);
+  }, [empty, missingSettings, saveScenario]);
   return <PageStoryFrame><SettingsPage workspaceManagementGateway={gateway} buildInfoGateway={{ getBuildInfo: async () => ({ mode: "development", branch: "fixture", commit: "fixture", dirty: false, credentialBackend: "isolated fixture" }) }} /></PageStoryFrame>;
 }
 const meta = { id: "workspace-management-product", title: "화면/워크스페이스 관리", component: ProductSettings, parameters: { layout: "fullscreen" }, decorators: [withAppProviders({ router: { initialEntries: ["/settings?category=workspaces"] } })], args: { empty: false } } satisfies Meta<typeof ProductSettings>;
@@ -32,6 +33,23 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 export const Connected: Story = {};
 export const Empty: Story = { args: { empty: true } };
+export const CreationTest: Story = {args:{empty:true,missingSettings:true},tags:["!dev","!autodocs"],play:async({canvasElement})=>{
+  const canvas=within(canvasElement),page=within(canvasElement.ownerDocument.body);
+  await userEvent.click(await canvas.findByRole("button",{name:"저장소에서 가져오기"}));
+  const dialog=await page.findByRole("dialog");
+  await userEvent.click(await within(dialog).findByRole("button",{name:managementSource.fullName}));
+  await userEvent.type(await within(dialog).findByRole("textbox",{name:"워크스페이스 이름"}),"Product Team");
+  await userEvent.click(within(dialog).getByRole("button",{name:"다음"}));
+  await userEvent.click(await canvas.findByRole("checkbox",{name:managementSource.fullName}));
+  await userEvent.click(canvas.getByRole("button",{name:"다음"}));
+  const document=await canvas.findByRole("checkbox",{name:"문서"});await expect(document).not.toBeChecked();
+  await userEvent.click(document);await canvas.findByRole("checkbox",{name:"docs"});
+  await waitFor(()=>expect(canvas.getByRole("button",{name:"다음"})).toBeEnabled());await userEvent.click(canvas.getByRole("button",{name:"다음"}));
+  await canvas.findByRole("heading",{level:1,name:"프로젝트 보드 선택"});await waitFor(()=>expect(canvas.getByRole("button",{name:"다음"})).toBeEnabled());
+  await userEvent.click(canvas.getByRole("button",{name:"다음"}));await canvas.findByRole("heading",{level:1,name:"확인"});
+  const connect=canvas.getByRole("button",{name:"연결"});await expect(connect.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight);
+  await userEvent.click(connect);await expect(await canvas.findByRole("heading",{level:1,name:"Product Team"})).toBeVisible();
+}};
 export const DetailEditingTest: Story = {
   tags: ["!dev", "!autodocs"],
   play: async ({ canvas, canvasElement }) => {

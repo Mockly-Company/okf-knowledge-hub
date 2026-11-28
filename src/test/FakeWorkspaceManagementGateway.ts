@@ -22,7 +22,7 @@ export const managementPreview: RegistrationPreview = {
 export class FakeWorkspaceManagementGateway implements WorkspaceManagementGateway {
   saveScenario: "saved" | "unknown" | "conflict" | "local_failure" = "saved";
   private preparedChanges = new Map<string, WorkspaceChangePreview>();
-  private savedChanges = new Map<string, { preview: WorkspaceChangePreview; result: SaveOutcome }>();
+  private savedChanges = new Map<string, { preview: WorkspaceChangePreview; result: SaveOutcome; workspaceName: string }>();
   async listPendingChanges(): Promise<PendingWorkspaceChanges> {
     this.calls.push({ action: "pendingChanges", input: null });
     return { items: [...this.savedChanges.entries()].filter(([, record]) => record.result.status === "unknown" || (record.result.status === "saved" && record.result.localRegistrationPending)).map(([requestId, record]) => ({ requestId, workspaceId: record.preview.workspaceId, source: record.preview.source })), hasMore: false };
@@ -32,8 +32,9 @@ export class FakeWorkspaceManagementGateway implements WorkspaceManagementGatewa
     const previous = this.savedChanges.get(requestId); if (previous) { if (previous.preview.previewId !== previewId) throw new Error("request identity conflict"); return structuredClone(previous.result); }
     const preview = this.preparedChanges.get(previewId); if (!preview || this.nowUnix() >= preview.expiresAtUnix) throw new Error("preview expired");
     const result: SaveOutcome = this.saveScenario === "unknown" ? { status: "unknown", requestId, error: null } : this.saveScenario === "conflict" ? { status: "conflict", requestId, message: "다른 변경이 먼저 반영됐어요." } : { status: "saved", requestId, workspaceId: preview.workspaceId, commit: "c".repeat(40), localRegistrationPending: this.saveScenario === "local_failure", error: null };
-    this.savedChanges.set(requestId, { preview: structuredClone(preview), result });
-    if (result.status === "saved" && !result.localRegistrationPending) this.acceptSaved(preview);
+    const workspaceName = this.editSessions.get(preview.draftId)!.workspaceName;
+    this.savedChanges.set(requestId, { preview: structuredClone(preview), result, workspaceName });
+    if (result.status === "saved" && !result.localRegistrationPending) this.acceptSaved(preview,workspaceName);
     return structuredClone(result);
   }
   async resolveChange(requestId: string): Promise<SaveOutcome> {
@@ -41,12 +42,12 @@ export class FakeWorkspaceManagementGateway implements WorkspaceManagementGatewa
     const record = this.savedChanges.get(requestId); if (!record) throw new Error("save request missing");
     if (record.result.status !== "unknown" && record.result.status !== "saved") return structuredClone(record.result);
     record.result = { status: "saved", requestId, workspaceId: record.preview.workspaceId, commit: "c".repeat(40), localRegistrationPending: false, error: null };
-    this.acceptSaved(record.preview); return structuredClone(record.result);
+    this.acceptSaved(record.preview,record.workspaceName); return structuredClone(record.result);
   }
-  private acceptSaved(preview: WorkspaceChangePreview) {
+  private acceptSaved(preview: WorkspaceChangePreview, workspaceName: string) {
     const before = this.readResult.status === "live" ? this.readResult.detail.workspace : managementDefinition;
     const documents = preview.draft.repositories.filter(row => row.uses.includes("document"));
-    const workspace: SharedWorkspaceDefinition = { ...structuredClone(before), id: preview.workspaceId, sourceRepository: preview.source, documentRepositories: documents.map(row => ({ repository: row.repository, rules: row.folderRules })), docsRepository: documents[0].repository, documentRoots: documents[0].folderRules.filter(rule => rule.action === "include").map(rule => rule.path), codeRepositories: preview.draft.repositories.filter(row => row.uses.includes("code")).flatMap(row => row.codeEntries.length ? row.codeEntries : [{ key: row.repository.id, label: row.repository.full_name, github: row.repository, roles: [] }]), projects: preview.draft.projects, projectTitles: { ...before.projectTitles, ...Object.fromEntries(this.projectPage.items.map(p => [p.id,p.title])) }, defaultProjectId: preview.draft.defaultProjectId, provenance: { ...before.provenance, commit: "c".repeat(40) }, configFingerprint: "e".repeat(64), targetFingerprint: "f".repeat(64), registrationRequired: false };
+    const workspace: SharedWorkspaceDefinition = { ...structuredClone(before), id: preview.workspaceId, name: workspaceName, sourceRepository: preview.source, documentRepositories: documents.map(row => ({ repository: row.repository, rules: row.folderRules })), docsRepository: documents[0].repository, documentRoots: documents[0].folderRules.filter(rule => rule.action === "include").map(rule => rule.path), codeRepositories: preview.draft.repositories.filter(row => row.uses.includes("code")).flatMap(row => row.codeEntries.length ? row.codeEntries : [{ key: row.repository.id, label: row.repository.full_name, github: row.repository, roles: [] }]), projects: preview.draft.projects, projectTitles: { ...before.projectTitles, ...Object.fromEntries(this.projectPage.items.map(p => [p.id,p.title])) }, defaultProjectId: preview.draft.defaultProjectId, provenance: { ...before.provenance, commit: "c".repeat(40) }, configFingerprint: "e".repeat(64), targetFingerprint: "f".repeat(64), registrationRequired: false };
     this.readResult = { status: "live", detail: { workspace, registration: { workspaceId: workspace.id, source: workspace.sourceRepository, acceptedCommit: workspace.provenance.commit, acceptedConfigFingerprint: workspace.configFingerprint, acceptedTargetFingerprint: workspace.targetFingerprint, legacyIds: [] } } };
     this.editDraftFixture = { workspaceId: workspace.id, baseCommit: workspace.provenance.commit, draft: structuredClone(preview.draft) };
     if (!this.workspaces.workspaces.some(item => item.id === workspace.id)) this.workspaces.workspaces.push({ id: workspace.id, title: workspace.name, source: workspace.sourceRepository, status: "live", error: null });

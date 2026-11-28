@@ -290,23 +290,14 @@ pub(crate) async fn begin_workspace_edit_inner(
             }
         }
         WorkspaceEditTarget::New { source, name } => {
-            match crate::workspace::shared_read::read_shared_workspace(github, &source, None)
-                .await?
-            {
-                crate::workspace::shared::SharedWorkspaceLookup::Missing { provenance } => {
-                    services.workspace_edits.begin_new(
-                        authority,
-                        provenance.source,
-                        name,
-                        provenance.commit,
-                        provenance.branch,
-                    )
-                }
-                _ => Err(AppError::new(
-                    ErrorCode::WorkspaceInvalid,
-                    "설정 파일이 없는 저장소에서만 새 구성을 시작할 수 있어요.",
-                )),
-            }
+            crate::workspace::definition_setup::begin(
+                github,
+                &services.workspace_edits,
+                authority,
+                source,
+                name,
+            )
+            .await
         }
     }
 }

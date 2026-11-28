@@ -23,6 +23,7 @@ describe("WorkspaceConfigurationFlow", () => {
     fireEvent.click(screen.getByRole("button", { name: "다음" }));
     await screen.findByRole("heading", { level: 1, name: "저장소 용도" });
     await screen.findByRole("checkbox", { name: "docs" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "다음" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "다음" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: "제품 보드 · example-team #3" }));
     fireEvent.click(screen.getByRole("button", { name: "제품 보드 기본으로 설정" }));

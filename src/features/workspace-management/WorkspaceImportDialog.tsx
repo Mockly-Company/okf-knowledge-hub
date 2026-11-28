@@ -12,6 +12,9 @@ export interface WorkspaceImportDialogProps {
   onOpenChange(open: boolean): void;
   gateway: WorkspaceManagementGateway;
   onRegistered(detail: ManagedWorkspaceDetail): void;
+  onSetup?(source: WorkspaceSourceRef, name: string, signal: AbortSignal): Promise<boolean>;
+  setupError?: string | null;
+  initialSource?: WorkspaceSourceRef | null;
 }
 
 function message(error: unknown): string {
@@ -23,8 +26,11 @@ function code(error: unknown): string | null {
   return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : null;
 }
 
-export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistered }: WorkspaceImportDialogProps) {
+export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistered, onSetup, setupError, initialSource }: WorkspaceImportDialogProps) {
   const referenceId = useId();
+  const nameId = useId();
+  const [setupName, setSetupName] = useState("");
+  const setupController = useRef<AbortController | null>(null);
   const [reference, setReference] = useState("");
   const [repositories, setRepositories] = useState<GithubRepositorySummary[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
@@ -51,9 +57,11 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
     generation.current += 1;
     operation.current = false;
     if (open) {
+      setSetupName("");
       setReference(""); setPreview(null); setError(null); setNeedsRefresh(false); setBusy(false);
       setRepositories([]); setCatalogLoading(true); setCatalogError(null);
       selectedSource.current = null;
+      if (initialSource) void inspect(initialSource);
       void (async () => {
         let cursor: string | undefined;
         const seen = new Set<string>();
@@ -73,6 +81,7 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
       })();
     }
     return () => {
+      setupController.current?.abort();
       mounted = false;
       isOpen.current = false;
       generation.current += 1;
@@ -80,9 +89,10 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
       previewId.current = null;
       if (id) void gateway.cancelRegistration(id).catch(() => {});
     };
-  }, [open, gateway]);
+  }, [open, gateway, initialSource?.repositoryId, initialSource?.fullName]);
 
   function close() {
+    setupController.current?.abort();
     generation.current += 1; isOpen.current = false; operation.current = false;
     cancelPreview(); onOpenChange(false);
   }
@@ -123,12 +133,20 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
       }
     } finally { if (isOpen.current && current === generation.current) { operation.current = false; setBusy(false); } }
   }
+  async function beginSetup() {
+    if (operation.current || !onSetup || preview?.lookup.status !== "missing" || !setupName.trim()) return;
+    const controller = new AbortController(); setupController.current = controller;
+    const current = ++generation.current; operation.current = true; setBusy(true); setError(null);
+    try { const accepted = await onSetup(preview.lookup.provenance.source, setupName.trim(), controller.signal); if (accepted && !controller.signal.aborted) close(); }
+    catch (failure) { if (!controller.signal.aborted && isOpen.current && current === generation.current) setError(message(failure)); }
+    finally { if (isOpen.current && current === generation.current) { operation.current = false; setBusy(false); } }
+  }
 
   const workspace = preview?.lookup.status === "found" ? preview.lookup.workspace : null;
   const filtered = repositories.filter(repository => repository.fullName.toLowerCase().includes(reference.toLowerCase()));
   return <Dialog open={open} onOpenChange={next => next ? onOpenChange(true) : close()}>
     <DialogContent size="wide" aria-describedby={undefined} className="workspace-import-dialog">
-      <DialogHeader><DialogTitle>워크스페이스 가져오기</DialogTitle><DialogCloseButton label="닫기" /></DialogHeader>
+      <DialogHeader><DialogTitle>{preview?.lookup.status === "missing" && onSetup ? "워크스페이스 만들기" : "워크스페이스 가져오기"}</DialogTitle><DialogCloseButton label="닫기" /></DialogHeader>
       <DialogBody className="workspace-import-body">
         {!preview && <>
           <form onSubmit={event => { event.preventDefault(); void inspect(); }} className="grid gap-[var(--space-2)]">
@@ -136,7 +154,7 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
             <div className="flex gap-[var(--space-2)]"><Input id={referenceId} value={reference} disabled={busy} onChange={event => setReference(event.target.value)} autoComplete="off" /><Button type="submit" variant="secondary" disabled={busy || !reference.trim()}>확인</Button></div>
           </form>
           {catalogError && <p role="alert" className="text-[var(--color-text-muted)]">{catalogError}</p>}
-          <ul aria-label="저장소" className="m-0 list-none p-0">
+          <ul aria-label="저장소" tabIndex={0} className="workspace-import-catalog">
             {filtered.map(repository => <li key={repository.id} className="border-b border-[var(--color-border)] last:border-b-0"><Button variant="ghost" disabled={busy} className="w-full justify-start" onClick={() => void inspect({ repositoryId: repository.id, fullName: repository.fullName })}><span className="truncate" title={repository.fullName}>{repository.fullName}</span></Button></li>)}
           </ul>
           {catalogLoading && <p role="status">저장소를 불러오는 중…</p>}
@@ -152,7 +170,7 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
           </dl>
           {workspace.targetAccess.filter(target => !target.available).map(target => <p role="alert" key={target.target}>{target.target}: {target.error?.message ?? "접근할 수 없어요."}</p>)}
         </section>}
-        {preview?.lookup.status === "missing" && <p role="alert">설정 파일이 없어요.</p>}
+        {preview?.lookup.status === "missing" && (onSetup ? <div className="grid gap-[var(--space-3)]"><p className="m-0 break-all text-[var(--color-text-muted)]">{preview.lookup.provenance.source.fullName}</p><label htmlFor={nameId} className="font-[number:var(--font-weight-control)]">워크스페이스 이름</label><Input id={nameId} value={setupName} disabled={busy} maxLength={200} onChange={event=>setSetupName(event.target.value)} autoComplete="off" />{setupError && <p role="alert">{setupError}</p>}</div> : <p role="alert">설정 파일이 없어요.</p>)}
         {preview?.lookup.status === "empty_repository" && <p role="alert">저장소를 먼저 초기화해 주세요.</p>}
         {preview?.lookup.status === "invalid" && <div role="alert"><p>설정 형식을 확인해 주세요.</p><ul>{preview.lookup.diagnostics.map(item => <li key={item.path}>{item.message}</li>)}</ul></div>}
         {preview?.lookup.status === "unavailable" && <p role="alert">{preview.lookup.error.message}</p>}
@@ -162,6 +180,7 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
       <DialogFooter>
         {preview && <Button variant="ghost" disabled={busy} onClick={() => { generation.current += 1; cancelPreview(); setPreview(null); setError(null); setNeedsRefresh(false); }}>다른 저장소 선택</Button>}
         <Button variant="secondary" onClick={close}>취소</Button>
+        {preview?.lookup.status === "missing" && onSetup && <Button loading={busy} disabled={!setupName.trim() || new TextEncoder().encode(setupName.trim()).length > 200} onClick={() => void beginSetup()}>다음</Button>}
         {needsRefresh ? <Button disabled={busy} onClick={() => void inspect(selectedSource.current ?? undefined)}>다시 확인</Button> : workspace && <Button disabled={busy || !preview?.previewId} onClick={() => void confirm()}>{preview?.requiresForkConfirmation ? "대상을 확인하고 등록" : "등록"}</Button>}
       </DialogFooter>
     </DialogContent>

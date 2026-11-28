@@ -204,3 +204,5 @@
 .workspace-save-feedback > div { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-3); }
 .workspace-pending-saves { list-style: none; margin: var(--space-4) 0; padding: 0; max-height: 15rem; overflow-y: auto; }
 .workspace-pending-saves li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding-block: var(--space-2); }
+.workspace-import-catalog { margin: 0; list-style: none; padding: 0; max-height: min(24rem, 40dvh); overflow-y: auto; }
+.workspace-import-catalog button { height: 48px; }

@@ -3,6 +3,7 @@ pub mod definition_edit;
 mod definition_payload;
 pub mod definition_apply;
 pub mod definition_save;
+pub mod definition_setup;
 mod diagnostics;
 mod initialization;
 mod inspection;
