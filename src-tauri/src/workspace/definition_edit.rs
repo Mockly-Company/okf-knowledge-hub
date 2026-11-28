@@ -80,10 +80,16 @@ pub struct WorkspaceChangePreview {
     pub source: WorkspaceSourceRef,
     pub base_commit: String,
     pub expires_at_unix: i64,
+    pub base_branch: String,
     pub proposed_digest: String,
     pub schema_version_change: Option<SchemaVersionChange>,
     pub initial_draft: WorkspaceEditDraft,
     pub draft: WorkspaceEditDraft,
+}
+pub(crate) struct WriteReservation {
+    pub preview: WorkspaceChangePreview,
+    pub payload: String,
+    pub base_config_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -104,6 +110,8 @@ struct PendingEdit {
     // service must patch this original, not reconstruct YAML from display rows.
     _baseline_yaml: Option<String>,
     preview: Option<(WorkspaceChangePreview, String)>,
+    base_branch: String,
+    saving: Option<Uuid>,
 }
 pub struct WorkspaceEditSessions {
     clock: Arc<dyn Clock>,
@@ -278,6 +286,71 @@ impl WorkspaceEditDraft {
 }
 
 impl WorkspaceEditSessions {
+    pub(crate) fn reserve_write(
+        &self,
+        id: Uuid,
+        authority: RegistrationAuthority,
+        request: Uuid,
+    ) -> Result<WriteReservation, AppError> {
+        let payload = self.prepared_payload(id, authority)?;
+        let mut sessions = self.sessions.lock().map_err(|_| stale())?;
+        let pending = sessions
+            .values_mut()
+            .find(|pending| {
+                pending.authority == authority
+                    && pending
+                        .preview
+                        .as_ref()
+                        .is_some_and(|(preview, _)| preview.preview_id == id)
+            })
+            .ok_or_else(stale)?;
+        if pending.saving.is_some() || request.is_nil() {
+            return Err(stale());
+        }
+        let preview = pending.preview.as_ref().ok_or_else(stale)?.0.clone();
+        if self.clock.now_unix() >= preview.expires_at_unix {
+            return Err(stale());
+        }
+        pending.saving = Some(request);
+        Ok(WriteReservation {
+            preview,
+            payload,
+            base_config_fingerprint: pending.session.base_config_fingerprint.clone(),
+        })
+    }
+    pub(crate) fn check_reserved(
+        &self,
+        id: Uuid,
+        authority: RegistrationAuthority,
+        request: Uuid,
+    ) -> Result<(), AppError> {
+        self.prepared_payload(id, authority)?;
+        let sessions = self.sessions.lock().map_err(|_| stale())?;
+        if !sessions.values().any(|pending| {
+            pending.authority == authority
+                && pending.saving == Some(request)
+                && pending
+                    .preview
+                    .as_ref()
+                    .is_some_and(|(preview, _)| preview.preview_id == id)
+        }) {
+            return Err(stale());
+        }
+        Ok(())
+    }
+    pub(crate) fn release_request(
+        &self,
+        authority: RegistrationAuthority,
+        request: Uuid,
+    ) -> Result<(), AppError> {
+        for pending in self.sessions.lock().map_err(|_| stale())?.values_mut() {
+            if pending.authority == authority && pending.saving == Some(request) {
+                pending.saving = None;
+                pending.preview = None;
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn prepare(
         &self,
         id: Uuid,
@@ -287,7 +360,8 @@ impl WorkspaceEditSessions {
         let mut sessions = self.sessions.lock().map_err(|_| stale())?;
         let pending = sessions.get_mut(&id).ok_or_else(stale)?;
         let now = self.clock.now_unix();
-        if pending.authority != authority
+        if pending.saving.is_some()
+            || pending.authority != authority
             || now < 0
             || now >= pending.session.expires_at_unix
             || pending.session.revision != revision
@@ -321,6 +395,7 @@ impl WorkspaceEditSessions {
             mode: pending.session.mode,
             source: pending.session.source.clone(),
             base_commit: pending.session.base_commit.clone(),
+            base_branch: pending.base_branch.clone(),
             expires_at_unix: pending
                 .session
                 .expires_at_unix
@@ -415,6 +490,7 @@ impl WorkspaceEditSessions {
                 draft,
             },
             Some(baseline_yaml),
+            workspace.provenance.branch.clone(),
         )
     }
     pub(crate) fn begin_new(
@@ -423,6 +499,7 @@ impl WorkspaceEditSessions {
         source: WorkspaceSourceRef,
         name: String,
         base_commit: String,
+        base_branch: String,
     ) -> Result<WorkspaceEditSession, AppError> {
         if name.trim().is_empty() || name.len() > 200 {
             return Err(invalid("워크스페이스 이름을 확인해 주세요."));
@@ -443,6 +520,7 @@ impl WorkspaceEditSessions {
                 draft: Default::default(),
             },
             None,
+            base_branch,
         )
     }
     fn insert(
@@ -450,13 +528,16 @@ impl WorkspaceEditSessions {
         authority: RegistrationAuthority,
         mut session: WorkspaceEditSession,
         baseline_yaml: Option<String>,
+        base_branch: String,
     ) -> Result<WorkspaceEditSession, AppError> {
         let now = self.clock.now_unix();
         session.expires_at_unix = now
             .checked_add(TTL_SECONDS)
             .filter(|_| now >= 0)
             .ok_or_else(stale)?;
-        if session.base_commit.len() != 40
+        if base_branch.is_empty()
+            || base_branch.chars().any(char::is_control)
+            || session.base_commit.len() != 40
             || !session.base_commit.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err(invalid("기준 커밋을 확인해 주세요."));
@@ -475,6 +556,8 @@ impl WorkspaceEditSessions {
                 session: session.clone(),
                 _baseline_yaml: baseline_yaml,
                 preview: None,
+                base_branch,
+                saving: None,
             },
         );
         Ok(session)
@@ -509,19 +592,25 @@ impl WorkspaceEditSessions {
         revision: u64,
         mut draft: WorkspaceEditDraft,
     ) -> Result<WorkspaceEditSession, AppError> {
-        let result = self.access(id, authority, |session| {
-            if session.revision != revision {
-                return Err(stale());
-            }
-            draft.normalize(&session.initial_draft)?;
-            let next = session.revision.checked_add(1).ok_or_else(stale)?;
-            session.draft = draft;
-            session.revision = next;
-            Ok(session.clone())
-        })?;
-        if let Some(pending) = self.sessions.lock().map_err(|_| stale())?.get_mut(&id) {
-            pending.preview = None;
+        let mut sessions = self.sessions.lock().map_err(|_| stale())?;
+        let pending = sessions.get_mut(&id).ok_or_else(stale)?;
+        if pending.authority != authority
+            || pending.saving.is_some()
+            || self.clock.now_unix() < 0
+            || self.clock.now_unix() >= pending.session.expires_at_unix
+        {
+            return Err(stale());
         }
+        let session = &mut pending.session;
+        if session.revision != revision {
+            return Err(stale());
+        }
+        draft.normalize(&session.initial_draft)?;
+        let next = session.revision.checked_add(1).ok_or_else(stale)?;
+        session.draft = draft;
+        session.revision = next;
+        let result = session.clone();
+        pending.preview = None;
         Ok(result)
     }
     pub(crate) fn cancel(
@@ -529,13 +618,17 @@ impl WorkspaceEditSessions {
         id: Uuid,
         authority: RegistrationAuthority,
     ) -> Result<bool, AppError> {
-        self.access(id, authority, |_| Ok(()))?;
-        Ok(self
-            .sessions
-            .lock()
-            .map_err(|_| stale())?
-            .remove(&id)
-            .is_some())
+        let mut sessions = self.sessions.lock().map_err(|_| stale())?;
+        let pending = sessions.get(&id).ok_or_else(stale)?;
+        let now = self.clock.now_unix();
+        if pending.authority != authority
+            || pending.saving.is_some()
+            || now < 0
+            || now >= pending.session.expires_at_unix
+        {
+            return Err(stale());
+        }
+        Ok(sessions.remove(&id).is_some())
     }
 }
 
@@ -565,7 +658,13 @@ mod tests {
         let clock = Arc::new(TestClock(AtomicI64::new(1000)));
         let store = WorkspaceEditSessions::new(clock.clone());
         let session = store
-            .begin_new(authority(), source(), "Team".into(), "a".repeat(40))
+            .begin_new(
+                authority(),
+                source(),
+                "Team".into(),
+                "a".repeat(40),
+                "main".into(),
+            )
             .unwrap();
         (store, clock, session)
     }
@@ -612,6 +711,7 @@ mod tests {
         assert_eq!(preview.draft, session.draft);
         assert_eq!(preview.initial_draft, session.initial_draft);
         let public = serde_json::to_value(&preview).unwrap();
+        assert_eq!(public["baseBranch"], "main");
         assert_eq!(
             public["schemaVersionChange"],
             serde_json::json!({"from": 1, "to": 2})
@@ -629,6 +729,67 @@ mod tests {
         assert!(store
             .prepared_payload(preview.preview_id, authority())
             .is_err());
+    }
+    #[test]
+    fn write_reservation_freezes_changes_until_a_known_result() {
+        let store = WorkspaceEditSessions::default();
+        let mut session = store
+            .begin_existing(authority(), &resolved(), original_yaml().into())
+            .unwrap();
+        session.draft.repositories[0]
+            .folder_rules
+            .push(FolderScopeRule {
+                path: "docs/new".into(),
+                action: FolderScopeAction::Exclude,
+                extra: Default::default(),
+            });
+        session = store
+            .update(session.draft_id, authority(), 0, session.draft)
+            .unwrap();
+        let preview = store
+            .prepare(session.draft_id, authority(), session.revision)
+            .unwrap();
+        let request = Uuid::new_v4();
+        let lease = store
+            .reserve_write(preview.preview_id, authority(), request)
+            .unwrap();
+        assert_eq!(lease.preview.preview_id, preview.preview_id);
+        assert_eq!(
+            lease.payload,
+            store
+                .prepared_payload(preview.preview_id, authority())
+                .unwrap()
+        );
+        assert!(store
+            .update(
+                session.draft_id,
+                authority(),
+                session.revision,
+                session.draft.clone()
+            )
+            .is_err());
+        assert!(store
+            .prepare(session.draft_id, authority(), session.revision)
+            .is_err());
+        assert!(store.cancel(session.draft_id, authority()).is_err());
+        store
+            .check_reserved(preview.preview_id, authority(), request)
+            .unwrap();
+        assert!(store
+            .check_reserved(preview.preview_id, authority(), Uuid::new_v4())
+            .is_err());
+        store.release_request(authority(), request).unwrap();
+        assert!(store
+            .prepared_payload(preview.preview_id, authority())
+            .is_err());
+        assert!(store
+            .update(
+                session.draft_id,
+                authority(),
+                session.revision,
+                session.draft
+            )
+            .is_ok());
     }
     #[test]
     fn preview_rejects_incomplete_choices_and_is_account_expiry_cancel_bound() {
@@ -732,13 +893,25 @@ mod tests {
         assert!(store.read(session.draft_id, changed).is_err());
         assert!(store.read(session.draft_id, authority()).is_err());
         let next = store
-            .begin_new(authority(), source(), "Team".into(), "a".repeat(40))
+            .begin_new(
+                authority(),
+                source(),
+                "Team".into(),
+                "a".repeat(40),
+                "main".into(),
+            )
             .unwrap();
         clock.0.store(1600, Ordering::SeqCst);
         assert!(store.read(next.draft_id, authority()).is_err());
         clock.0.store(1700, Ordering::SeqCst);
         let next = store
-            .begin_new(authority(), source(), "Team".into(), "a".repeat(40))
+            .begin_new(
+                authority(),
+                source(),
+                "Team".into(),
+                "a".repeat(40),
+                "main".into(),
+            )
             .unwrap();
         assert!(store.cancel(next.draft_id, authority()).unwrap());
         assert!(store.read(next.draft_id, authority()).is_err());

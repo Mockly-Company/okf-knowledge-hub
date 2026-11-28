@@ -198,3 +198,9 @@
   .workspace-purpose-back { display: inline-flex; align-self: flex-start; padding-inline: 0; }
 }
 .workspace-summary-before .workspace-summary-scope, .workspace-summary-after .workspace-summary-scope { color: inherit; }
+.workspace-save-success { margin-block: var(--space-4); color: var(--color-success); }
+.workspace-save-feedback { margin-top: var(--space-4); padding: var(--space-4); background: var(--color-warning-soft); border-radius: var(--radius-md); }
+.workspace-save-feedback p { margin: 0; }
+.workspace-save-feedback > div { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-3); }
+.workspace-pending-saves { list-style: none; margin: var(--space-4) 0; padding: 0; max-height: 15rem; overflow-y: auto; }
+.workspace-pending-saves li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding-block: var(--space-2); }

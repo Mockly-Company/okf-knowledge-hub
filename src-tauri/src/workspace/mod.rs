@@ -1,10 +1,13 @@
 mod contract;
 pub mod definition_edit;
 mod definition_payload;
+pub mod definition_apply;
+pub mod definition_save;
 mod diagnostics;
 mod initialization;
 mod inspection;
 pub mod management;
+pub mod management_journal;
 pub mod model;
 mod path_safety;
 mod references;

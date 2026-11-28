@@ -29,6 +29,7 @@ export interface WorkspaceEditSession {
 export interface WorkspaceChangePreview {
   previewId: string; draftId: string; revision: number; workspaceId: string;
   mode: "existing" | "new"; source: WorkspaceSourceRef; baseCommit: string;
+  baseBranch: string;
   expiresAtUnix: number; proposedDigest: string;
   schemaVersionChange: { from: number; to: number } | null;
   initialDraft: WorkspaceEditDraft; draft: WorkspaceEditDraft;

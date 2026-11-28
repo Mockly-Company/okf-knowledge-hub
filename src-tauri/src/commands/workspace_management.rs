@@ -11,8 +11,130 @@ use crate::workspace::management::{
 use crate::workspace::project_catalog::{ProjectCandidatePage, ProjectCandidateRequest};
 use crate::workspace::repository_catalog::{FolderPage, FolderRequest};
 use crate::workspace::shared::WorkspaceSourceRef;
+use crate::workspace::{
+    definition_apply::{SaveContext, SaveOutcome},
+    management_journal::SaveJournal,
+};
 use tauri::State;
 use uuid::Uuid;
+
+fn save_journal(services: &AppServices) -> CommandResult<SaveJournal> {
+    let path = services
+        .workspace_save_journal_path
+        .clone()
+        .ok_or_else(|| {
+            AppError::new(
+                ErrorCode::LocalSettingsUnavailable,
+                "저장 작업을 안전하게 기록할 위치를 확인하지 못했어요.",
+            )
+        })?;
+    Ok(SaveJournal { path })
+}
+pub(crate) async fn apply_workspace_change_inner(
+    services: &AppServices,
+    preview_id: Uuid,
+    request_id: Uuid,
+    confirmed: bool,
+) -> CommandResult<SaveOutcome> {
+    let _access = services.acquire_authenticated_command().await?;
+    let _transition = services.initialization_contexts.lock_mutation().await;
+    let authority = registration_authority(services).await?;
+    let journal = save_journal(services)?;
+    let github = services
+        .github
+        .as_ref()
+        .ok_or_else(authentication_required)?;
+    crate::workspace::definition_apply::apply(
+        &SaveContext {
+            github,
+            edits: &services.workspace_edits,
+            journal: &journal,
+            registry: services.local_settings.workspace_registry(),
+        },
+        authority,
+        preview_id,
+        request_id,
+        confirmed,
+    )
+    .await
+}
+pub(crate) async fn resolve_workspace_change_inner(
+    services: &AppServices,
+    request_id: Uuid,
+) -> CommandResult<SaveOutcome> {
+    let _access = services.acquire_authenticated_command().await?;
+    let _transition = services.initialization_contexts.lock_mutation().await;
+    let authority = registration_authority(services).await?;
+    let journal = save_journal(services)?;
+    let github = services
+        .github
+        .as_ref()
+        .ok_or_else(authentication_required)?;
+    crate::workspace::definition_apply::resolve(
+        &SaveContext {
+            github,
+            edits: &services.workspace_edits,
+            journal: &journal,
+            registry: services.local_settings.workspace_registry(),
+        },
+        authority,
+        request_id,
+    )
+    .await
+}
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingWorkspaceChange {
+    request_id: Uuid,
+    workspace_id: Uuid,
+    source: WorkspaceSourceRef,
+}
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingWorkspaceChanges {
+    items: Vec<PendingWorkspaceChange>,
+    has_more: bool,
+}
+pub(crate) async fn list_pending_workspace_changes_inner(
+    services: &AppServices,
+) -> CommandResult<PendingWorkspaceChanges> {
+    let _access = services.acquire_authenticated_command().await?;
+    let authority = registration_authority(services).await?;
+    let records = save_journal(services)?.pending(authority.account_id)?;
+    Ok(PendingWorkspaceChanges {
+        has_more: false,
+        items: records
+            .into_iter()
+            .map(|(request_id, record)| PendingWorkspaceChange {
+                request_id,
+                workspace_id: record.binding.workspace_id,
+                source: record.binding.source,
+            })
+            .collect(),
+    })
+}
+#[tauri::command]
+pub async fn apply_workspace_change(
+    state: State<'_, AppServices>,
+    preview_id: Uuid,
+    request_id: Uuid,
+    confirmed: bool,
+) -> CommandResult<SaveOutcome> {
+    apply_workspace_change_inner(&state, preview_id, request_id, confirmed).await
+}
+#[tauri::command]
+pub async fn resolve_workspace_change(
+    state: State<'_, AppServices>,
+    request_id: Uuid,
+) -> CommandResult<SaveOutcome> {
+    resolve_workspace_change_inner(&state, request_id).await
+}
+#[tauri::command]
+pub async fn list_pending_workspace_changes(
+    state: State<'_, AppServices>,
+) -> CommandResult<PendingWorkspaceChanges> {
+    list_pending_workspace_changes_inner(&state).await
+}
 
 pub(crate) async fn prepare_workspace_change_inner(
     services: &AppServices,
@@ -171,9 +293,15 @@ pub(crate) async fn begin_workspace_edit_inner(
             match crate::workspace::shared_read::read_shared_workspace(github, &source, None)
                 .await?
             {
-                crate::workspace::shared::SharedWorkspaceLookup::Missing { provenance } => services
-                    .workspace_edits
-                    .begin_new(authority, provenance.source, name, provenance.commit),
+                crate::workspace::shared::SharedWorkspaceLookup::Missing { provenance } => {
+                    services.workspace_edits.begin_new(
+                        authority,
+                        provenance.source,
+                        name,
+                        provenance.commit,
+                        provenance.branch,
+                    )
+                }
                 _ => Err(AppError::new(
                     ErrorCode::WorkspaceInvalid,
                     "설정 파일이 없는 저장소에서만 새 구성을 시작할 수 있어요.",
@@ -424,6 +552,23 @@ mod tests {
     #[tokio::test]
     async fn unauthenticated_registration_commands_do_not_lookup_or_persist() {
         let services = AppServices::new(LocalSettingsService::new(RejectWrites));
+        assert_eq!(
+            apply_workspace_change_inner(&services, Uuid::new_v4(), Uuid::new_v4(), true)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::ReauthenticationRequired
+        );
+        assert_eq!(
+            resolve_workspace_change_inner(&services, Uuid::new_v4())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::ReauthenticationRequired
+        );
+        assert!(list_pending_workspace_changes_inner(&services)
+            .await
+            .is_err());
         assert_eq!(
             prepare_workspace_change_inner(&services, Uuid::new_v4(), 0)
                 .await

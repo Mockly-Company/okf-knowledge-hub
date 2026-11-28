@@ -1,4 +1,5 @@
 import type { WorkspaceManagementGateway } from "@/features/workspace-management/WorkspaceManagementGateway";
+import type { PendingWorkspaceChanges, SaveOutcome } from "@/features/workspace-management/workspace-save";
 import type { WorkspaceChangePreview, WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget } from "@/features/workspace-management/workspace-edit";
 import type { FolderPage, FolderRequest, ProjectCandidate, ProjectCandidatePage, ProjectCandidateRequest } from "@/features/workspace-management/model";
 import type { ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationConfirmation, RegistrationPreview, RepositoryPage, SharedWorkspaceDefinition, WorkspaceSourceRef } from "@/features/workspace-management/model";
@@ -19,11 +20,43 @@ export const managementPreview: RegistrationPreview = {
 };
 
 export class FakeWorkspaceManagementGateway implements WorkspaceManagementGateway {
+  saveScenario: "saved" | "unknown" | "conflict" | "local_failure" = "saved";
+  private preparedChanges = new Map<string, WorkspaceChangePreview>();
+  private savedChanges = new Map<string, { preview: WorkspaceChangePreview; result: SaveOutcome }>();
+  async listPendingChanges(): Promise<PendingWorkspaceChanges> {
+    this.calls.push({ action: "pendingChanges", input: null });
+    return { items: [...this.savedChanges.entries()].filter(([, record]) => record.result.status === "unknown" || (record.result.status === "saved" && record.result.localRegistrationPending)).map(([requestId, record]) => ({ requestId, workspaceId: record.preview.workspaceId, source: record.preview.source })), hasMore: false };
+  }
+  async applyChange(previewId: string, requestId: string): Promise<SaveOutcome> {
+    this.calls.push({ action: "applyChange", input: { previewId, requestId } });
+    const previous = this.savedChanges.get(requestId); if (previous) { if (previous.preview.previewId !== previewId) throw new Error("request identity conflict"); return structuredClone(previous.result); }
+    const preview = this.preparedChanges.get(previewId); if (!preview || this.nowUnix() >= preview.expiresAtUnix) throw new Error("preview expired");
+    const result: SaveOutcome = this.saveScenario === "unknown" ? { status: "unknown", requestId, error: null } : this.saveScenario === "conflict" ? { status: "conflict", requestId, message: "다른 변경이 먼저 반영됐어요." } : { status: "saved", requestId, workspaceId: preview.workspaceId, commit: "c".repeat(40), localRegistrationPending: this.saveScenario === "local_failure", error: null };
+    this.savedChanges.set(requestId, { preview: structuredClone(preview), result });
+    if (result.status === "saved" && !result.localRegistrationPending) this.acceptSaved(preview);
+    return structuredClone(result);
+  }
+  async resolveChange(requestId: string): Promise<SaveOutcome> {
+    this.calls.push({ action: "resolveChange", input: requestId });
+    const record = this.savedChanges.get(requestId); if (!record) throw new Error("save request missing");
+    if (record.result.status !== "unknown" && record.result.status !== "saved") return structuredClone(record.result);
+    record.result = { status: "saved", requestId, workspaceId: record.preview.workspaceId, commit: "c".repeat(40), localRegistrationPending: false, error: null };
+    this.acceptSaved(record.preview); return structuredClone(record.result);
+  }
+  private acceptSaved(preview: WorkspaceChangePreview) {
+    const before = this.readResult.status === "live" ? this.readResult.detail.workspace : managementDefinition;
+    const documents = preview.draft.repositories.filter(row => row.uses.includes("document"));
+    const workspace: SharedWorkspaceDefinition = { ...structuredClone(before), id: preview.workspaceId, sourceRepository: preview.source, documentRepositories: documents.map(row => ({ repository: row.repository, rules: row.folderRules })), docsRepository: documents[0].repository, documentRoots: documents[0].folderRules.filter(rule => rule.action === "include").map(rule => rule.path), codeRepositories: preview.draft.repositories.filter(row => row.uses.includes("code")).flatMap(row => row.codeEntries.length ? row.codeEntries : [{ key: row.repository.id, label: row.repository.full_name, github: row.repository, roles: [] }]), projects: preview.draft.projects, projectTitles: { ...before.projectTitles, ...Object.fromEntries(this.projectPage.items.map(p => [p.id,p.title])) }, defaultProjectId: preview.draft.defaultProjectId, provenance: { ...before.provenance, commit: "c".repeat(40) }, configFingerprint: "e".repeat(64), targetFingerprint: "f".repeat(64), registrationRequired: false };
+    this.readResult = { status: "live", detail: { workspace, registration: { workspaceId: workspace.id, source: workspace.sourceRepository, acceptedCommit: workspace.provenance.commit, acceptedConfigFingerprint: workspace.configFingerprint, acceptedTargetFingerprint: workspace.targetFingerprint, legacyIds: [] } } };
+    this.editDraftFixture = { workspaceId: workspace.id, baseCommit: workspace.provenance.commit, draft: structuredClone(preview.draft) };
+    if (!this.workspaces.workspaces.some(item => item.id === workspace.id)) this.workspaces.workspaces.push({ id: workspace.id, title: workspace.name, source: workspace.sourceRepository, status: "live", error: null });
+  }
   async prepareChange(draftId: string, revision: number): Promise<WorkspaceChangePreview> {
     const session = await this.readEdit(draftId);
     this.calls.push({ action: "prepareChange", input: { draftId, revision } });
     if (session.revision !== revision) throw new Error("edit session conflict");
-    return { previewId: `preview-${draftId}-${revision}`, draftId, revision, workspaceId: session.workspaceId, mode: session.mode, source: session.source, baseCommit: session.baseCommit, expiresAtUnix: session.expiresAtUnix, proposedDigest: "d".repeat(64), schemaVersionChange: null, initialDraft: structuredClone(session.initialDraft), draft: structuredClone(session.draft) };
+    const preview = { previewId: `preview-${draftId}-${revision}`, draftId, revision, workspaceId: session.workspaceId, mode: session.mode, source: session.source, baseCommit: session.baseCommit, baseBranch: managementDefinition.provenance.branch, expiresAtUnix: session.expiresAtUnix, proposedDigest: "d".repeat(64), schemaVersionChange: null, initialDraft: structuredClone(session.initialDraft), draft: structuredClone(session.draft) };
+    this.preparedChanges.set(preview.previewId,preview); return structuredClone(preview);
   }
   projectPage: ProjectCandidatePage = { items: [], hasMore: false, continuation: null, truncated: false };
   projectResolutions = new Map<string, ProjectCandidate>();

@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { WorkspaceManagementGateway } from "@/features/workspace-management/WorkspaceManagementGateway";
+import type { PendingWorkspaceChanges, SaveOutcome } from "@/features/workspace-management/workspace-save";
 import type { WorkspaceChangePreview, WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget } from "@/features/workspace-management/workspace-edit";
 import type { FolderPage, FolderRequest, ProjectCandidate, ProjectCandidatePage, ProjectCandidateRequest } from "@/features/workspace-management/model";
 import type { ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationConfirmation, RegistrationPreview, RepositoryPage, WorkspaceSourceRef } from "@/features/workspace-management/model";
@@ -13,6 +14,9 @@ const invokeDesktop: InvokeWorkspaceManagement = async <T>(command: string, args
 };
 
 export class TauriWorkspaceManagementGateway implements WorkspaceManagementGateway {
+  applyChange(previewId: string, requestId: string): Promise<SaveOutcome> { return this.invokeCommand("apply_workspace_change", { previewId, requestId, confirmed: true }); }
+  resolveChange(requestId: string): Promise<SaveOutcome> { return this.invokeCommand("resolve_workspace_change", { requestId }); }
+  listPendingChanges(): Promise<PendingWorkspaceChanges> { return this.invokeCommand("list_pending_workspace_changes"); }
   prepareChange(draftId: string, revision: number): Promise<WorkspaceChangePreview> { return this.invokeCommand("prepare_workspace_change", { draftId, revision }); }
   listProjectCandidates(draftId: string, continuation?: string): Promise<ProjectCandidatePage> { return this.invokeCommand("list_workspace_project_candidates", { draftId, continuation: continuation ?? null }); }
   resolveProjectCandidate(draftId: string, request: ProjectCandidateRequest): Promise<ProjectCandidate> { return this.invokeCommand("resolve_workspace_project_candidate", { draftId, request }); }

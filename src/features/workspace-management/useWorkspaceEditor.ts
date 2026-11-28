@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorkspaceManagementGateway } from "./WorkspaceManagementGateway";
 import { createEditState, sameEditContent, workspaceEditReducer, type WorkspaceChangePreview, type WorkspaceEditAction, type WorkspaceEditState, type WorkspaceEditTarget } from "./workspace-edit";
+import { unresolvedSave, type SaveOutcome } from "./workspace-save";
+import type { WorkspaceError } from "./model";
 
 const describe = (error: unknown) => error !== null && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : "편집 내용을 확인하지 못했어요.";
 export function useWorkspaceEditor(gateway: WorkspaceManagementGateway, authorityKey: string) {
   const [state, setState] = useState<WorkspaceEditState | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<WorkspaceChangePreview | null>(null);
+  const [preview, setPreviewState] = useState<WorkspaceChangePreview | null>(null);
+  const [saveOutcome, setOutcomeState] = useState<SaveOutcome | null>(null);
+  const previewRef = useRef<WorkspaceChangePreview | null>(null), outcomeRef = useRef<SaveOutcome | null>(null), writeInFlight = useRef(false);
+  const activeRequest = useRef<{ previewId: string; requestId: string } | null>(null);
+  const setPreview = useCallback((value: WorkspaceChangePreview | null) => { previewRef.current = value; setPreviewState(value); }, []);
+  const setOutcome = useCallback((value: SaveOutcome | null) => { outcomeRef.current = value; setOutcomeState(value); }, []);
   const current = useRef<WorkspaceEditState | null>(null), generation = useRef(0), operation = useRef(false), authority = useRef(authorityKey);
   authority.current = authorityKey;
   const replace = useCallback((value: WorkspaceEditState | null) => { current.current = value; setState(value); }, []);
-  const dispatch = useCallback((action: WorkspaceEditAction) => { if (current.current) { const next = workspaceEditReducer(current.current, action); if (JSON.stringify(next.draft) !== JSON.stringify(current.current.draft)) setPreview(null); replace(next); } }, [replace]);
+  const dispatch = useCallback((action: WorkspaceEditAction) => { if (writeInFlight.current || unresolvedSave(outcomeRef.current)) return; if (current.current) { const next = workspaceEditReducer(current.current, action); if (JSON.stringify(next.draft) !== JSON.stringify(current.current.draft)) setPreview(null); replace(next); } }, [replace, setPreview]);
   useEffect(() => {
-    generation.current++; current.current = null; setState(null); operation.current = false; setBusy(false); setError(null); setPreview(null);
+    generation.current++; current.current = null; setState(null); operation.current = false; setBusy(false); setError(null); setPreview(null); setOutcome(null); writeInFlight.current = false; activeRequest.current = null;
     return () => {
       generation.current++;
       const id = current.current?.session.draftId;
@@ -27,7 +34,7 @@ export function useWorkspaceEditor(gateway: WorkspaceManagementGateway, authorit
       if (same && active.status === "active" && active.authorityKey === authorityKey && Date.now() / 1000 < active.session.expiresAtUnix) return active;
       setError("현재 편집을 마친 뒤 다시 열어 주세요."); return null;
     }
-    operation.current = true; setBusy(true); setError(null); setPreview(null);
+    operation.current = true; setBusy(true); setError(null); setPreview(null); setOutcome(null);
     const epoch = generation.current;
     try {
       const session = await gateway.beginEdit(target);
@@ -38,7 +45,7 @@ export function useWorkspaceEditor(gateway: WorkspaceManagementGateway, authorit
   }, [gateway, authorityKey, replace]);
   const sync = useCallback(async () => {
     const before = current.current;
-    if (!before || before.status !== "active" || before.authorityKey !== authorityKey || operation.current) return false;
+    if (!before || before.status !== "active" || before.authorityKey !== authorityKey || operation.current || unresolvedSave(outcomeRef.current)) return false;
     operation.current = true; setBusy(true); setError(null); setPreview(null);
     const epoch = generation.current, sent = structuredClone(before.draft);
     try {
@@ -55,10 +62,12 @@ export function useWorkspaceEditor(gateway: WorkspaceManagementGateway, authorit
   }, [gateway, authorityKey, replace]);
   const cancel = useCallback(async () => {
     const id = current.current?.session.draftId;
-    generation.current++; operation.current = false; replace(null); setBusy(false); setError(null); setPreview(null);
+    generation.current++; operation.current = false; replace(null); setBusy(false); setError(null); setPreview(null); setOutcome(null); writeInFlight.current = false; activeRequest.current = null;
     if (id) await gateway.cancelEdit(id).catch(() => {});
   }, [gateway, replace]);
   const prepare = useCallback(async () => {
+    if (writeInFlight.current || unresolvedSave(outcomeRef.current)) return false;
+    setOutcome(null); activeRequest.current = null;
     setPreview(null);
     if (!await sync()) return false;
     const before = current.current;
@@ -75,5 +84,34 @@ export function useWorkspaceEditor(gateway: WorkspaceManagementGateway, authorit
     finally { if (epoch === generation.current) { operation.current = false; setBusy(false); } }
   }, [sync, gateway, authorityKey]);
   const dismissPreview = useCallback(async () => { setPreview(null); return sync(); }, [sync]);
-  return { state, dispatch, begin, sync, cancel, prepare, preview, dismissPreview, busy, error };
+  const acceptOutcome = useCallback((result: SaveOutcome, requestId: string) => {
+    if (result.requestId !== requestId || !["saved","unknown","conflict","denied","failed"].includes(result.status)) throw new Error("저장 결과의 요청 번호를 확인하지 못했어요.");
+    if (result.status === "saved" && (!/^[a-f\d]{40}$/i.test(result.commit) || !result.workspaceId || (activeRequest.current?.requestId === requestId && current.current?.session.workspaceId !== result.workspaceId))) throw new Error("저장 결과의 대상을 확인하지 못했어요.");
+    if (result.status === "saved" && !result.localRegistrationPending) {
+      if (activeRequest.current?.requestId === requestId) { const id = current.current?.session.draftId; replace(null); setPreview(null); activeRequest.current = null; if (id) void gateway.cancelEdit(id).catch(() => {}); }
+      setError(null);
+    } else if (["conflict","denied","failed"].includes(result.status)) { setPreview(null); activeRequest.current = null; }
+    setOutcome(result); return result;
+  }, [gateway, replace, setPreview, setOutcome]);
+  const save = useCallback(async (): Promise<SaveOutcome | null> => {
+    const prepared = previewRef.current, latest = current.current;
+    if (!prepared || !latest || operation.current || writeInFlight.current || unresolvedSave(outcomeRef.current) || prepared.expiresAtUnix <= Date.now() / 1000 || prepared.revision !== latest.session.revision || !sameEditContent(prepared.draft,latest.draft)) return null;
+    const requestId = activeRequest.current?.previewId === prepared.previewId ? activeRequest.current.requestId : crypto.randomUUID();
+    activeRequest.current = { previewId: prepared.previewId, requestId };
+    operation.current = true; writeInFlight.current = true; setBusy(true); setError(null);
+    const epoch = generation.current;
+    try { const result = await gateway.applyChange(prepared.previewId,requestId); if (epoch !== generation.current || authority.current !== authorityKey) return null; return acceptOutcome(result,requestId); }
+    catch (failure) { if (epoch !== generation.current) return null; const error: WorkspaceError = { code: "save_result_unknown", message: describe(failure), recovery: null, details: {} }; return acceptOutcome({status:"unknown",requestId,error},requestId); }
+    finally { if (epoch === generation.current) {operation.current = false;writeInFlight.current = false;setBusy(false);} }
+  }, [gateway,authorityKey,acceptOutcome]);
+  const resolveSave = useCallback(async (requestedId?: string): Promise<SaveOutcome | null> => {
+    const requestId = requestedId ?? activeRequest.current?.requestId;
+    if (!requestId || operation.current) return null;
+    operation.current = true; writeInFlight.current = true; setBusy(true); setError(null);
+    const epoch = generation.current;
+    try { const result = await gateway.resolveChange(requestId); if (epoch !== generation.current || authority.current !== authorityKey) return null; return acceptOutcome(result,requestId); }
+    catch (failure) { if (epoch !== generation.current) return null; const error: WorkspaceError = {code:"save_result_unknown",message:describe(failure),recovery:null,details:{}}; setOutcome({status:"unknown",requestId,error}); return outcomeRef.current; }
+    finally { if (epoch === generation.current) {operation.current = false;writeInFlight.current = false;setBusy(false);} }
+  }, [gateway,authorityKey,acceptOutcome,setOutcome]);
+  return { state, dispatch, begin, sync, cancel, prepare, preview, dismissPreview, save, resolveSave, saveOutcome, locked: writeInFlight.current || unresolvedSave(saveOutcome), busy, error };
 }

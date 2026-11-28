@@ -29,6 +29,7 @@ pub struct AppServices {
     pub(crate) workspace_edits: crate::workspace::definition_edit::WorkspaceEditSessions,
     pub(crate) workspace_repository_catalog:
         crate::workspace::repository_catalog::RepositoryCatalog,
+    pub(crate) workspace_save_journal_path: Option<PathBuf>,
     pub local_settings: LocalSettingsService,
     pub(crate) document_runtime: DocumentRuntime,
     pub(crate) document_cache_root: PathBuf,
@@ -824,6 +825,7 @@ impl AppServices {
         Self {
             workspace_edits: Default::default(),
             workspace_repository_catalog: Default::default(),
+            workspace_save_journal_path: None,
             auth: None,
             github: None,
             repository_git: Arc::new(Git2RepositoryAdapter),
@@ -863,6 +865,7 @@ impl AppServices {
             auth: Some(auth),
             workspace_edits: Default::default(),
             workspace_repository_catalog: Default::default(),
+            workspace_save_journal_path: None,
             github: Some(github),
             repository_git: Arc::new(Git2RepositoryAdapter),
             initialization_previews: Arc::new(PreviewRegistry::default()),
@@ -899,6 +902,9 @@ impl AppServices {
         draft_root: PathBuf,
     ) -> Self {
         self.document_runtime = runtime;
+        self.workspace_save_journal_path = cache_root
+            .parent()
+            .map(|root| root.join("workspace-changes.sqlite3"));
         self.document_cache_root = cache_root;
         self.document_drafts = DraftManager::new(draft_root);
         self.document_sessions = DocumentCommandSessionRegistry::default();

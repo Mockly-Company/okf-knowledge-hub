@@ -6,9 +6,10 @@ import { FakeWorkspaceManagementGateway, managementDefinition, managementSource 
 import { withAppProviders } from "./decorators/AppProviders";
 import { PageStoryFrame } from "./decorators/PageStoryFrame";
 
-function ProductSettings({ empty = false }: { empty?: boolean }) {
+function ProductSettings({ empty = false, saveScenario = "saved" }: { empty?: boolean; saveScenario?: "saved" | "unknown" }) {
   const gateway = useMemo(() => {
     const api = new FakeWorkspaceManagementGateway();
+    api.saveScenario = saveScenario;
     if (empty) api.workspaces = { workspaces: [], legacyError: null };
     const code = { key: "application", label: "Application", github: { id: "R_CODE", full_name: "example-team/application" }, roles: ["frontend" as const, "backend" as const] };
     const projects = [{ id: "P0", owner: "example-team", number: 1, scope: "organization" as const }, { id: "P1", owner: "example-team", number: 2, scope: "organization" as const }];
@@ -23,7 +24,7 @@ function ProductSettings({ empty = false }: { empty?: boolean }) {
       for (const [parent, paths] of [[".", ["docs", "src", "tests"]], ["docs", Array.from({ length: 30 }, (_, i) => `docs/section-${String(i).padStart(2, "0")}`)], ["src", []], ["tests", []]] as Array<[string, string[]]>) api.folderPages.set(`${id}:${parent}:`, { repository: ref, parent, commit: "a".repeat(40), nodes: paths.map(path => ({ path, name: path.split("/").at(-1)! })), hasMore: false, continuation: null, truncated: false, recursiveFallback: false });
     }
     return api;
-  }, [empty]);
+  }, [empty, saveScenario]);
   return <PageStoryFrame><SettingsPage workspaceManagementGateway={gateway} buildInfoGateway={{ getBuildInfo: async () => ({ mode: "development", branch: "fixture", commit: "fixture", dirty: false, credentialBackend: "isolated fixture" }) }} /></PageStoryFrame>;
 }
 const meta = { id: "workspace-management-product", title: "화면/워크스페이스 관리", component: ProductSettings, parameters: { layout: "fullscreen" }, decorators: [withAppProviders({ router: { initialEntries: ["/settings?category=workspaces"] } })], args: { empty: false } } satisfies Meta<typeof ProductSettings>;
@@ -71,3 +72,28 @@ export const DetailEditingTest: Story = {
     await expect(within(dialog).getByRole("heading", { name: "기본 보드" })).toBeVisible();
   },
 };
+async function saveFlow(canvasElement: HTMLElement) {
+  const canvas = within(canvasElement), page = within(canvasElement.ownerDocument.body);
+  await userEvent.click(await canvas.findByRole("button",{name:managementDefinition.name}));
+  await userEvent.click(await canvas.findByRole("button",{name:`${managementSource.fullName} 편집`}));
+  let dialog = await page.findByRole("dialog",{name:"저장소 편집"});
+  await within(dialog).findByRole("checkbox",{name:"docs"});
+  await userEvent.click(within(dialog).getByRole("checkbox",{name:"코드"}));
+  await userEvent.click(within(dialog).getByRole("button",{name:"적용"}));
+  await waitFor(()=>expect(page.queryByRole("dialog")).not.toBeInTheDocument());
+  await userEvent.click(canvas.getByRole("button",{name:"변경 저장"}));
+  dialog = await page.findByRole("dialog",{name:"변경 내용 확인"});
+  await userEvent.click(within(dialog).getByRole("button",{name:"저장"}));
+  return canvas;
+}
+export const SaveTest: Story = { tags:["!dev","!autodocs"], play:async({canvasElement})=>{
+  const canvas = await saveFlow(canvasElement);
+  await expect(await canvas.findByText("저장했어요.")).toBeVisible();
+  await expect(canvas.getAllByText("코드",{exact:true})).toHaveLength(2);
+} };
+export const UnknownSaveTest: Story = { args:{saveScenario:"unknown"}, tags:["!dev","!autodocs"], play:async({canvasElement})=>{
+  const canvas = await saveFlow(canvasElement);
+  await expect(await canvas.findByText("저장 결과를 확인하지 못했어요.")).toBeVisible();
+  await userEvent.click(await canvas.findByRole("button",{name:"결과 확인"}));
+  await expect(await canvas.findByText("저장했어요.")).toBeVisible();
+} };

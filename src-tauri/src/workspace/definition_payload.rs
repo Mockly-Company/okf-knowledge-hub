@@ -294,6 +294,7 @@ mod tests {
                 },
                 "Team".into(),
                 "a".repeat(40),
+                "main".into(),
             )
             .unwrap();
         session.workspace_id = "d5b90530-6041-47e3-a348-2bff3642d5fb".parse().unwrap();

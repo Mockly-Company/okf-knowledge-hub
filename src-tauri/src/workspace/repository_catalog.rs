@@ -384,6 +384,7 @@ mod tests {
                 },
                 "Team".into(),
                 SHA.into(),
+                "main".into(),
             )
             .unwrap();
         let draft: WorkspaceEditDraft = serde_json::from_value(json!({"repositories":[{"repository":{"id":"R_DOCS","full_name":"team/docs"},"uses":["document"],"folderRules":[{"path":".","action":"include"}],"codeEntries":[],"documentExtra":{}}],"projects":[],"defaultProjectId":null})).unwrap();
