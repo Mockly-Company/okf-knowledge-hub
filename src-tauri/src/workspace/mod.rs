@@ -4,6 +4,7 @@ mod definition_payload;
 pub mod definition_apply;
 pub mod definition_save;
 pub mod definition_setup;
+pub(crate) mod document_preparation;
 mod diagnostics;
 mod initialization;
 mod inspection;

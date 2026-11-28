@@ -20,6 +20,8 @@ export const managementPreview: RegistrationPreview = {
 };
 
 export class FakeWorkspaceManagementGateway implements WorkspaceManagementGateway {
+  async prepareDocuments(workspaceId: string, requestId: string): Promise<void> {this.calls.push({action:"prepareDocuments",input:{workspaceId,requestId}});}
+  async cancelDocumentPreparation(requestId: string): Promise<boolean> {this.calls.push({action:"cancelPreparation",input:requestId});return true;}
   saveScenario: "saved" | "unknown" | "conflict" | "local_failure" = "saved";
   private preparedChanges = new Map<string, WorkspaceChangePreview>();
   private savedChanges = new Map<string, { preview: WorkspaceChangePreview; result: SaveOutcome; workspaceName: string }>();

@@ -7,3 +7,4 @@ pub mod project_board;
 pub mod workspace;
 pub(crate) mod workspace_activation;
 pub mod workspace_management;
+pub(crate) mod workspace_preparation;

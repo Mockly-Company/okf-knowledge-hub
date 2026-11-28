@@ -14,6 +14,8 @@ const invokeDesktop: InvokeWorkspaceManagement = async <T>(command: string, args
 };
 
 export class TauriWorkspaceManagementGateway implements WorkspaceManagementGateway {
+  prepareDocuments(workspaceId: string, requestId: string): Promise<void> { return this.invokeCommand("prepare_registered_workspace", { workspaceId, requestId }); }
+  cancelDocumentPreparation(requestId: string): Promise<boolean> { return this.invokeCommand("cancel_repository_clone", { requestId }); }
   applyChange(previewId: string, requestId: string): Promise<SaveOutcome> { return this.invokeCommand("apply_workspace_change", { previewId, requestId, confirmed: true }); }
   resolveChange(requestId: string): Promise<SaveOutcome> { return this.invokeCommand("resolve_workspace_change", { requestId }); }
   listPendingChanges(): Promise<PendingWorkspaceChanges> { return this.invokeCommand("list_pending_workspace_changes"); }

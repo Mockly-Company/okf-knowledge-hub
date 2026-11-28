@@ -72,4 +72,17 @@ describe("WorkspaceManagementPage", () => {
     await waitFor(() => expect(gateway.calls.filter(call => call.action === "workspaces")).toHaveLength(2));
     expect(onRegistrationChange).toHaveBeenCalledTimes(1);
   });
+  it("retries document preparation without registering or saving again",async()=>{
+    const gateway=new FakeWorkspaceManagementGateway();let fail=true,attempts=0;
+    gateway.prepareDocuments=async()=>{attempts++;if(fail)throw new Error("네트워크 오류");};
+    const ready=vi.fn(),user=userEvent.setup();render(<WorkspaceManagementPage gateway={gateway} onRegistrationChange={ready}/>);
+    await user.click(await screen.findByRole("button",{name:"저장소에서 가져오기"}));
+    await user.click(await screen.findByRole("button",{name:managementSource.fullName}));
+    await user.click(await screen.findByRole("button",{name:"등록"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("등록은 완료됐지만");expect(ready).not.toHaveBeenCalled();
+    fail=false;await user.click(screen.getByRole("button",{name:"다시 시도"}));
+    expect(await screen.findByText("연결했어요.")).toBeInTheDocument();expect(attempts).toBe(2);
+    expect(gateway.calls.filter(call=>call.action==="confirm")).toHaveLength(1);
+    expect(gateway.calls.filter(call=>call.action==="applyChange")).toHaveLength(0);
+  });
 });
