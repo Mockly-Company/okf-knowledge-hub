@@ -70,7 +70,7 @@ export function RepositoryPicker({ gateway, state, authorityKey, dispatch, onNex
     <label className="sr-only" htmlFor={id}>저장소 검색</label>
     <Input id={id} type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="저장소 검색" />
     {items.length > 0 && <label className="workspace-picker-bulk"><Checkbox ref={bulk} checked={all} disabled={!active || visible.length === 0} onChange={event => visible.forEach(row => toggle(row, event.target.checked))} />검색 결과 전체 선택</label>}
-    <div className="workspace-picker-scroll">
+    <div className="workspace-picker-scroll" role="region" aria-label="저장소 목록" tabIndex={0}>
       <ul className="workspace-picker-list">
         {visible.map(row => <li key={row.id}><label className="workspace-picker-row"><Checkbox checked={selected.has(row.id)} disabled={!active} onChange={event => toggle(row, event.target.checked)} aria-label={row.fullName} /><span className="truncate" title={row.fullName}>{row.fullName}</span></label></li>)}
         {unavailable.map(row => <li key={row.repository.id}><label className="workspace-picker-row"><Checkbox checked disabled={!active} aria-label={row.repository.full_name} onChange={() => dispatch({ type: "removeRepository", draftId: state.session.draftId, repositoryId: row.repository.id })} /><span className="truncate">{row.repository.full_name}</span><span className="workspace-picker-unavailable">조회할 수 없음</span></label></li>)}

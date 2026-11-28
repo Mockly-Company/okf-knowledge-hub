@@ -151,7 +151,7 @@ export function editIssues(draft: WorkspaceEditDraft): string[] {
   if (draft.defaultProjectId !== null && !draft.projects.some(p => p.id === draft.defaultProjectId)) issues.push("기본 보드를 확인해 주세요.");
   return issues;
 }
-function normalizeFolderPath(path: string): string | null {
+export function normalizeFolderPath(path: string): string | null {
   const normalized = path.replaceAll("\\", "/");
   if (!normalized.trim() || normalized.includes("\0") || normalized.startsWith("/") || /^[a-z]:/i.test(normalized) || normalized.split("/").includes("..")) return null;
   return normalized.split("/").filter(part => part !== "" && part !== ".").join("/") || ".";
