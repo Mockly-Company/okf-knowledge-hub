@@ -242,11 +242,13 @@ describe("AppSidebar workspace switcher", () => {
     workspaces: HubWorkspace[],
     activeWorkspaceId: string | null = workspaces[0]?.id ?? null,
     aiGateway?: FakeAiGateway,
+    registeredWorkspaceIds: string[] = [],
   ) {
     const projectGateway = new FakeProjectBoardGateway();
     const docsRepoGateway = new FakeDocsRepositoryGateway();
     docsRepoGateway.workspaces = workspaces;
     docsRepoGateway.activeWorkspaceId = activeWorkspaceId;
+    if (registeredWorkspaceIds.length) docsRepoGateway.listWorkspaces = async () => ({ workspaces: docsRepoGateway.workspaces, activeWorkspaceId: docsRepoGateway.activeWorkspaceId, activeDocsConnected: docsRepoGateway.activeWorkspaceId !== null, registeredWorkspaceIds });
     const workspaceGateway = FakeWorkspaceConnectionGateway.connected();
     const view = render(
       <TestQueryProvider>
@@ -290,6 +292,16 @@ describe("AppSidebar workspace switcher", () => {
     cleanup();
     localStorage.clear();
     vi.unstubAllGlobals();
+  });
+
+  it("offers registered workspaces before any workspace has been selected", async () => {
+    const user = userEvent.setup();
+    const workspace = { ...standaloneWorkspace, id: "d5b90530-6041-47e3-a348-2bff3642d5fb" };
+    const { docsRepoGateway } = renderSidebarWithWorkspaces([workspace], null, undefined, [workspace.id]);
+    await user.click(await screen.findByRole("button", { name: "워크스페이스 선택" }));
+    await user.click(screen.getByRole("menuitemradio", { name: /Mockly-Company\/handbook/ }));
+    await screen.findByRole("button", { name: /워크스페이스 전환, 현재 Mockly-Company\/handbook/ });
+    expect(docsRepoGateway.activeWorkspaceId).toBe(workspace.id);
   });
 
   it("displays the active Project workspace and its subordinate docs repository", async () => {

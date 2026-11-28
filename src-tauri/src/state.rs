@@ -25,6 +25,7 @@ pub struct AppServices {
     pub github: Option<Arc<GithubService>>,
     pub(crate) repository_git: Arc<dyn GitRepositoryPort>,
     pub initialization_previews: Arc<PreviewRegistry>,
+    pub(crate) workspace_management: Arc<crate::workspace::management::WorkspaceManagementService>,
     pub local_settings: LocalSettingsService,
     pub(crate) document_runtime: DocumentRuntime,
     pub(crate) document_cache_root: PathBuf,
@@ -822,6 +823,9 @@ impl AppServices {
             github: None,
             repository_git: Arc::new(Git2RepositoryAdapter),
             initialization_previews: Arc::new(PreviewRegistry::default()),
+            workspace_management: Arc::new(
+                crate::workspace::management::WorkspaceManagementService::default(),
+            ),
             local_settings,
             document_runtime: DocumentRuntime::new(),
             document_cache_root: std::env::temp_dir().join("okhub-document-search"),
@@ -855,6 +859,9 @@ impl AppServices {
             github: Some(github),
             repository_git: Arc::new(Git2RepositoryAdapter),
             initialization_previews: Arc::new(PreviewRegistry::default()),
+            workspace_management: Arc::new(
+                crate::workspace::management::WorkspaceManagementService::default(),
+            ),
             local_settings,
             document_runtime: DocumentRuntime::new(),
             document_cache_root: std::env::temp_dir().join("okhub-document-search"),

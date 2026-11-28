@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[path = "registered_activation.rs"]
+mod registered_activation;
+pub(crate) use registered_activation::{RegisteredActivation, RegisteredDocumentGuard, hub_workspace as registered_hub_workspace, verify_root as verify_registered_root};
 
 use crate::error::{AppError, ErrorCode, RecoveryAction};
 use crate::settings::model::{
@@ -67,14 +70,25 @@ impl CanonicalPathResolver for FileCanonicalPathResolver {
 #[derive(Clone)]
 pub struct LocalSettingsService {
     store: Arc<dyn LocalSettingsStore>,
+    workspace_registry: Arc<crate::settings::workspace_registry::WorkspaceRegistry>,
+    registered_activation: Arc<std::sync::Mutex<Option<RegisteredActivation>>>,
     workspace_inspector: Arc<dyn WorkspaceInspector>,
     path_resolver: Arc<dyn CanonicalPathResolver>,
 }
 
 impl LocalSettingsService {
+    pub fn workspace_registry(&self) -> &crate::settings::workspace_registry::WorkspaceRegistry {
+        &self.workspace_registry
+    }
+
     pub fn new(store: impl LocalSettingsStore + 'static) -> Self {
+        let store: Arc<dyn LocalSettingsStore> = Arc::new(store);
         Self {
-            store: Arc::new(store),
+            registered_activation: Default::default(),
+            workspace_registry: Arc::new(
+                crate::settings::workspace_registry::WorkspaceRegistry::new(store.clone()),
+            ),
+            store,
             workspace_inspector: Arc::new(FileWorkspaceInspector),
             path_resolver: Arc::new(FileCanonicalPathResolver),
         }
@@ -86,14 +100,20 @@ impl LocalSettingsService {
         workspace_inspector: impl WorkspaceInspector + 'static,
         path_resolver: impl CanonicalPathResolver + 'static,
     ) -> Self {
+        let store: Arc<dyn LocalSettingsStore> = Arc::new(store);
         Self {
-            store: Arc::new(store),
+            registered_activation: Default::default(),
+            workspace_registry: Arc::new(
+                crate::settings::workspace_registry::WorkspaceRegistry::new(store.clone()),
+            ),
+            store,
             workspace_inspector: Arc::new(workspace_inspector),
             path_resolver: Arc::new(path_resolver),
         }
     }
 
     pub fn load_current(&self) -> Result<Option<CurrentWorkspace>, AppError> {
+        if let Some(active) = self.registered_activation()? { return Ok(Some(active.current())); }
         let Some(raw_connection) = self.store.read(CURRENT_WORKSPACE_PATH_KEY)? else {
             return Ok(None);
         };
@@ -141,6 +161,7 @@ impl LocalSettingsService {
     pub(crate) fn load_connected_document_workspace(
         &self,
     ) -> Result<ConnectedDocumentWorkspace, AppError> {
+        if let Some(workspace) = self.connected_registered_workspace()? { return Ok(workspace); }
         let current = self
             .load_current()?
             .ok_or_else(document_workspace_missing)?;
@@ -357,6 +378,7 @@ impl LocalSettingsService {
 
     /// 저장된 활성 id가 연결 목록에 없으면 활성 프로젝트가 없는 것으로 본다.
     pub fn load_active_project(&self) -> Result<Option<LinkedProject>, AppError> {
+        if let Some(active) = self.registered_activation()? { return Ok(active.hub_workspace().project); }
         if self.store.read(HUB_WORKSPACES_KEY)?.is_some() {
             return Ok(self
                 .load_active_hub_workspace()?
@@ -478,6 +500,7 @@ impl LocalSettingsService {
                 .collect());
         }
 
+        if self.workspace_registry().snapshot()?.active_workspace_id.is_some() { return Ok(Vec::new()); }
         if let Some(current) = self.load_current()? {
             if current.status == CurrentWorkspaceStatus::Connected {
                 if let Some(repository) = current.repository {
@@ -498,6 +521,7 @@ impl LocalSettingsService {
     }
 
     pub fn load_active_hub_workspace_id(&self) -> Result<Option<String>, AppError> {
+        if let Some(id) = self.workspace_registry().snapshot()?.active_workspace_id { return Ok(Some(id.to_string())); }
         let workspaces = self.load_hub_workspaces()?;
         if let Some(active_id) = self.store.read(ACTIVE_HUB_WORKSPACE_KEY)? {
             return Ok(workspaces
@@ -526,6 +550,7 @@ impl LocalSettingsService {
     }
 
     pub fn load_active_hub_workspace(&self) -> Result<Option<HubWorkspace>, AppError> {
+        if let Some(active) = self.registered_activation()? { return Ok(Some(active.hub_workspace())); }
         let Some(active_id) = self.load_active_hub_workspace_id()? else {
             return Ok(None);
         };
@@ -610,6 +635,7 @@ impl LocalSettingsService {
     }
 
     pub fn set_active_hub_workspace(&self, workspace_id: &str) -> Result<HubWorkspace, AppError> {
+        self.require_legacy_workspace(workspace_id)?;
         let workspaces = self.load_hub_workspaces()?;
         let Some(found) = workspaces
             .iter()
@@ -630,6 +656,7 @@ impl LocalSettingsService {
         workspace_id: &str,
         repository: DocsRepository,
     ) -> Result<HubWorkspace, AppError> {
+        self.require_legacy_workspace(workspace_id)?;
         validate_docs_repository(&repository)?;
         let mut workspaces = self.load_hub_workspaces()?;
         let active_id = self.load_active_hub_workspace_id()?;
@@ -656,6 +683,7 @@ impl LocalSettingsService {
         workspace_id: &str,
         project: LinkedProject,
     ) -> Result<HubWorkspace, AppError> {
+        self.require_legacy_workspace(workspace_id)?;
         let mut workspaces = self.load_hub_workspaces()?;
         let active_id = self.load_active_hub_workspace_id()?;
         if workspaces.iter().any(|workspace| {
@@ -690,6 +718,7 @@ impl LocalSettingsService {
         &self,
         workspace_id: &str,
     ) -> Result<Option<HubWorkspace>, AppError> {
+        self.require_legacy_workspace(workspace_id)?;
         let mut workspaces = self.load_hub_workspaces()?;
         let active_id = self.load_active_hub_workspace_id()?;
         let Some(index) = workspaces
@@ -742,6 +771,7 @@ impl LocalSettingsService {
         &self,
         workspace_id: &str,
     ) -> Result<Option<HubWorkspace>, AppError> {
+        self.require_legacy_workspace(workspace_id)?;
         let mut workspaces = self.load_hub_workspaces()?;
         let active_id = self.load_active_hub_workspace_id()?;
         let Some(index) = workspaces
@@ -1259,6 +1289,60 @@ mod tests {
         )
         .unwrap();
         directory
+    }
+
+    #[test]
+    fn service_clones_share_registration_updates() {
+        use crate::settings::workspace_registry::WorkspaceRegistration;
+        use crate::workspace::shared::WorkspaceSourceRef;
+        let store = MemoryLocalSettingsStore::with_values([
+            (HUB_WORKSPACES_KEY, "legacy bytes".into()),
+            (CURRENT_WORKSPACE_PATH_KEY, "/personal/clone".into()),
+        ]);
+        let service = LocalSettingsService::new(store.clone());
+        let clone = service.clone();
+        let id = Uuid::new_v4();
+        let entry = WorkspaceRegistration {
+            workspace_id: id,
+            source: WorkspaceSourceRef {
+                repository_id: "R_docs".into(),
+                full_name: "acme/docs".into(),
+            },
+            accepted_commit: "a".repeat(40),
+            accepted_config_fingerprint: "b".repeat(64),
+            accepted_target_fingerprint: "c".repeat(64),
+            legacy_ids: vec!["PVT_old".into()],
+        };
+        service
+            .workspace_registry()
+            .confirm_registration(entry.clone())
+            .unwrap();
+        clone.workspace_registry().select(id).unwrap();
+        assert_eq!(
+            service
+                .workspace_registry()
+                .snapshot()
+                .unwrap()
+                .active_workspace_id,
+            Some(id)
+        );
+        let reopened = LocalSettingsService::new(store.clone());
+        assert_eq!(
+            reopened
+                .workspace_registry()
+                .snapshot()
+                .unwrap()
+                .registrations,
+            vec![entry]
+        );
+        assert_eq!(
+            store.raw(HUB_WORKSPACES_KEY).as_deref(),
+            Some("legacy bytes")
+        );
+        assert_eq!(
+            store.raw(CURRENT_WORKSPACE_PATH_KEY).as_deref(),
+            Some("/personal/clone")
+        );
     }
 
     #[test]

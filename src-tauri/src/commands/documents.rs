@@ -441,6 +441,7 @@ pub(crate) async fn refresh_document_session_inner(
     session_id: Uuid,
 ) -> CommandResult<()> {
     validate_client_id(session_id, "문서 세션")?;
+    super::workspace_activation::refresh_registered_activation(services).await?;
     let _mutation = services.document_sessions.lock_mutation().await;
     let context = active_context(services, session_id)?;
     services
@@ -1180,7 +1181,15 @@ fn resolve_registered_document_workspace(
     app_data: &Path,
     requested_workspace_id: Option<Uuid>,
 ) -> CommandResult<(ConnectedDocumentWorkspace, String)> {
-    let hubs = local_settings.load_hub_workspaces().unwrap_or_default();
+    use crate::settings::workspace_registry::RegistrationLookup;
+    if let Some(id)=requested_workspace_id {
+        match local_settings.workspace_registry().lookup_id(&id.to_string())? {
+            RegistrationLookup::Removed => return Err(document_session_stale()),
+            RegistrationLookup::Registered(_) if local_settings.workspace_registry().snapshot()?.active_workspace_id!=Some(id) => return Err(AppError::new(ErrorCode::WorkspaceMissing,"먼저 해당 워크스페이스를 선택해 주세요.")),
+            _ => {}
+        }
+    }
+    let hubs = local_settings.load_hub_workspaces()?.into_iter().map(|workspace|local_settings.workspace_registry().lookup_id(&workspace.id).map(|lookup|(workspace,lookup))).collect::<Result<Vec<_>,_>>()?.into_iter().filter_map(|(workspace,lookup)|matches!(lookup,RegistrationLookup::Unregistered).then_some(workspace)).collect::<Vec<_>>();
     if let Ok(connected) = local_settings.load_connected_document_workspace() {
         if requested_workspace_id.is_none()
             || requested_workspace_id == Some(connected.workspace_id)
@@ -1259,6 +1268,7 @@ pub(crate) async fn read_standalone_document_inner(
     path: String,
 ) -> CommandResult<StandaloneDocumentPayload> {
     let (normalized_path, _) = normalize_standalone_doc_path(&path)?;
+    super::workspace_activation::refresh_registered_activation(services).await?;
     let local_settings = services.local_settings.clone();
     let app_data = app_data.to_path_buf();
     let (connected, workspace_title) = run_blocking(move || {
@@ -1299,6 +1309,7 @@ pub(crate) async fn read_standalone_document_asset_inner(
     asset_path: String,
 ) -> CommandResult<DocumentAsset> {
     let (normalized_doc, _) = normalize_standalone_doc_path(&document_path)?;
+    super::workspace_activation::refresh_registered_activation(services).await?;
     let local_settings = services.local_settings.clone();
     let app_data = app_data.to_path_buf();
     let (connected, _) = run_blocking(move || {
@@ -1328,7 +1339,7 @@ async fn load_standalone_document_collection(
     if connected
         .repository_root
         .join(".okf/workspace.yml")
-        .exists()
+        .exists() || services.local_settings.workspace_registry().snapshot()?.active_workspace_id.is_some()
     {
         return load_document_collection(services, connected, cache_path).await;
     }
@@ -1342,6 +1353,7 @@ async fn load_standalone_document_collection(
         additional_repositories: Vec::new(),
         cache_path,
         source_config: None,
+            registered_guard: None,
     })
 }
 
@@ -2132,18 +2144,16 @@ async fn load_document_collection(
     run_blocking(move || {
         use crate::documents::runtime::DocumentRepositoryWorkspace;
         use crate::workspace::model::{GithubRepositoryRef, WorkspaceDocument};
-        let source = std::fs::read_to_string(workspace.repository_root.join(".okf/workspace.yml"))
-            .map_err(|_| document_workspace_unavailable())?;
-        let config = WorkspaceDocument::parse(&source)?.config;
-        if !crate::workspace::validation::validate_workspace(&config).is_empty() {
-            return Err(document_workspace_unavailable());
-        }
-        let source_repository = GithubRepositoryRef {
-            id: String::new(),
-            full_name: workspace.repository_full_name.clone(),
-            extra: Default::default(),
+        let (repositories, source_config, registered_guard) = if let Some(active)=settings.registered_activation()? {
+            if active.context.workspace.id!=workspace.workspace_id || active.context.workspace.docs_repository.full_name!=workspace.repository_full_name {return Err(document_session_stale());}
+            (active.context.workspace.document_repositories.clone(), None, settings.registered_document_guard()?)
+        } else {
+            let source=std::fs::read_to_string(workspace.repository_root.join(".okf/workspace.yml")).map_err(|_|document_workspace_unavailable())?;
+            let config=WorkspaceDocument::parse(&source)?.config;
+            if !crate::workspace::validation::validate_workspace(&config).is_empty() {return Err(document_workspace_unavailable());}
+            let source_repository=GithubRepositoryRef {id:String::new(),full_name:workspace.repository_full_name.clone(),extra:Default::default()};
+            (config.documents.resolved_repositories(&source_repository),Some((workspace.repository_root.join(".okf/workspace.yml"),crate::documents::collection::configuration_fingerprint(source.as_bytes()))),None)
         };
-        let repositories = config.documents.resolved_repositories(&source_repository);
         let mut collection = DocumentWorkspace {
             workspace_id: workspace.workspace_id,
             repository_root: workspace.repository_root.clone(),
@@ -2151,10 +2161,8 @@ async fn load_document_collection(
             excluded_paths: Vec::new(),
             additional_repositories: Vec::new(),
             cache_path,
-            source_config: Some((
-                workspace.repository_root.join(".okf/workspace.yml"),
-                crate::documents::collection::configuration_fingerprint(source.as_bytes()),
-            )),
+            source_config,
+            registered_guard,
         };
         let mut seen_repositories = std::collections::HashSet::new();
         for repository in repositories {
@@ -2276,6 +2284,7 @@ fn reject_excluded_document_path(
 async fn load_document_workspace(
     services: &AppServices,
 ) -> CommandResult<(ConnectedDocumentWorkspace, String, String)> {
+    super::workspace_activation::refresh_registered_activation(services).await?;
     let settings = services.local_settings.clone();
     let repository_git = services.repository_git.clone();
     let document_drafts = services.document_drafts.clone();
@@ -2826,6 +2835,31 @@ mod tests {
     };
 
     const REPOSITORY_FULL_NAME: &str = "Mockly-Company/mockly-knowledge";
+
+    #[tokio::test]
+    async fn registered_selection_drives_multi_repo_catalog_search_and_direct_reads_without_local_yaml() {
+        use crate::commands::workspace_activation::{activate_operational_workspace_inner,tests::{services,ID}};
+        let temp=tempfile::tempdir().unwrap();
+        let (services,store)=services(temp.path(),6).await;
+        activate_operational_workspace_inner(&services,temp.path(),ID).await.unwrap();
+        let (connected,_,_)=super::load_document_workspace(&services).await.unwrap();
+        let collection=super::load_document_collection(&services,&connected,temp.path().join("index.sqlite3")).await.unwrap();
+        assert_eq!(collection.excluded_paths,["docs/private"]);
+        assert_eq!(collection.additional_repositories.len(),1);
+        let runtime=DocumentRuntime::new(); let id=Uuid::new_v4();
+        let snapshot=runtime.start_session(id,collection.clone()).await.unwrap();
+        assert_eq!(snapshot.catalog.documents.iter().map(|doc|doc.path.as_str()).collect::<Vec<_>>(),["docs/public.md","repo:team/notes/notes/public.md"]);
+        tokio::time::timeout(Duration::from_secs(5),async {loop {if matches!(runtime.snapshot(id).unwrap().index_status,IndexStatus::Ready|IndexStatus::Degraded{..}) {break;} tokio::task::yield_now().await;}}).await.unwrap();
+        assert!(runtime.search(id,"secretneedle",20).await.unwrap().items.is_empty());
+        assert_eq!(runtime.search(id,"searchable",20).await.unwrap().items.len(),2);
+        for path in ["docs/public.md","repo:team/notes/notes/public.md"] {assert!(super::read_standalone_document_inner(&services,temp.path(),Some(Uuid::parse_str(ID).unwrap()),path.into()).await.is_ok(),"{path}");}
+        for path in ["docs/private/secret.md","repo:team/notes/notes/private/secret.md"] {assert!(super::read_standalone_document_inner(&services,temp.path(),Some(Uuid::parse_str(ID).unwrap()),path.into()).await.is_err(),"{path}");}
+        store.write(crate::settings::service::HUB_WORKSPACES_KEY,&serde_json::json!([{"id":"legacy","title":"Legacy","docsRepository":{"repositoryId":"R_DOCS","fullName":"team/docs"}}]).to_string()).unwrap();
+        activate_operational_workspace_inner(&services,temp.path(),"legacy").await.unwrap();
+        assert_eq!(collection.ensure_current_configuration().unwrap_err().code,ErrorCode::DocumentSessionStale);
+        assert!(runtime.search(id,"searchable",20).await.is_err());
+        runtime.stop_session(id).await.unwrap();
+    }
 
     #[test]
     fn document_origins_match_one_git_suffix_and_never_url_anomalies() {
@@ -4586,6 +4620,7 @@ mod tests {
             excluded_paths: vec!["docs/private".into()],
             additional_repositories: vec![],
             source_config: None,
+            registered_guard: None,
             cache_path: root.path().join("unused.sqlite3"),
         };
         let (github, requests) = crate::github::automation_test_support::fixture(vec![]);
@@ -4619,6 +4654,7 @@ mod tests {
             excluded_paths: vec!["docs/private".into(), "docs/no-companion.html".into()],
             additional_repositories: vec![],
             source_config: None,
+            registered_guard: None,
             cache_path: root.path().join("unused.sqlite3"),
         };
         let text = |source: &str| serde_json::json!({"type":"file","encoding":"base64","content":base64::engine::general_purpose::STANDARD.encode(source)});

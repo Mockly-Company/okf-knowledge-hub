@@ -47,6 +47,7 @@ impl LargeWorkspace {
             excluded_paths: Vec::new(),
             additional_repositories: Vec::new(),
             source_config: None,
+            registered_guard: None,
             cache_path: self.directory.path().join("document-search.sqlite3"),
         }
     }
@@ -167,6 +168,7 @@ async fn discovery_read_search_and_history_leave_markdown_byte_for_byte_unchange
         excluded_paths: Vec::new(),
         additional_repositories: Vec::new(),
         source_config: None,
+            registered_guard: None,
         cache_path: fixture.path().join("document-search.sqlite3"),
     };
     let runtime = DocumentRuntime::new();

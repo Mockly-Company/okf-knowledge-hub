@@ -54,6 +54,7 @@ impl ResolvedDocumentPath {
 
 impl DocumentWorkspace {
     pub fn ensure_current_configuration(&self) -> Result<(), AppError> {
+        if let Some(guard) = &self.registered_guard { guard.ensure_current()?; }
         if let Some((path, fingerprint)) = &self.source_config {
             let current = std::fs::read(path)
                 .ok()
@@ -71,11 +72,12 @@ impl DocumentWorkspace {
     pub(crate) fn scope_fingerprint(&self) -> String {
         use sha2::{Digest, Sha256};
         let definition = format!(
-            "{:?}|{:?}|{:?}|{:?}",
+            "{:?}|{:?}|{:?}|{:?}|{:?}",
             self.repository_root,
             self.document_roots,
             self.excluded_paths,
-            self.additional_repositories
+            self.additional_repositories,
+            self.registered_guard
         );
         format!("{:x}", Sha256::digest(definition.as_bytes()))
     }

@@ -1,0 +1,43 @@
+import { describe, expect, it } from "vitest";
+import { TauriWorkspaceManagementGateway, type InvokeWorkspaceManagement } from "./TauriWorkspaceManagementGateway";
+
+describe("TauriWorkspaceManagementGateway", () => {
+  it("reports a desktop-only error outside Tauri instead of leaking bridge errors", async () => {
+    await expect(new TauriWorkspaceManagementGateway().listWorkspaces()).rejects.toMatchObject({ code: "desktop_only", message: "데스크톱 앱에서 사용할 수 있어요." });
+  });
+  it("maps registration calls to server-owned preview IDs, never client configuration", async () => {
+    const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+    const invoke: InvokeWorkspaceManagement = async <T>(command: string, args?: Record<string, unknown>) => {
+      calls.push({ command, args });
+      return { fixture: true } as T;
+    };
+    const gateway = new TauriWorkspaceManagementGateway(invoke);
+    const source = { repositoryId: "R_docs", fullName: "team/docs" };
+    await gateway.listWorkspaces();
+    await gateway.readWorkspace("workspace-id");
+    await gateway.listRepositories();
+    await gateway.listRepositories("next-page");
+    await gateway.resolveSource("https://github.com/team/docs");
+    await gateway.previewRegistration(source);
+    await gateway.confirmRegistration("preview-id", { accept: true, acknowledgeFork: false });
+    await gateway.cancelRegistration("preview-id");
+    expect(calls).toEqual([
+      { command: "list_managed_workspaces", args: undefined },
+      { command: "read_managed_workspace", args: { workspaceId: "workspace-id" } },
+      { command: "list_github_repositories", args: { cursor: null } },
+      { command: "list_github_repositories", args: { cursor: "next-page" } },
+      { command: "resolve_workspace_registration_source", args: { reference: "https://github.com/team/docs" } },
+      { command: "preview_workspace_registration", args: { source } },
+      { command: "confirm_workspace_registration", args: { previewId: "preview-id", confirmation: { accept: true, acknowledgeFork: false } } },
+      { command: "cancel_workspace_registration", args: { previewId: "preview-id" } },
+    ]);
+  });
+
+  it("opens repository links only on GitHub with encoded path components", async () => {
+    const opened: string[] = [];
+    const invoke: InvokeWorkspaceManagement = async () => { throw new Error("unexpected native invocation"); };
+    const gateway = new TauriWorkspaceManagementGateway(invoke, async url => { opened.push(url); });
+    await gateway.openRepository({ repositoryId: "R_docs", fullName: "team/docs?redirect=elsewhere" });
+    expect(opened).toEqual(["https://github.com/team/docs%3Fredirect%3Delsewhere"]);
+  });
+});

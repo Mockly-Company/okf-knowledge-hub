@@ -28,6 +28,7 @@ pub struct DocumentWorkspace {
     pub excluded_paths: Vec<String>,
     pub additional_repositories: Vec<DocumentRepositoryWorkspace>,
     pub source_config: Option<(PathBuf, String)>,
+    pub(crate) registered_guard: Option<crate::settings::service::RegisteredDocumentGuard>,
     pub cache_path: PathBuf,
 }
 
@@ -3721,6 +3722,7 @@ mod tests {
             excluded_paths: Vec::new(),
             additional_repositories: Vec::new(),
             source_config: None,
+            registered_guard: None,
             cache_path: temp.path().join("search.sqlite3"),
         }
     }

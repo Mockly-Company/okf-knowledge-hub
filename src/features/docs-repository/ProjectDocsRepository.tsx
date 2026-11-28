@@ -36,6 +36,7 @@ export function useCurrentDocsRepositoryQuery(gateway: ProjectRepositoryGateway)
   return useQuery({
     queryKey: currentDocsRepositoryKey,
     queryFn: () => gateway.getCurrentWorkspace(),
+    refetchOnWindowFocus: false,
   });
 }
 

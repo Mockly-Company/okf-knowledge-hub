@@ -5,6 +5,40 @@ use serde_json::{json, Value};
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+#[tokio::test]
+async fn project_display_titles_are_verified_metadata_not_connection_changes() {
+    let text = yaml("Team")
+        + "github:\n  project: {id: P1, owner: team, number: 1, scope: organization}\n";
+    let lookup = |title: &str| {
+        let mut r = replies(&text, SHA);
+        r.push((
+            "/graphql",
+            json!({"data":{"organization":{"projectV2":{"id":"P1","title":title}}}}),
+        ));
+        fixture(r).0
+    };
+    let first = found(
+        resolve_shared_workspace(&lookup("Product board"), &source(), None)
+            .await
+            .unwrap(),
+    );
+    let renamed = found(
+        resolve_shared_workspace(&lookup("Renamed board"), &source(), None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        serde_json::to_value(&first).unwrap()["projectTitles"]["P1"],
+        "Product board"
+    );
+    assert_eq!(
+        serde_json::to_value(&renamed).unwrap()["projectTitles"]["P1"],
+        "Renamed board"
+    );
+    assert_eq!(first.target_fingerprint, renamed.target_fingerprint);
+    assert_eq!(first.config_fingerprint, renamed.config_fingerprint);
+}
 fn source() -> WorkspaceSourceRef {
     WorkspaceSourceRef {
         repository_id: "R_SOURCE".into(),

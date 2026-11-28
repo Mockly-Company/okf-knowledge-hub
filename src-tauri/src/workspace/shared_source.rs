@@ -489,8 +489,12 @@ pub async fn resolve_shared_workspace(
             error: outcome.err(),
         });
     }
+    let mut project_titles = BTreeMap::new();
     for p in &projects {
         let outcome = read_project(github, p).await;
+        if let Ok(title) = &outcome {
+            project_titles.insert(p.id.clone(), title.clone());
+        }
         access.push(WorkspaceTargetAccess {
             target: format!("project:{}", p.id),
             available: outcome.is_ok(),
@@ -522,7 +526,9 @@ pub async fn resolve_shared_workspace(
             document_roots: primary_roots,
             document_repositories,
             code_repositories: codes,
+            assignees: config.assignees,
             projects,
+            project_titles,
             default_project_id: default_project,
             provenance,
             config_fingerprint,
@@ -535,7 +541,7 @@ pub async fn resolve_shared_workspace(
     })
 }
 
-async fn read_project(github: &GithubService, p: &GithubProjectRef) -> Result<(), AppError> {
+async fn read_project(github: &GithubService, p: &GithubProjectRef) -> Result<String, AppError> {
     use crate::project_board::ProjectOwnerScope;
     let scope = p.scope.unwrap_or(ProjectOwnerScope::Organization);
     let resolved = match github.resolve_project(scope, &p.owner, p.number).await {
@@ -553,7 +559,7 @@ async fn read_project(github: &GithubService, p: &GithubProjectRef) -> Result<()
     if resolved.id != p.id {
         return Err(invalid("Project ID와 소유자·번호가 일치하지 않습니다."));
     }
-    Ok(())
+    Ok(resolved.title)
 }
 
 async fn read_repository_content_access(

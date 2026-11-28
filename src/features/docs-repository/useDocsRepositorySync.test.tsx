@@ -56,6 +56,16 @@ describe("useDocsRepositorySync", () => {
     expect(DOCS_PULL_INTERVAL_MS).toBe(300_000);
   });
 
+  it("pulls again when a document-only workspace changes without a Project change", async () => {
+    const spy=vi.spyOn(ActiveProjectModule,"useOptionalActiveProject").mockReturnValue({ activeWorkspaceId:"registered-a",activeProjectId:null } as unknown as ActiveProjectModule.ActiveProjectContextValue);
+    const gateway=new FakeDocsRepositoryGateway();
+    const {documents,view}=renderSync(gateway);
+    await waitFor(()=>expect(gateway.pulls).toBe(1));
+    spy.mockReturnValue({activeWorkspaceId:"registered-b",activeProjectId:null} as unknown as ActiveProjectModule.ActiveProjectContextValue);
+    view.rerender(<TestQueryProvider><DocumentsProvider gateway={documents} searchDebounceMs={0}><Sync gateway={gateway}/></DocumentsProvider></TestQueryProvider>);
+    await waitFor(()=>expect(gateway.pulls).toBe(2));
+  });
+
   it("does not start another pull while one is still running", async () => {
     const gateway = new FakeDocsRepositoryGateway();
     gateway.pullGate = new Promise(() => {});

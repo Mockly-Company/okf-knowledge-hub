@@ -1,0 +1,23 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type { WorkspaceManagementGateway } from "@/features/workspace-management/WorkspaceManagementGateway";
+import type { ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationConfirmation, RegistrationPreview, RepositoryPage, WorkspaceSourceRef } from "@/features/workspace-management/model";
+
+export type InvokeWorkspaceManagement = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+
+const invokeDesktop: InvokeWorkspaceManagement = async <T>(command: string, args?: Record<string, unknown>) => {
+  if (!isTauri()) throw { code: "desktop_only", message: "데스크톱 앱에서 사용할 수 있어요.", recovery: null, details: {} };
+  return invoke<T>(command, args);
+};
+
+export class TauriWorkspaceManagementGateway implements WorkspaceManagementGateway {
+  constructor(private readonly invokeCommand: InvokeWorkspaceManagement = invokeDesktop, private readonly openExternal: (url: string) => Promise<void> = openUrl) {}
+  openRepository(source: WorkspaceSourceRef): Promise<void> { return this.openExternal(`https://github.com/${source.fullName.split("/").map(encodeURIComponent).join("/")}`); }
+  listWorkspaces(): Promise<ManagedWorkspaceList> { return this.invokeCommand("list_managed_workspaces"); }
+  readWorkspace(workspaceId: string): Promise<ManagedWorkspaceRead> { return this.invokeCommand("read_managed_workspace", { workspaceId }); }
+  listRepositories(cursor?: string): Promise<RepositoryPage> { return this.invokeCommand("list_github_repositories", { cursor: cursor ?? null }); }
+  resolveSource(reference: string): Promise<WorkspaceSourceRef> { return this.invokeCommand("resolve_workspace_registration_source", { reference }); }
+  previewRegistration(source: WorkspaceSourceRef): Promise<RegistrationPreview> { return this.invokeCommand("preview_workspace_registration", { source }); }
+  confirmRegistration(previewId: string, confirmation: RegistrationConfirmation): Promise<ManagedWorkspaceDetail> { return this.invokeCommand("confirm_workspace_registration", { previewId, confirmation }); }
+  cancelRegistration(previewId: string): Promise<boolean> { return this.invokeCommand("cancel_workspace_registration", { previewId }); }
+}

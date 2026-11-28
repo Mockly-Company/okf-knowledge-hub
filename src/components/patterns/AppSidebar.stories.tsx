@@ -1,14 +1,28 @@
-import { createRef } from "react";
+import { createRef, useMemo } from "react";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect } from "storybook/test";
+import { expect, userEvent, within } from "storybook/test";
 import { AppSidebar } from "./AppSidebar";
 import { documentFixtures } from "@/stories/fixtures/documents";
 import { withAppProviders } from "@/stories/decorators/AppProviders";
+import { ActiveProjectProvider, LAST_ACTIVE_PROJECT_KEY } from "@/features/active-project/ActiveProjectProvider";
+import { FakeDocsRepositoryGateway } from "@/test/FakeDocsRepositoryGateway";
+import { FakeProjectBoardGateway } from "@/test/FakeProjectBoardGateway";
 
-function SidebarPreview() {
+function RegisteredSidebarPreview() {
+  const gateways=useMemo(()=>{
+    const docs=new FakeDocsRepositoryGateway();
+    const id="d5b90530-6041-47e3-a348-2bff3642d5fb";
+    docs.workspaces=[{id,title:"Example documentation",project:null,docsRepository:{repositoryId:"R_DOCS",fullName:"example-team/docs"}}];
+    docs.listWorkspaces=async()=>({workspaces:docs.workspaces,activeWorkspaceId:docs.activeWorkspaceId,activeDocsConnected:docs.activeWorkspaceId!==null,registeredWorkspaceIds:[id]});
+    return {docs,projects:FakeProjectBoardGateway.empty()};
+  },[]);
+  return <ActiveProjectProvider projectGateway={gateways.projects} docsRepositoryGateway={gateways.docs}><SidebarPreview docsRepositoryGateway={gateways.docs} /></ActiveProjectProvider>;
+}
+
+function SidebarPreview({ docsRepositoryGateway }: { docsRepositoryGateway?: FakeDocsRepositoryGateway }) {
   return (
     <div className="min-h-dvh max-w-[280px]">
-      <AppSidebar collapseButtonRef={createRef<HTMLButtonElement>()} onCollapse={() => {}} />
+      <AppSidebar collapseButtonRef={createRef<HTMLButtonElement>()} onCollapse={() => {}} docsRepositoryGateway={docsRepositoryGateway} />
     </div>
   );
 }
@@ -28,6 +42,26 @@ const meta = {
 export default meta;
 
 type Story = StoryObj<typeof meta>;
+
+export const RegisteredSelection: Story = {
+  decorators:[withAppProviders({router:{initialEntries:["/documents"]}})],
+  beforeEach:()=>{
+    const previous=localStorage.getItem(LAST_ACTIVE_PROJECT_KEY);
+    localStorage.removeItem(LAST_ACTIVE_PROJECT_KEY);
+    return ()=>{if(previous===null)localStorage.removeItem(LAST_ACTIVE_PROJECT_KEY);else localStorage.setItem(LAST_ACTIVE_PROJECT_KEY,previous);};
+  },
+  render:()=> <RegisteredSidebarPreview />,
+  play:async({canvasElement})=>{
+    const page=within(canvasElement.ownerDocument.body);
+    const trigger=await page.findByRole("button",{name:"워크스페이스 선택"});
+    await userEvent.click(trigger);
+    await userEvent.click(await page.findByRole("menuitemradio",{name:/Example documentation/}));
+    const selected=await page.findByRole("button",{name:/워크스페이스 전환, 현재 Example documentation/});
+    await expect(selected).toBeVisible();
+    await expect(selected.scrollWidth).toBeLessThanOrEqual(selected.clientWidth);
+    await expect(selected.getBoundingClientRect().width).toBeLessThanOrEqual(280);
+  },
+};
 
 export const TreeExpanded: Story = {
   decorators: [

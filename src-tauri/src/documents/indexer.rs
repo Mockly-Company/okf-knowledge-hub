@@ -413,6 +413,7 @@ mod tests {
             excluded_paths: Vec::new(),
             additional_repositories: Vec::new(),
             source_config: None,
+            registered_guard: None,
             cache_path: temp.path().join("search.sqlite3"),
         };
         let documents = (0..6)
@@ -460,6 +461,7 @@ mod tests {
             excluded_paths: Vec::new(),
             additional_repositories: Vec::new(),
             source_config: None,
+            registered_guard: None,
             cache_path: temp.path().join("search.sqlite3"),
         };
         let first_documents = (0..8)
@@ -532,6 +534,7 @@ mod tests {
             excluded_paths: Vec::new(),
             additional_repositories: Vec::new(),
             source_config: None,
+            registered_guard: None,
             cache_path: temp.path().join("search.sqlite3"),
         };
         let documents = (0..100)
@@ -713,6 +716,7 @@ mod tests {
             excluded_paths: Vec::new(),
             additional_repositories: Vec::new(),
             source_config: None,
+            registered_guard: None,
             cache_path: temp.path().join("search.sqlite3"),
         }
     }

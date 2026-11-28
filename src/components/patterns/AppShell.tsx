@@ -52,7 +52,9 @@ export function AppShell({
       !currentDocsQuery.isPending &&
       !currentDocsQuery.isError,
   );
-  const [isSidebarOpen, setSidebarOpen] = useState(true);
+  const [isSidebarOpen, setSidebarOpen] = useState(
+    () => !window.matchMedia?.("(max-width: 1023px)").matches,
+  );
   const collapseButtonRef = useRef<HTMLButtonElement>(null);
   const openButtonRef = useRef<HTMLButtonElement>(null);
   const shouldMoveFocus = useRef(false);

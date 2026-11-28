@@ -12,6 +12,8 @@ mod mcp_rules;
 mod mcp_sdk;
 mod mcp_sources;
 mod mcp_workspace;
+#[cfg(test)]
+mod mcp_registered_tests;
 mod mcp_write;
 pub use mcp_workspace::inspect_shared_workspace_definition;
 
@@ -340,13 +342,64 @@ impl AutomationRuntime {
             || env_docs_repo.is_some()
             || env_project_url.is_some();
 
-        let all_hub_workspaces = settings.load_hub_workspaces().unwrap_or_default();
-        let active_hub_workspace_id = settings.load_active_hub_workspace_id().ok().flatten();
         let requested_workspace_id = overrides
             .workspace_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
+
+        use crate::settings::workspace_registry::RegistrationLookup;
+        let registry = settings.workspace_registry();
+        let registered_default = registry.snapshot()?.active_workspace_id.map(|id| id.to_string());
+        let candidate = requested_workspace_id.or(if mcp_explicit_target {
+            None
+        } else {
+            registered_default.as_deref()
+        });
+        if let Some(id) = candidate {
+            match registry.lookup_id(id)? {
+                RegistrationLookup::Registered(entry) => {
+                    // Resolve actual targets per call. Never borrow the current clone,
+                    // legacy Project, or local YAML while bootstrapping a registration.
+                    return Ok(Self {
+                        mcp_workspace_id: entry.workspace_id.to_string(),
+                        mcp_target_fingerprint: String::new(),
+                        mcp_document_roots: None,
+                        mcp_document_scopes: None,
+                        mcp_remote_rules: None,
+                        mcp_projects: vec![],
+                        app_data_dir,
+                        workspace_dir: None,
+                        docs_root_rel: String::new(),
+                        active_project: None,
+                        ai_context: ActiveWorkspaceAiContext {
+                            workspace_title: None,
+                            docs_repository_full_name: None,
+                            project: None,
+                            code_repositories: vec![],
+                            current_user_login: None,
+                            assignees: None,
+                        },
+                        connected_workspaces: vec![],
+                        #[cfg(test)]
+                        test_github: None,
+                    });
+                }
+                RegistrationLookup::Removed => return Err(AppError::new(
+                    ErrorCode::WorkspaceMissing, "해제된 워크스페이스입니다.",
+                )),
+                RegistrationLookup::Unregistered => {}
+            }
+        }
+        let all_hub_workspaces = settings.load_hub_workspaces()?.into_iter()
+            .map(|workspace| registry.lookup_id(&workspace.id).map(|lookup| (workspace, lookup)))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter_map(|(workspace, lookup)| {
+                matches!(lookup, RegistrationLookup::Unregistered).then_some(workspace)
+            })
+            .collect::<Vec<_>>();
+        let active_hub_workspace_id = settings.load_active_hub_workspace_id()?;
 
         let selected_hub_workspace = if let Some(target_id) = requested_workspace_id {
             let matched = all_hub_workspaces
@@ -363,7 +416,9 @@ impl AutomationRuntime {
                 })?;
             Some(matched)
         } else {
-            settings.load_active_hub_workspace().ok().flatten()
+            all_hub_workspaces.iter()
+                .find(|workspace| Some(&workspace.id) == active_hub_workspace_id.as_ref())
+                .cloned()
         };
 
         let connected_workspaces: Vec<AutomationConnectedWorkspaceSummary> = all_hub_workspaces

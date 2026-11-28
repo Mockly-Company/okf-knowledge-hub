@@ -1,5 +1,13 @@
 # Shared Workspace Source Implementation Plan
 
+## 재개 기준 — 2026-11-28
+
+단계 A와 다중 문서 조회는 PR #117로 main에 병합되었다. 단계 B부터 구현을 재개한다. 현재 관리 UI는 #116의 시안이다. 이 문서의 PR 제출·병합 대기 단계는 마지막 합의인 **변경 확인 → 바로 저장**으로 대체한다. 브랜치 보호·권한 오류를 우회하지 않으며, 기준 커밋 변경은 충돌로 반환하고 편집 내용을 보존한다. 실제 팀 설정·개인 연결 설정은 개발 중 변경하지 않는다.
+
+후속 작업 분해는 `2026-11-28-workspace-settings-management.md`를 따른다. 폴더 재포함은 사용자 확정 범위이며 후속으로 미루지 않는다. 작업 7A(새 형식/구버전 보호) → 7B(앱·MCP 공용 판정) → 7C(실제 트리/왕복 저장)로 나누어 완료한다.
+
+진행 순서: 별도 로컬 registry와 legacy 호환 기반(Task 4) → 등록/조회·새로고침·해제 연결(Task 5/7) → 설정 편집·충돌 방지 직접 저장(Task 6 대체) → 실제 관리 UI 및 Storybook 검증(Task 8). registry 자체는 등록 확인/권한 검사/원격 최신성 검사를 대신하지 않는다.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task in this session. 기존 변경사항을 보존하고 별도 승인 없이 commit/push하지 않는다.
 
 **Goal:** 기준 저장소의 공유 YAML을 앱과 MCP가 동일하게 해석하고, 사용자가 확인한 연결만 등록·사용한다.

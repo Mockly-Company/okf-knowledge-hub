@@ -16,7 +16,7 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
-import { Link, NavLink, useLocation } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { StatusBadge } from "@/components/patterns/StatusBadge";
 import { useOptionalPersonalDashboard } from "@/features/dashboard/PersonalDashboardProvider";
 import { Button, IconButton } from "@/components/ui/button";
@@ -99,6 +99,7 @@ export function AppSidebar({
   aiGateway,
 }: AppSidebarProps) {
   const location = useLocation();
+  const navigate = useNavigate();
   const {
     state: documentsState,
     selectDocument,
@@ -219,16 +220,16 @@ export function AppSidebar({
             <span className="px-[var(--space-1)] text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-muted)]">
               선택된 Project
             </span>
-            {currentWorkspace ? (
+            {currentWorkspace || workspaces.length > 0 ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <UnstyledButton
                     type="button"
-                    aria-label={`워크스페이스 전환, 현재 ${currentWorkspace.title} (${describeWorkspaceSubtitle(currentWorkspace)})`}
+                    aria-label={currentWorkspace ? `워크스페이스 전환, 현재 ${currentWorkspace.title} (${describeWorkspaceSubtitle(currentWorkspace)})` : "워크스페이스 선택"}
                     disabled={activeProject.isSelecting}
                     className="flex min-h-[var(--control-height)] w-full min-w-0 items-center gap-[var(--space-2)] rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-[var(--space-3)] py-[var(--space-2)] text-left hover:border-[var(--color-border-hover)] disabled:opacity-60"
                   >
-                    {currentWorkspace.project ? (
+                    {currentWorkspace?.project ? (
                       <SquareKanban
                         aria-hidden="true"
                         strokeWidth={1.75}
@@ -243,10 +244,10 @@ export function AppSidebar({
                     )}
                     <span className="grid min-w-0 flex-1">
                       <span className="truncate font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-                        {currentWorkspace.title}
+                        {currentWorkspace?.title ?? "워크스페이스 선택"}
                       </span>
                       <span className="truncate text-[length:var(--font-meta-size)] leading-[var(--font-meta-line)] text-[var(--color-text-muted)]">
-                        {describeWorkspaceSubtitle(currentWorkspace)}
+                        {currentWorkspace ? describeWorkspaceSubtitle(currentWorkspace) : null}
                       </span>
                     </span>
                     <ChevronsUpDown
@@ -261,7 +262,7 @@ export function AppSidebar({
                   className="w-64 max-w-[calc(100vw-var(--space-6))]"
                 >
                   <DropdownMenuRadioGroup
-                    value={currentWorkspace.id}
+                    value={currentWorkspace?.id ?? ""}
                     onValueChange={(id) =>
                       void activeProject.selectWorkspace(id).catch(() => undefined)
                     }
@@ -309,11 +310,11 @@ export function AppSidebar({
                     })}
                   </DropdownMenuRadioGroup>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => setConnectDialogOpen(true)}>
+                  <DropdownMenuItem onSelect={() => !currentWorkspace || activeProject.registeredWorkspaceIds?.includes(currentWorkspace.id) ? navigate("/settings?category=workspaces") : setConnectDialogOpen(true)}>
                     <Plus aria-hidden="true" strokeWidth={1.75} />
                     <span>새 워크스페이스 추가</span>
                   </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => setManageDialogOpen(true)}>
+                  <DropdownMenuItem onSelect={() => !currentWorkspace || activeProject.registeredWorkspaceIds?.includes(currentWorkspace.id) ? navigate("/settings?category=workspaces") : setManageDialogOpen(true)}>
                     <SlidersHorizontal aria-hidden="true" strokeWidth={1.75} />
                     <span>워크스페이스 설정</span>
                   </DropdownMenuItem>

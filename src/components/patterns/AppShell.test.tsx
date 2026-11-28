@@ -56,6 +56,14 @@ describe("AppShell", () => {
     expect(screen.getByRole("heading", { name: "Documents" })).toBeInTheDocument();
   });
 
+  it("starts with the overlay sidebar closed on narrow screens", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 1023px)" }));
+    renderShell("/documents");
+    expect(screen.queryByRole("navigation", { name: "주 메뉴" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "사이드바 열기" }));
+    expect(screen.getByRole("navigation", { name: "주 메뉴" })).toBeVisible();
+  });
+
   it("collapses and restores the sidebar", async () => {
     renderShell();
     await userEvent.click(screen.getByRole("button", { name: "사이드바 접기" }));

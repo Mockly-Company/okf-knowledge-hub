@@ -2,6 +2,10 @@
 use super::{AutomationProjectSummary, AutomationRuntime};
 use crate::error::AppError;
 use crate::settings::model::DocsRepository;
+use crate::settings::workspace_registry::RegistrationLookup;
+use crate::workspace::registered_context::{
+    resolve_registered_workspace, RegisteredWorkspaceContext,
+};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -26,12 +30,15 @@ pub(super) struct McpWorkspaceSummary {
     pub default_project_id: Option<String>,
     pub local_path: Option<PathBuf>,
     pub local_available: bool,
+    #[serde(skip)]
+    pub registration: Option<crate::settings::workspace_registry::WorkspaceRegistration>,
 }
 
 pub(super) struct ResolvedMcpTarget {
     pub workspace: McpWorkspaceSummary,
     pub project: Option<AutomationProjectSummary>,
     pub fingerprint: String,
+    pub shared: Option<RegisteredWorkspaceContext>,
 }
 
 pub(super) struct McpWorkspaceCatalog<'a> {
@@ -47,10 +54,30 @@ impl<'a> McpWorkspaceCatalog<'a> {
         let settings = LocalSettingsService::new(super::JsonFileSettingsStore::new(
             self.runtime.app_data_dir.join("settings.json"),
         ));
+        let registry = settings.workspace_registry();
+        let snapshot = registry.snapshot()?;
         let registered = settings.load_hub_workspaces()?;
         let mut list = Vec::new();
+        for entry in snapshot.registrations {
+            list.push(McpWorkspaceSummary {
+                id: entry.workspace_id.to_string(),
+                title: entry.source.full_name.clone(),
+                docs_repository: None,
+                projects: vec![],
+                default_project_id: None,
+                local_path: None,
+                local_available: false,
+                registration: Some(entry),
+            });
+        }
         let mut seen = std::collections::HashSet::new();
         for ws in registered {
+            if !matches!(
+                registry.lookup_id(&ws.id)?,
+                RegistrationLookup::Unregistered
+            ) {
+                continue;
+            }
             if !seen.insert(ws.id.clone()) {
                 return Err(super::mcp_sdk::error("중복 workspace ID입니다."));
             }
@@ -124,6 +151,7 @@ impl<'a> McpWorkspaceCatalog<'a> {
                 default_project_id,
                 local_available: local_path.is_some(),
                 local_path,
+                registration: None,
             });
         }
         if self.runtime.mcp_workspace_id.starts_with("launch:") {
@@ -153,6 +181,7 @@ impl<'a> McpWorkspaceCatalog<'a> {
                     .workspace_dir
                     .as_ref()
                     .is_some_and(|p| p.exists()),
+                registration: None,
             });
         }
         Ok(list)
@@ -195,7 +224,89 @@ impl<'a> McpWorkspaceCatalog<'a> {
             workspace,
             project,
             fingerprint,
+            shared: None,
         })
+    }
+
+    pub async fn resolve_current(
+        &self,
+        workspace_id: Option<&str>,
+    ) -> Result<ResolvedMcpTarget, AppError> {
+        let settings = crate::settings::service::LocalSettingsService::new(
+            super::JsonFileSettingsStore::new(self.runtime.app_data_dir.join("settings.json")),
+        );
+        let id = workspace_id.unwrap_or(&self.runtime.mcp_workspace_id);
+        if matches!(
+            settings.workspace_registry().lookup_id(id)?,
+            RegistrationLookup::Unregistered
+        ) {
+            return self.resolve(workspace_id, None);
+        }
+        let github = self.runtime.build_github_service()?;
+        let context = resolve_registered_workspace(&github, &settings, id)
+            .await?
+            .ok_or_else(|| super::mcp_sdk::error("워크스페이스 등록을 찾지 못했어요."))?;
+        let workspace = summary_from_context(&context);
+        let project = workspace
+            .default_project_id
+            .as_ref()
+            .and_then(|id| workspace.projects.iter().find(|project| &project.id == id))
+            .cloned();
+        let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&json!({"registration":context.registration,"commit":context.workspace.provenance.commit,"config":context.workspace.config_fingerprint,"targets":context.workspace.target_fingerprint})).map_err(|e| super::mcp_sdk::error(e.to_string()))?));
+        Ok(ResolvedMcpTarget {
+            workspace,
+            project,
+            fingerprint,
+            shared: Some(context),
+        })
+    }
+
+    pub async fn list_current(&self) -> Result<Vec<serde_json::Value>, AppError> {
+        let mut items = Vec::new();
+        for summary in self.list()? {
+            if summary.registration.is_none() {
+                items.push(json!(summary));
+                continue;
+            }
+            match self.resolve_current(Some(&summary.id)).await {
+                Ok(target) => items.push(json!(target.workspace)),
+                Err(error) => items.push(json!({"id":summary.id,"source":summary.registration.map(|entry|entry.source),"status":"unavailable","error":error})),
+            }
+        }
+        Ok(items)
+    }
+}
+
+fn summary_from_context(context: &RegisteredWorkspaceContext) -> McpWorkspaceSummary {
+    let workspace = &context.workspace;
+    McpWorkspaceSummary {
+        id: workspace.id.to_string(),
+        title: workspace.name.clone(),
+        docs_repository: Some(DocsRepository {
+            repository_id: workspace.docs_repository.id.clone(),
+            full_name: workspace.docs_repository.full_name.clone(),
+        }),
+        projects: workspace
+            .projects
+            .iter()
+            .map(|project| AutomationProjectSummary {
+                id: project.id.clone(),
+                owner: project.owner.clone(),
+                number: project.number,
+                title: workspace
+                    .project_titles
+                    .get(&project.id)
+                    .cloned()
+                    .unwrap_or_default(),
+                scope: project
+                    .scope
+                    .unwrap_or(crate::project_board::ProjectOwnerScope::Organization),
+            })
+            .collect(),
+        default_project_id: workspace.default_project_id.clone(),
+        local_path: None,
+        local_available: false,
+        registration: Some(context.registration.clone()),
     }
 }
 
@@ -294,7 +405,10 @@ impl AutomationRuntime {
         &mut self,
         target: &ResolvedMcpTarget,
     ) -> Result<(), AppError> {
-        if self.workspace_dir.is_some() || target.workspace.id.starts_with("launch:") {
+        if target.shared.is_some()
+            || self.workspace_dir.is_some()
+            || target.workspace.id.starts_with("launch:")
+        {
             return Ok(());
         }
         let Some(repo) = &target.workspace.docs_repository else {
@@ -449,6 +563,52 @@ impl AutomationRuntime {
         Ok(())
     }
     pub(super) fn for_mcp_target(&self, target: &ResolvedMcpTarget) -> Result<Self, AppError> {
+        if let Some(context) = &target.shared {
+            let workspace = &context.workspace;
+            let mut runtime = Self {
+                mcp_workspace_id: workspace.id.to_string(),
+                mcp_target_fingerprint: target.fingerprint.clone(),
+                mcp_document_roots: Some(workspace.document_roots.clone()),
+                mcp_document_scopes: Some(workspace.document_repositories.clone()),
+                mcp_remote_rules: workspace
+                    .rules
+                    .as_ref()
+                    .map(|rules| (rules.text.clone(), rules.url.clone())),
+                mcp_projects: target.workspace.projects.clone(),
+                app_data_dir: self.app_data_dir.clone(),
+                workspace_dir: None,
+                docs_root_rel: workspace
+                    .document_roots
+                    .first()
+                    .cloned()
+                    .unwrap_or_default(),
+                active_project: target.project.clone(),
+                ai_context: crate::settings::ai_runner::ActiveWorkspaceAiContext {
+                    workspace_title: Some(workspace.name.clone()),
+                    docs_repository_full_name: Some(workspace.docs_repository.full_name.clone()),
+                    project: None,
+                    assignees: workspace.assignees.clone(),
+                    current_user_login: None,
+                    code_repositories: workspace
+                        .code_repositories
+                        .iter()
+                        .map(
+                            |repository| crate::settings::ai_runner::LinkedCodeRepoRuleInfo {
+                                key: repository.key.clone(),
+                                label: repository.label.clone(),
+                                full_name: repository.github.full_name.clone(),
+                                local_path: None,
+                            },
+                        )
+                        .collect(),
+                },
+                connected_workspaces: self.connected_workspaces.clone(),
+                #[cfg(test)]
+                test_github: self.test_github.clone(),
+            };
+            runtime.select_mcp_project(None)?;
+            return Ok(runtime);
+        }
         if target.workspace.id == self.mcp_workspace_id
             && target.workspace.id.starts_with("launch:")
         {
@@ -557,6 +717,9 @@ impl AutomationRuntime {
         &self,
         target: &ResolvedMcpTarget,
     ) -> Result<(), AppError> {
+        if target.shared.is_some() {
+            return Ok(());
+        }
         let Some(expected) = target
             .workspace
             .docs_repository
@@ -688,6 +851,55 @@ mod tests {
             std::fs::read(dir.path().join("settings.json")).unwrap(),
             before
         );
+    }
+
+    #[test]
+    fn shared_registrations_and_tombstones_are_used_without_rewriting_legacy_settings() {
+        use crate::settings::workspace_registry::WorkspaceRegistration;
+        use crate::workspace::shared::WorkspaceSourceRef;
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = fixture(dir.path());
+        let settings = crate::settings::service::LocalSettingsService::new(
+            JsonFileSettingsStore::new(dir.path().join("settings.json")),
+        );
+        let id = uuid::Uuid::parse_str("d5b90530-6041-47e3-a348-2bff3642d5fb").unwrap();
+        settings
+            .workspace_registry()
+            .confirm_registration(WorkspaceRegistration {
+                workspace_id: id,
+                source: WorkspaceSourceRef {
+                    repository_id: "R_CONFIG".into(),
+                    full_name: "acme/config".into(),
+                },
+                accepted_commit: "a".repeat(40),
+                accepted_config_fingerprint: "b".repeat(64),
+                accepted_target_fingerprint: "c".repeat(64),
+                legacy_ids: vec!["A".into()],
+            })
+            .unwrap();
+        let before = std::fs::read(dir.path().join("settings.json")).unwrap();
+        let list = McpWorkspaceCatalog::new(&runtime).list().unwrap();
+        assert_eq!(
+            list.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            [id.to_string().as_str(), "B"]
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("settings.json")).unwrap(),
+            before
+        );
+        settings.workspace_registry().remove(id).unwrap();
+        assert_eq!(
+            McpWorkspaceCatalog::new(&runtime)
+                .list()
+                .unwrap()
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["B"]
+        );
+        assert!(McpWorkspaceCatalog::new(&runtime)
+            .resolve(Some("A"), None)
+            .is_err());
     }
 
     #[test]
