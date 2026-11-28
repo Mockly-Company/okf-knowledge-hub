@@ -9,7 +9,7 @@ import {
   useState,
   type PropsWithChildren,
 } from "react";
-import { QueryClientContext } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { hubWorkspaceQueryKey } from "@/features/active-project/ActiveProjectProvider";
 import { projectBoardKeys } from "@/features/project-board/queryKeys";
 import type { WorkspaceConnectionGateway } from "./WorkspaceConnectionGateway";
@@ -96,7 +96,7 @@ export function WorkspaceConnectionProvider({
   gateway,
   children,
 }: WorkspaceConnectionProviderProps) {
-  const queryClient = useContext(QueryClientContext);
+  const queryClient = useQueryClient();
   const [account, dispatchAccount] = useReducer(
     accountSessionReducer,
     undefined,
@@ -142,9 +142,6 @@ export function WorkspaceConnectionProvider({
   useEffect(() => {
     const prevStatus = prevAccountStatusRef.current;
     prevAccountStatusRef.current = account.status;
-    if (!queryClient) {
-      return;
-    }
     const leftAuthenticated =
       (prevStatus === "authenticated" || prevStatus === "logging_out") &&
       (account.status === "signed_out" ||
@@ -157,7 +154,6 @@ export function WorkspaceConnectionProvider({
   const lastInvalidatedLoginVersionRef = useRef(0);
   useEffect(() => {
     if (
-      !queryClient ||
       authSession.origin !== "login" ||
       authSession.version === 0 ||
       lastInvalidatedLoginVersionRef.current === authSession.version

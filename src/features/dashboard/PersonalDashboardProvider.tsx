@@ -100,15 +100,6 @@ export function PersonalDashboardProvider({
   const authSessionVersion = connection?.authSessionVersion ?? 0;
   const authSessionOrigin = connection?.authSessionOrigin ?? null;
 
-  const authSessionVersionRef = useRef(authSessionVersion);
-  authSessionVersionRef.current = authSessionVersion;
-  const authSessionOriginRef = useRef(authSessionOrigin);
-  authSessionOriginRef.current = authSessionOrigin;
-  const workspacesKeyRef = useRef(workspacesKey);
-  workspacesKeyRef.current = workspacesKey;
-  const viewerLoginRef = useRef(viewerLogin);
-  viewerLoginRef.current = viewerLogin;
-
   const enabled =
     authStatus === "authenticated" &&
     (activeProject === null || workspaceCount > 0);
@@ -140,17 +131,21 @@ export function PersonalDashboardProvider({
         pendingSyncByKeyRef.current.delete(serialized);
       }
       const isFreshLoginSync =
-        authSessionOriginRef.current === "login" &&
-        authSessionVersionRef.current > 0 &&
-        syncedLoginVersionRef.current !== authSessionVersionRef.current;
+        authSessionOrigin === "login" &&
+        authSessionVersion > 0 &&
+        syncedLoginVersionRef.current !== authSessionVersion;
       if (isFreshLoginSync) {
-        syncedLoginVersionRef.current = authSessionVersionRef.current;
+        syncedLoginVersionRef.current = authSessionVersion;
       }
       const forceSync = Boolean(pending?.forceSync) || isFreshLoginSync;
       const retryWorkspaceId = pending?.retryWorkspaceId ?? null;
       const rawFilter = typeof currentKey[2] === "string" ? currentKey[2] : "__me__";
       const resolvedFilter = rawFilter === "__me__" ? null : rawFilter;
-      const currentScopeKey = `${authSessionVersionRef.current}::${workspacesKeyRef.current}::${viewerLoginRef.current ?? ""}`;
+      const currentWorkspacesKey =
+        typeof currentKey[3] === "string" ? currentKey[3] : "";
+      const currentViewerLogin =
+        typeof currentKey[4] === "string" ? currentKey[4] : "__anon__";
+      const currentScopeKey = `${authSessionVersion}::${currentWorkspacesKey}::${currentViewerLogin}`;
       const isFirstFetchForScope =
         lastBoardInvalidatedScopeRef.current !== currentScopeKey;
 

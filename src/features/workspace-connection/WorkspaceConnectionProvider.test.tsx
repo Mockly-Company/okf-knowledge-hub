@@ -1,7 +1,8 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGateway";
+import { createTestQueryClient, TestQueryProvider } from "@/test/queryTestUtils";
 import { WorkspaceConnectionProvider, useWorkspaceConnection } from "./WorkspaceConnectionProvider";
 
 afterEach(cleanup);
@@ -26,9 +27,11 @@ function Probe() {
 
 function renderProvider(gateway: FakeWorkspaceConnectionGateway) {
   return render(
-    <WorkspaceConnectionProvider gateway={gateway}>
-      <Probe />
-    </WorkspaceConnectionProvider>,
+    <TestQueryProvider>
+      <WorkspaceConnectionProvider gateway={gateway}>
+        <Probe />
+      </WorkspaceConnectionProvider>
+    </TestQueryProvider>,
   );
 }
 
@@ -100,10 +103,22 @@ describe("WorkspaceConnectionProvider", () => {
     await waitFor(() => expect(gateway.listenerCount().auth).toBe(0));
   });
 
+  it("throws when rendered outside QueryClientProvider", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(() =>
+        render(
+          <WorkspaceConnectionProvider gateway={FakeWorkspaceConnectionGateway.disconnected()}>
+            <Probe />
+          </WorkspaceConnectionProvider>,
+        ),
+      ).toThrow();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it("distinguishes initial session restore from interactive login and clears React Query cache on logout", async () => {
-    const { createTestQueryClient, TestQueryProvider } = await import(
-      "@/test/queryTestUtils"
-    );
     const user = userEvent.setup();
     const queryClient = createTestQueryClient();
     queryClient.setQueryData(["projectBoard", "board", "PVT_alpha"], {

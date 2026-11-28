@@ -433,13 +433,15 @@ describe("HomePage (내 대시보드)", () => {
 
   it("preserves legacy HomeTasks/HomeInsights preview layout when explicit preview props are provided", async () => {
     render(
-      <WorkspaceConnectionProvider
-        gateway={FakeWorkspaceConnectionGateway.connected()}
-      >
-        <MemoryRouter>
-          <HomePage tasks={unavailableHomeTasks} />
-        </MemoryRouter>
-      </WorkspaceConnectionProvider>,
+      <TestQueryProvider>
+        <WorkspaceConnectionProvider
+          gateway={FakeWorkspaceConnectionGateway.connected()}
+        >
+          <MemoryRouter>
+            <HomePage tasks={unavailableHomeTasks} />
+          </MemoryRouter>
+        </WorkspaceConnectionProvider>
+      </TestQueryProvider>,
     );
 
     expect(

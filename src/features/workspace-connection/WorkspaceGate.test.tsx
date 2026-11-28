@@ -2,6 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGateway";
+import { TestQueryProvider } from "@/test/queryTestUtils";
 import { WorkspaceConnectionProvider } from "./WorkspaceConnectionProvider";
 import { WorkspaceGate } from "./WorkspaceGate";
 
@@ -9,15 +10,17 @@ afterEach(cleanup);
 
 function renderGate(gateway: FakeWorkspaceConnectionGateway) {
   return render(
-    <WorkspaceConnectionProvider gateway={gateway}>
-      <MemoryRouter>
-        <Routes>
-          <Route element={<WorkspaceGate />}>
-            <Route index element={<h1>프로젝트 진행 상황</h1>} />
-          </Route>
-        </Routes>
-      </MemoryRouter>
-    </WorkspaceConnectionProvider>,
+    <TestQueryProvider>
+      <WorkspaceConnectionProvider gateway={gateway}>
+        <MemoryRouter>
+          <Routes>
+            <Route element={<WorkspaceGate />}>
+              <Route index element={<h1>프로젝트 진행 상황</h1>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </WorkspaceConnectionProvider>
+    </TestQueryProvider>,
   );
 }
 

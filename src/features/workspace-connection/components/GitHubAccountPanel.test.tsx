@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGateway";
+import { TestQueryProvider } from "@/test/queryTestUtils";
 import { WorkspaceConnectionProvider } from "../WorkspaceConnectionProvider";
 import { GitHubAccountPanel } from "./GitHubAccountPanel";
 
@@ -10,9 +11,11 @@ afterEach(cleanup);
 
 function renderPanel(gateway = FakeWorkspaceConnectionGateway.connected()) {
   const view = render(
-    <WorkspaceConnectionProvider gateway={gateway}>
-      <GitHubAccountPanel />
-    </WorkspaceConnectionProvider>,
+    <TestQueryProvider>
+      <WorkspaceConnectionProvider gateway={gateway}>
+        <GitHubAccountPanel />
+      </WorkspaceConnectionProvider>
+    </TestQueryProvider>,
   );
   return { ...view, gateway, user: userEvent.setup() };
 }

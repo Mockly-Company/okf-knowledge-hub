@@ -530,7 +530,9 @@ export function ProjectPage({
   const queryProjectId = activeProject ? activeProjectId : LEGACY_BOARD_ID;
 
   const currentQueryProjectIdRef = useRef<string | null>(queryProjectId);
-  currentQueryProjectIdRef.current = queryProjectId;
+  useEffect(() => {
+    currentQueryProjectIdRef.current = queryProjectId;
+  }, [queryProjectId]);
   const lastAutoSyncAttemptByProjectRef = useRef<Map<string, number>>(
     new Map(),
   );
@@ -555,12 +557,21 @@ export function ProjectPage({
     enabled: queryProjectId !== null,
   });
   const syncMutation = useMutation({
-    mutationFn: async (_vars: { projectId: string; mode: "manual" | "auto" }) =>
-      gateway.syncProjectBoard(),
-    onSuccess: (fresh, vars) => {
-      lastAutoSyncAttemptByProjectRef.current.set(vars.projectId, Date.now());
-      if (currentQueryProjectIdRef.current === vars.projectId) {
-        queryClient.setQueryData(projectBoardKeys.board(vars.projectId), fresh);
+    mutationFn: async (projectId: string): Promise<ProjectBoard | null> => {
+      // gateway.syncProjectBoard()는 백엔드 활성 프로젝트 기준으로 동작하므로
+      // 호출 시점에 프로젝트가 이미 바뀌었다면 불필요한 네트워크 호출을 건너뛴다.
+      if (currentQueryProjectIdRef.current !== projectId) {
+        return null;
+      }
+      return gateway.syncProjectBoard();
+    },
+    onSuccess: (fresh, projectId) => {
+      if (fresh === null) {
+        return;
+      }
+      lastAutoSyncAttemptByProjectRef.current.set(projectId, Date.now());
+      if (currentQueryProjectIdRef.current === projectId) {
+        queryClient.setQueryData(projectBoardKeys.board(projectId), fresh);
       }
       // 보드가 GitHub와 동기화되면 홈 대시보드도 최신 디스크 캐시를 반영하도록 무효화한다.
       void queryClient.invalidateQueries({
@@ -602,7 +613,7 @@ export function ProjectPage({
   const retryLoad = () => {
     if (isSyncMutationError && board !== null && queryProjectId !== null) {
       lastAutoSyncAttemptByProjectRef.current.set(queryProjectId, Date.now());
-      mutateBoardSync({ projectId: queryProjectId, mode: "manual" });
+      mutateBoardSync(queryProjectId);
       return;
     }
     resetBoardSync();
@@ -615,7 +626,7 @@ export function ProjectPage({
         return;
       }
       lastAutoSyncAttemptByProjectRef.current.set(projectId, Date.now());
-      mutateBoardSync({ projectId, mode: "auto" });
+      mutateBoardSync(projectId);
     },
     [isSyncMutationPending, mutateBoardSync],
   );
@@ -1248,7 +1259,7 @@ export function ProjectPage({
                     queryProjectId,
                     Date.now(),
                   );
-                  mutateBoardSync({ projectId: queryProjectId, mode: "manual" });
+                  mutateBoardSync(queryProjectId);
                 }
               }}
               disabled={isFetchingBoard || isSyncingBoard || isUnlinked}
