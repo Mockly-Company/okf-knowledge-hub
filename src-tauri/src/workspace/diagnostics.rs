@@ -16,6 +16,9 @@ impl From<ValidationDiagnostic> for WorkspaceDiagnostic {
     fn from(item: ValidationDiagnostic) -> Self {
         Self {
             code: match item.code {
+                ValidationDiagnosticCode::DocumentRulesInvalid => {
+                    WorkspaceDiagnosticCode::WorkspaceStructureInvalid
+                }
                 ValidationDiagnosticCode::DocumentExclusionInvalid => {
                     WorkspaceDiagnosticCode::DocumentExclusionInvalid
                 }

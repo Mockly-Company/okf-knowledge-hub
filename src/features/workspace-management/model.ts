@@ -7,11 +7,18 @@ export interface WorkspaceProvenance {
   fetchedAtUnix: number; freshness: "live" | "stale"; sourceIsFork: boolean;
 }
 export interface SharedRepository { id: string; full_name: string; [key: string]: unknown }
-export interface DocumentRepository {
-  repository: SharedRepository;
-  roots: Array<{ path: string; exclude?: string[]; [key: string]: unknown }>;
+export interface FolderScopeRule {
+  path: string;
+  action: "include" | "exclude";
   [key: string]: unknown;
 }
+export type DocumentRepository = {
+  repository: SharedRepository;
+  [key: string]: unknown;
+} & (
+  | { roots: Array<{ path: string; exclude?: string[]; [key: string]: unknown }>; rules?: never }
+  | { rules: FolderScopeRule[]; roots?: never }
+);
 export interface SharedWorkspaceDefinition {
   id: string; name: string; sourceRepository: WorkspaceSourceRef;
   docsRepository: SharedRepository; docsRepositoryInferred: boolean; documentRoots: string[];

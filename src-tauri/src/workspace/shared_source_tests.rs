@@ -7,6 +7,21 @@ const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 #[tokio::test]
+async fn v2_contract_is_not_activated_before_all_document_readers_support_it() {
+    let text = include_str!("fixtures/folder-rules-v2.yml");
+    let (github, requests) = fixture(replies(text, SHA));
+    assert!(matches!(
+        resolve_shared_workspace(&github, &source(), None)
+            .await
+            .unwrap(),
+        SharedWorkspaceLookup::Invalid { .. }
+    ));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests.iter().all(|(_, body)| body.is_none()));
+}
+
+#[tokio::test]
 async fn project_display_titles_are_verified_metadata_not_connection_changes() {
     let text = yaml("Team")
         + "github:\n  project: {id: P1, owner: team, number: 1, scope: organization}\n";

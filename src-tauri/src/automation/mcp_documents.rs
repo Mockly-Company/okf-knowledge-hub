@@ -30,6 +30,7 @@ impl AutomationRuntime {
             return Ok(scopes);
         }
         Ok(vec![DocumentRepository {
+            rules: None,
             repository: source,
             roots: self
                 .document_roots()?

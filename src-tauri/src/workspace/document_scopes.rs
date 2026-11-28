@@ -8,6 +8,7 @@ impl DocumentsConfig {
             repositories.push(DocumentRepository {
                 repository: self.repository.clone().unwrap_or_else(|| source.clone()),
                 roots: self.roots.clone(),
+                rules: None,
                 extra: Default::default(),
             });
         }
@@ -23,6 +24,26 @@ impl DocumentRepository {
         let Some(path) = normalized_path(path).filter(|path| path != ".") else {
             return false;
         };
+        if let Some(rules) = &self.rules {
+            if !self.roots.is_empty() || !super::folder_contract::valid_rules(rules) {
+                return false;
+            }
+            return rules
+                .iter()
+                .filter_map(|rule| {
+                    let base = normalized_path(&rule.path)?;
+                    within(&path, &base).then_some((
+                        if base == "." {
+                            0
+                        } else {
+                            base.split('/').count()
+                        },
+                        rule.action,
+                    ))
+                })
+                .max_by_key(|(depth, _)| *depth)
+                .is_some_and(|(_, action)| action == super::FolderScopeAction::Include);
+        }
         let mut included = false;
         for root in &self.roots {
             let Some(base) = normalized_path(&root.path) else {
@@ -80,6 +101,24 @@ mod tests {
     use super::*;
     use crate::workspace::{model::WorkspaceDocument, validation::validate_workspace};
     use serde_json::json;
+
+    #[test]
+    fn v2_most_specific_rule_wins_without_disabling_descendants() {
+        let repository: DocumentRepository = serde_yaml_ng::from_str(
+            "repository: {id: R_DOCS, full_name: team/docs}\nroots: []\nrules:\n  - {path: docs, action: include}\n  - {path: docs/private, action: exclude}\n  - {path: docs/private/public, action: include}\n  - {path: docs/private/public/secret, action: exclude}\n",
+        ).unwrap();
+        for (path, expected) in [
+            ("docs/readme.md", true),
+            ("docs/private/a.md", false),
+            ("docs/private/public/a.md", true),
+            ("docs/private/public/secret/a.md", false),
+            ("docs/private-other/a.md", true),
+            ("docs2/a.md", false),
+            ("docs/../outside.md", false),
+        ] {
+            assert_eq!(repository.includes_path(path), expected, "{path}");
+        }
+    }
 
     fn source() -> GithubRepositoryRef {
         GithubRepositoryRef {
