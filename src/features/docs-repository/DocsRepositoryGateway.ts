@@ -55,6 +55,7 @@ export type PullOutcome =
  * 워크스페이스 및 문서 저장소 게이트웨이.
  */
 export interface DocsRepositoryGateway {
+  onWorkspaceDefinitionChanged?(listener: (change: {workspaceId: string; commit: string}) => void): Promise<() => void>;
   prepare(fullName: string): Promise<PreparedDocsRepository>;
   connect(
     projectId: string,

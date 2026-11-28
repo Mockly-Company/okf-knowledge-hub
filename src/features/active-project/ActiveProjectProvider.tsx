@@ -37,6 +37,7 @@ export const LAST_ACTIVE_PROJECT_KEY = "okhub.last-active-project-id";
 export const hubWorkspaceQueryKey = ["hubWorkspaces", "list"] as const;
 
 export interface ActiveProjectContextValue {
+  configurationRevision?: string;
   /** 통합 워크스페이스 목록 (`Project + 문서 저장소` 및 `문서 저장소 단독` 모두 포함). */
   workspaces: HubWorkspace[];
   registeredWorkspaceIds?: string[];
@@ -171,6 +172,17 @@ export function ActiveProjectProvider({
     readLastActiveProjectId(),
   );
   const activeWorkspaceIdRef = useRef(activeWorkspaceId);
+  const [configurationRevision,setConfigurationRevision]=useState<string>();
+  useEffect(()=>{
+    if(!docsRepositoryGateway?.onWorkspaceDefinitionChanged)return;
+    let alive=true,unlisten:(()=>void)|undefined;
+    void docsRepositoryGateway.onWorkspaceDefinitionChanged(change=>{
+      if(!alive)return;
+      if(change.workspaceId===activeWorkspaceIdRef.current)setConfigurationRevision(change.commit);
+      void queryClient.invalidateQueries({queryKey:hubWorkspaceQueryKey});
+    }).then(stop=>{if(alive)unlisten=stop;else stop();}).catch(()=>{});
+    return()=>{alive=false;unlisten?.();};
+  },[docsRepositoryGateway,queryClient]);
   const [docsMissing, setDocsMissing] = useState(false);
   const [guardSelectError, setGuardSelectError] = useState<string | null>(null);
 
@@ -1059,6 +1071,7 @@ export function ActiveProjectProvider({
   const value = useMemo<ActiveProjectContextValue>(
     () => ({
       workspaces,
+      configurationRevision,
       registeredWorkspaceIds: workspacesQuery.data?.registeredWorkspaceIds,
       activeWorkspace,
       activeWorkspaceId: effectiveActiveWorkspaceId,
@@ -1087,6 +1100,7 @@ export function ActiveProjectProvider({
     }),
     [
       workspaces,
+      configurationRevision,
       workspacesQuery.data?.registeredWorkspaceIds,
       activeWorkspace,
       effectiveActiveWorkspaceId,

@@ -17,6 +17,7 @@ function shortRepoName(fullName: string): string {
 }
 
 export class FakeDocsRepositoryGateway implements DocsRepositoryGateway {
+  onWorkspaceDefinitionChanged?: DocsRepositoryGateway["onWorkspaceDefinitionChanged"];
   prepareResult: PreparedDocsRepository = {
     parentDirectory: "/app/repos/Mockly-Company",
     alreadyCloned: false,

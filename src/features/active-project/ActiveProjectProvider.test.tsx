@@ -54,6 +54,19 @@ function renderProvider(projectGateway: FakeProjectBoardGateway) {
 }
 
 describe("ActiveProjectProvider", () => {
+  it("refreshes changed definitions without selecting a different workspace",async()=>{
+    const docs=new FakeDocsRepositoryGateway();let notify!:(change:{workspaceId:string;commit:string})=>void;
+    docs.onWorkspaceDefinitionChanged=async listener=>{notify=listener;return()=>{};};
+    const id="d5b90530-6041-47e3-a348-2bff3642d5fb";
+    docs.workspaces=[{id,title:"Team",project:null,docsRepository:{repositoryId:"R1",fullName:"team/docs"}}];docs.activeWorkspaceId=id;
+    const select=vi.spyOn(docs,"setActiveWorkspace"),list=vi.spyOn(docs,"listWorkspaces");
+    function Revision(){const value=useActiveProject();return <output>{value.activeWorkspaceId}:{value.configurationRevision??"none"}</output>;}
+    render(<TestQueryProvider><ActiveProjectProvider projectGateway={FakeProjectBoardGateway.empty()} docsRepositoryGateway={docs}><Revision/></ActiveProjectProvider></TestQueryProvider>);
+    await screen.findByText(`${id}:none`);await waitFor(()=>expect(notify).toBeDefined());
+    const before=list.mock.calls.length;notify({workspaceId:id,commit:"new-commit"});
+    await screen.findByText(`${id}:new-commit`);await waitFor(()=>expect(list.mock.calls.length).toBeGreaterThan(before));expect(select).not.toHaveBeenCalled();
+    notify({workspaceId:"other",commit:"other-commit"});expect(screen.getByText(`${id}:new-commit`)).toBeInTheDocument();
+  });
   beforeEach(() => localStorage.clear());
   afterEach(cleanup);
 

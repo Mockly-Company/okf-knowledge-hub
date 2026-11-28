@@ -4,6 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as ActiveProjectModule from "@/features/active-project/ActiveProjectProvider";
 import { DocumentsProvider } from "@/features/documents/DocumentsProvider";
+import * as DocumentsModule from "@/features/documents/DocumentsProvider";
 import { aiKeys } from "@/features/ai/queryKeys";
 import { FakeDocsRepositoryGateway } from "@/test/FakeDocsRepositoryGateway";
 import { FakeDocumentsGateway } from "@/test/FakeDocumentsGateway";
@@ -35,6 +36,15 @@ function documentsGateway() {
 }
 
 describe("ProjectDocsRepositoryPicker", () => {
+  it("reloads changed scopes without clearing the current editor buffer",()=>{
+    const reset=vi.fn(),retry=vi.fn();
+    vi.spyOn(DocumentsModule,"useDocuments").mockReturnValue({resetForWorkspaceSwitch:reset,retrySession:retry} as unknown as DocumentsModule.DocumentsContextValue);
+    let revision="old";
+    vi.spyOn(ActiveProjectModule,"useOptionalActiveProject").mockImplementation(()=>({activeWorkspaceId:"W1",configurationRevision:revision,isListing:false} as unknown as ActiveProjectModule.ActiveProjectContextValue));
+    const client=createTestQueryClient();const view=render(<QueryClientProvider client={client}><DocumentsFollowActiveProject/></QueryClientProvider>);
+    revision="new";view.rerender(<QueryClientProvider client={client}><DocumentsFollowActiveProject/></QueryClientProvider>);
+    expect(retry).toHaveBeenCalledTimes(1);expect(reset).not.toHaveBeenCalled();
+  });
   it("does not switch back to the project that started the clone", async () => {
     const user = userEvent.setup();
     const selectProject = mockActiveProject("project-b");

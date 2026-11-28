@@ -15,7 +15,7 @@ use crate::workspace::{
     definition_apply::{SaveContext, SaveOutcome},
     management_journal::SaveJournal,
 };
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
 fn save_journal(services: &AppServices) -> CommandResult<SaveJournal> {
@@ -44,7 +44,8 @@ pub(crate) async fn apply_workspace_change_inner(
         .github
         .as_ref()
         .ok_or_else(authentication_required)?;
-    crate::workspace::definition_apply::apply(
+    let before = services.local_settings.workspace_registry().snapshot()?;
+    let result = crate::workspace::definition_apply::apply(
         &SaveContext {
             github,
             edits: &services.workspace_edits,
@@ -56,7 +57,9 @@ pub(crate) async fn apply_workspace_change_inner(
         request_id,
         confirmed,
     )
-    .await
+    .await;
+    super::workspace_refresh::invalidate_changed_registration(services, &before).await;
+    result
 }
 pub(crate) async fn resolve_workspace_change_inner(
     services: &AppServices,
@@ -70,7 +73,8 @@ pub(crate) async fn resolve_workspace_change_inner(
         .github
         .as_ref()
         .ok_or_else(authentication_required)?;
-    crate::workspace::definition_apply::resolve(
+    let before = services.local_settings.workspace_registry().snapshot()?;
+    let result = crate::workspace::definition_apply::resolve(
         &SaveContext {
             github,
             edits: &services.workspace_edits,
@@ -80,7 +84,9 @@ pub(crate) async fn resolve_workspace_change_inner(
         authority,
         request_id,
     )
-    .await
+    .await;
+    super::workspace_refresh::invalidate_changed_registration(services, &before).await;
+    result
 }
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,19 +121,39 @@ pub(crate) async fn list_pending_workspace_changes_inner(
 }
 #[tauri::command]
 pub async fn apply_workspace_change(
+    app: AppHandle,
     state: State<'_, AppServices>,
     preview_id: Uuid,
     request_id: Uuid,
     confirmed: bool,
 ) -> CommandResult<SaveOutcome> {
-    apply_workspace_change_inner(&state, preview_id, request_id, confirmed).await
+    let result = apply_workspace_change_inner(&state, preview_id, request_id, confirmed).await;
+    notify_saved(&app, &result);
+    result
 }
 #[tauri::command]
 pub async fn resolve_workspace_change(
+    app: AppHandle,
     state: State<'_, AppServices>,
     request_id: Uuid,
 ) -> CommandResult<SaveOutcome> {
-    resolve_workspace_change_inner(&state, request_id).await
+    let result = resolve_workspace_change_inner(&state, request_id).await;
+    notify_saved(&app, &result);
+    result
+}
+fn notify_saved(app: &AppHandle, result: &CommandResult<SaveOutcome>) {
+    if let Ok(SaveOutcome::Saved {
+        workspace_id,
+        commit,
+        local_registration_pending: false,
+        ..
+    }) = result
+    {
+        let _ = app.emit(
+            "workspace-definition-changed",
+            serde_json::json!({"workspaceId":workspace_id,"commit":commit}),
+        );
+    }
 }
 #[tauri::command]
 pub async fn list_pending_workspace_changes(
@@ -395,7 +421,8 @@ pub(crate) async fn confirm_workspace_registration_inner(
         .github
         .as_ref()
         .ok_or_else(authentication_required)?;
-    services
+    let before = services.local_settings.workspace_registry().snapshot()?;
+    let result = services
         .workspace_management
         .confirm_registration(
             github,
@@ -404,7 +431,9 @@ pub(crate) async fn confirm_workspace_registration_inner(
             confirmation,
             authority,
         )
-        .await
+        .await;
+    super::workspace_refresh::invalidate_changed_registration(services, &before).await;
+    result
 }
 
 pub(crate) async fn cancel_workspace_registration_inner(
@@ -507,11 +536,16 @@ pub async fn preview_workspace_registration(
 
 #[tauri::command]
 pub async fn confirm_workspace_registration(
+    app: AppHandle,
     state: State<'_, AppServices>,
     preview_id: Uuid,
     confirmation: RegistrationConfirmation,
 ) -> CommandResult<ManagedWorkspaceDetail> {
-    confirm_workspace_registration_inner(&state, preview_id, confirmation).await
+    let result = confirm_workspace_registration_inner(&state, preview_id, confirmation).await;
+    if let Ok(detail) = &result {
+        let _=app.emit("workspace-definition-changed",serde_json::json!({"workspaceId":detail.workspace.id,"commit":detail.workspace.provenance.commit}));
+    }
+    result
 }
 
 #[tauri::command]
