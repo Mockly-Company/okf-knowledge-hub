@@ -1,4 +1,4 @@
-//! Schema editing contract only. Operational readers deliberately remain v1-only.
+//! Versioned folder contract and explicit, non-mutating schema conversion.
 use std::collections::BTreeMap;
 
 use super::document_scopes::{normalized_path, within};
@@ -175,10 +175,12 @@ mod tests {
     }
 
     #[test]
-    fn operational_reader_rejects_v2_before_partial_interpretation() {
-        let error = WorkspaceDocument::parse(V2).unwrap_err();
+    fn operational_reader_accepts_v2_but_rejects_unknown_versions() {
+        assert!(WorkspaceDocument::parse(V2).is_ok());
+        let error = WorkspaceDocument::parse(&V2.replace("schema_version: 2", "schema_version: 3"))
+            .unwrap_err();
         assert_eq!(error.code, ErrorCode::WorkspaceVersionUnsupported);
-        assert_eq!(error.details["foundVersion"], "2");
+        assert_eq!(error.details["foundVersion"], "3");
         assert_eq!(
             WorkspaceDocument::parse_for_editing(
                 &V2.replace("schema_version: 2", "schema_version: 3")

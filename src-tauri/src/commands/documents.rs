@@ -1182,14 +1182,42 @@ fn resolve_registered_document_workspace(
     requested_workspace_id: Option<Uuid>,
 ) -> CommandResult<(ConnectedDocumentWorkspace, String)> {
     use crate::settings::workspace_registry::RegistrationLookup;
-    if let Some(id)=requested_workspace_id {
-        match local_settings.workspace_registry().lookup_id(&id.to_string())? {
+    if let Some(id) = requested_workspace_id {
+        match local_settings
+            .workspace_registry()
+            .lookup_id(&id.to_string())?
+        {
             RegistrationLookup::Removed => return Err(document_session_stale()),
-            RegistrationLookup::Registered(_) if local_settings.workspace_registry().snapshot()?.active_workspace_id!=Some(id) => return Err(AppError::new(ErrorCode::WorkspaceMissing,"먼저 해당 워크스페이스를 선택해 주세요.")),
+            RegistrationLookup::Registered(_)
+                if local_settings
+                    .workspace_registry()
+                    .snapshot()?
+                    .active_workspace_id
+                    != Some(id) =>
+            {
+                return Err(AppError::new(
+                    ErrorCode::WorkspaceMissing,
+                    "먼저 해당 워크스페이스를 선택해 주세요.",
+                ))
+            }
             _ => {}
         }
     }
-    let hubs = local_settings.load_hub_workspaces()?.into_iter().map(|workspace|local_settings.workspace_registry().lookup_id(&workspace.id).map(|lookup|(workspace,lookup))).collect::<Result<Vec<_>,_>>()?.into_iter().filter_map(|(workspace,lookup)|matches!(lookup,RegistrationLookup::Unregistered).then_some(workspace)).collect::<Vec<_>>();
+    let hubs = local_settings
+        .load_hub_workspaces()?
+        .into_iter()
+        .map(|workspace| {
+            local_settings
+                .workspace_registry()
+                .lookup_id(&workspace.id)
+                .map(|lookup| (workspace, lookup))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter_map(|(workspace, lookup)| {
+            matches!(lookup, RegistrationLookup::Unregistered).then_some(workspace)
+        })
+        .collect::<Vec<_>>();
     if let Ok(connected) = local_settings.load_connected_document_workspace() {
         if requested_workspace_id.is_none()
             || requested_workspace_id == Some(connected.workspace_id)
@@ -1339,13 +1367,20 @@ async fn load_standalone_document_collection(
     if connected
         .repository_root
         .join(".okf/workspace.yml")
-        .exists() || services.local_settings.workspace_registry().snapshot()?.active_workspace_id.is_some()
+        .exists()
+        || services
+            .local_settings
+            .workspace_registry()
+            .snapshot()?
+            .active_workspace_id
+            .is_some()
     {
         return load_document_collection(services, connected, cache_path).await;
     }
     // Preserve ordinary repository viewing when no shared definition exists.
     // Invalid existing definitions never fall back to an unrestricted scope.
     Ok(DocumentWorkspace {
+        scope_policy: None,
         workspace_id: connected.workspace_id,
         repository_root: connected.repository_root.clone(),
         document_roots: connected.document_roots.clone(),
@@ -1353,7 +1388,7 @@ async fn load_standalone_document_collection(
         additional_repositories: Vec::new(),
         cache_path,
         source_config: None,
-            registered_guard: None,
+        registered_guard: None,
     })
 }
 
@@ -1852,6 +1887,9 @@ pub async fn get_docs_pull_request_detail(
 /// Remote PR additions need not exist locally. Authorize against the configured
 /// logical primary scope, never canonicalize a local candidate to decide access.
 fn allows_primary_remote_document_path(scope: &DocumentWorkspace, path: &str) -> bool {
+    if let Some(policy) = &scope.scope_policy {
+        return policy.allows_path(path);
+    }
     use crate::workspace::model::document_scopes::{normalized_path, within};
     let Some(path) = normalized_path(path).filter(|path| path != ".") else {
         return false;
@@ -2144,17 +2182,43 @@ async fn load_document_collection(
     run_blocking(move || {
         use crate::documents::runtime::DocumentRepositoryWorkspace;
         use crate::workspace::model::{GithubRepositoryRef, WorkspaceDocument};
-        let (repositories, source_config, registered_guard) = if let Some(active)=settings.registered_activation()? {
-            if active.context.workspace.id!=workspace.workspace_id || active.context.workspace.docs_repository.full_name!=workspace.repository_full_name {return Err(document_session_stale());}
-            (active.context.workspace.document_repositories.clone(), None, settings.registered_document_guard()?)
-        } else {
-            let source=std::fs::read_to_string(workspace.repository_root.join(".okf/workspace.yml")).map_err(|_|document_workspace_unavailable())?;
-            let config=WorkspaceDocument::parse(&source)?.config;
-            if !crate::workspace::validation::validate_workspace(&config).is_empty() {return Err(document_workspace_unavailable());}
-            let source_repository=GithubRepositoryRef {id:String::new(),full_name:workspace.repository_full_name.clone(),extra:Default::default()};
-            (config.documents.resolved_repositories(&source_repository),Some((workspace.repository_root.join(".okf/workspace.yml"),crate::documents::collection::configuration_fingerprint(source.as_bytes()))),None)
-        };
+        let (repositories, source_config, registered_guard) =
+            if let Some(active) = settings.registered_activation()? {
+                if active.context.workspace.id != workspace.workspace_id
+                    || active.context.workspace.docs_repository.full_name
+                        != workspace.repository_full_name
+                {
+                    return Err(document_session_stale());
+                }
+                (
+                    active.context.workspace.document_repositories.clone(),
+                    None,
+                    settings.registered_document_guard()?,
+                )
+            } else {
+                let source =
+                    std::fs::read_to_string(workspace.repository_root.join(".okf/workspace.yml"))
+                        .map_err(|_| document_workspace_unavailable())?;
+                let config = WorkspaceDocument::parse(&source)?.config;
+                if !crate::workspace::validation::validate_workspace(&config).is_empty() {
+                    return Err(document_workspace_unavailable());
+                }
+                let source_repository = GithubRepositoryRef {
+                    id: String::new(),
+                    full_name: workspace.repository_full_name.clone(),
+                    extra: Default::default(),
+                };
+                (
+                    config.documents.resolved_repositories(&source_repository),
+                    Some((
+                        workspace.repository_root.join(".okf/workspace.yml"),
+                        crate::documents::collection::configuration_fingerprint(source.as_bytes()),
+                    )),
+                    None,
+                )
+            };
         let mut collection = DocumentWorkspace {
+            scope_policy: None,
             workspace_id: workspace.workspace_id,
             repository_root: workspace.repository_root.clone(),
             document_roots: Vec::new(),
@@ -2174,19 +2238,13 @@ async fn load_document_collection(
                 )
                 .with_detail("repository", full_name));
             }
-            let roots = repository
-                .roots
-                .iter()
-                .map(|root| root.path.clone())
-                .collect();
-            let exclusions = repository
-                .roots
-                .iter()
-                .flat_map(|root| root.exclude.clone())
-                .collect();
+            let policy = repository.scope_policy();
+            let roots = policy.discovery_roots();
+            let exclusions = policy.legacy_exclusions();
             if full_name.eq_ignore_ascii_case(&workspace.repository_full_name) {
                 collection.document_roots = roots;
                 collection.excluded_paths = exclusions;
+                collection.scope_policy = Some(policy);
                 continue;
             }
             let root = settings
@@ -2211,6 +2269,7 @@ async fn load_document_collection(
             collection
                 .additional_repositories
                 .push(DocumentRepositoryWorkspace {
+                    scope_policy: Some(policy),
                     full_name: full_name.clone(),
                     repository_root: canonical_root,
                     document_roots: roots,
@@ -2837,27 +2896,248 @@ mod tests {
     const REPOSITORY_FULL_NAME: &str = "Mockly-Company/mockly-knowledge";
 
     #[tokio::test]
-    async fn registered_selection_drives_multi_repo_catalog_search_and_direct_reads_without_local_yaml() {
-        use crate::commands::workspace_activation::{activate_operational_workspace_inner,tests::{services,ID}};
-        let temp=tempfile::tempdir().unwrap();
-        let (services,store)=services(temp.path(),6).await;
-        activate_operational_workspace_inner(&services,temp.path(),ID).await.unwrap();
-        let (connected,_,_)=super::load_document_workspace(&services).await.unwrap();
-        let collection=super::load_document_collection(&services,&connected,temp.path().join("index.sqlite3")).await.unwrap();
-        assert_eq!(collection.excluded_paths,["docs/private"]);
-        assert_eq!(collection.additional_repositories.len(),1);
-        let runtime=DocumentRuntime::new(); let id=Uuid::new_v4();
-        let snapshot=runtime.start_session(id,collection.clone()).await.unwrap();
-        assert_eq!(snapshot.catalog.documents.iter().map(|doc|doc.path.as_str()).collect::<Vec<_>>(),["docs/public.md","repo:team/notes/notes/public.md"]);
-        tokio::time::timeout(Duration::from_secs(5),async {loop {if matches!(runtime.snapshot(id).unwrap().index_status,IndexStatus::Ready|IndexStatus::Degraded{..}) {break;} tokio::task::yield_now().await;}}).await.unwrap();
-        assert!(runtime.search(id,"secretneedle",20).await.unwrap().items.is_empty());
-        assert_eq!(runtime.search(id,"searchable",20).await.unwrap().items.len(),2);
-        for path in ["docs/public.md","repo:team/notes/notes/public.md"] {assert!(super::read_standalone_document_inner(&services,temp.path(),Some(Uuid::parse_str(ID).unwrap()),path.into()).await.is_ok(),"{path}");}
-        for path in ["docs/private/secret.md","repo:team/notes/notes/private/secret.md"] {assert!(super::read_standalone_document_inner(&services,temp.path(),Some(Uuid::parse_str(ID).unwrap()),path.into()).await.is_err(),"{path}");}
+    async fn v2_registered_selection_reaches_multi_repository_sessions_and_standalone_reads() {
+        use crate::commands::workspace_activation::{
+            activate_operational_workspace_inner,
+            tests::{replies, services, yaml, ID},
+        };
+        use crate::workspace::shared::{SharedWorkspaceLookup, WorkspaceSourceRef};
+        let temp = tempfile::tempdir().unwrap();
+        let (mut services, _) = services(temp.path(), 0).await;
+        let text=yaml().replace("schema_version: 1","schema_version: 2")
+            .replace("roots: [{path: docs, exclude: [docs/private]}]","rules: [{path: docs, action: include}, {path: docs/private, action: exclude}, {path: docs/private/public, action: include}, {path: docs/private/public/secret, action: exclude}]")
+            .replace("roots: [{path: notes, exclude: [notes/private]}]","rules: [{path: notes, action: include}, {path: notes/private, action: exclude}, {path: notes/private/public, action: include}, {path: notes/private/public/secret, action: exclude}]");
+        let source = WorkspaceSourceRef {
+            repository_id: "R_SOURCE".into(),
+            full_name: "team/source".into(),
+        };
+        let (lookup, _) = crate::github::automation_test_support::fixture(replies(&text));
+        let SharedWorkspaceLookup::Found { workspace } =
+            crate::workspace::shared_read::read_shared_workspace(&lookup, &source, None)
+                .await
+                .unwrap()
+        else {
+            panic!("v2 fixture")
+        };
+        let mut registration = services
+            .local_settings
+            .workspace_registry()
+            .snapshot()
+            .unwrap()
+            .registrations[0]
+            .clone();
+        registration.accepted_config_fingerprint = workspace.config_fingerprint;
+        registration.accepted_target_fingerprint = workspace.target_fingerprint;
+        services
+            .local_settings
+            .workspace_registry()
+            .confirm_registration(registration)
+            .unwrap();
+        let mut response = vec![];
+        for _ in 0..10 {
+            response.extend(replies(&text));
+        }
+        let (github, calls) = crate::github::automation_test_support::fixture(response);
+        services.github = Some(Arc::new(github));
+        for (repo, base) in [("team/docs", "docs"), ("team/notes", "notes")] {
+            let root = crate::repository::managed::managed_clone_dir(temp.path(), repo).unwrap();
+            std::fs::create_dir_all(root.join(format!("{base}/private/public/secret"))).unwrap();
+            std::fs::write(
+                root.join(format!("{base}/private/public/allowed.md")),
+                "# ReIncluded searchable",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join(format!("{base}/private/public/secret/hidden.md")),
+                "# secretneedle",
+            )
+            .unwrap();
+        }
+        activate_operational_workspace_inner(&services, temp.path(), ID)
+            .await
+            .unwrap();
+        let (connected, _, _) = super::load_document_workspace(&services).await.unwrap();
+        let collection = super::load_document_collection(
+            &services,
+            &connected,
+            temp.path().join("v2-index.sqlite3"),
+        )
+        .await
+        .unwrap();
+        assert!(collection.scope_policy.as_ref().unwrap().is_v2());
+        assert!(collection.additional_repositories[0]
+            .scope_policy
+            .as_ref()
+            .unwrap()
+            .is_v2());
+        let runtime = DocumentRuntime::new();
+        let id = Uuid::new_v4();
+        let snapshot = runtime.start_session(id, collection).await.unwrap();
+        assert_eq!(snapshot.catalog.documents.len(), 4);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(
+                    runtime.snapshot(id).unwrap().index_status,
+                    IndexStatus::Ready | IndexStatus::Degraded { .. }
+                ) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            runtime
+                .search(id, "searchable", 20)
+                .await
+                .unwrap()
+                .items
+                .len(),
+            4
+        );
+        assert!(runtime
+            .search(id, "secretneedle", 20)
+            .await
+            .unwrap()
+            .items
+            .is_empty());
+        for path in [
+            "docs/private/public/allowed.md",
+            "repo:team/notes/notes/private/public/allowed.md",
+        ] {
+            assert!(
+                super::read_standalone_document_inner(
+                    &services,
+                    temp.path(),
+                    Some(Uuid::parse_str(ID).unwrap()),
+                    path.into()
+                )
+                .await
+                .is_ok(),
+                "{path}"
+            );
+        }
+        for path in [
+            "docs/private/secret.md",
+            "repo:team/notes/notes/private/public/secret/hidden.md",
+        ] {
+            assert!(
+                super::read_standalone_document_inner(
+                    &services,
+                    temp.path(),
+                    Some(Uuid::parse_str(ID).unwrap()),
+                    path.into()
+                )
+                .await
+                .is_err(),
+                "{path}"
+            );
+        }
+        runtime.stop_session(id).await.unwrap();
+        assert!(calls.lock().unwrap().iter().all(|(_, body)| body.is_none()));
+    }
+
+    #[tokio::test]
+    async fn registered_selection_drives_multi_repo_catalog_search_and_direct_reads_without_local_yaml(
+    ) {
+        use crate::commands::workspace_activation::{
+            activate_operational_workspace_inner,
+            tests::{services, ID},
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let (services, store) = services(temp.path(), 6).await;
+        activate_operational_workspace_inner(&services, temp.path(), ID)
+            .await
+            .unwrap();
+        let (connected, _, _) = super::load_document_workspace(&services).await.unwrap();
+        let collection = super::load_document_collection(
+            &services,
+            &connected,
+            temp.path().join("index.sqlite3"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(collection.excluded_paths, ["docs/private"]);
+        assert_eq!(collection.additional_repositories.len(), 1);
+        let runtime = DocumentRuntime::new();
+        let id = Uuid::new_v4();
+        let snapshot = runtime.start_session(id, collection.clone()).await.unwrap();
+        assert_eq!(
+            snapshot
+                .catalog
+                .documents
+                .iter()
+                .map(|doc| doc.path.as_str())
+                .collect::<Vec<_>>(),
+            ["docs/public.md", "repo:team/notes/notes/public.md"]
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(
+                    runtime.snapshot(id).unwrap().index_status,
+                    IndexStatus::Ready | IndexStatus::Degraded { .. }
+                ) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(runtime
+            .search(id, "secretneedle", 20)
+            .await
+            .unwrap()
+            .items
+            .is_empty());
+        assert_eq!(
+            runtime
+                .search(id, "searchable", 20)
+                .await
+                .unwrap()
+                .items
+                .len(),
+            2
+        );
+        for path in ["docs/public.md", "repo:team/notes/notes/public.md"] {
+            assert!(
+                super::read_standalone_document_inner(
+                    &services,
+                    temp.path(),
+                    Some(Uuid::parse_str(ID).unwrap()),
+                    path.into()
+                )
+                .await
+                .is_ok(),
+                "{path}"
+            );
+        }
+        for path in [
+            "docs/private/secret.md",
+            "repo:team/notes/notes/private/secret.md",
+        ] {
+            assert!(
+                super::read_standalone_document_inner(
+                    &services,
+                    temp.path(),
+                    Some(Uuid::parse_str(ID).unwrap()),
+                    path.into()
+                )
+                .await
+                .is_err(),
+                "{path}"
+            );
+        }
         store.write(crate::settings::service::HUB_WORKSPACES_KEY,&serde_json::json!([{"id":"legacy","title":"Legacy","docsRepository":{"repositoryId":"R_DOCS","fullName":"team/docs"}}]).to_string()).unwrap();
-        activate_operational_workspace_inner(&services,temp.path(),"legacy").await.unwrap();
-        assert_eq!(collection.ensure_current_configuration().unwrap_err().code,ErrorCode::DocumentSessionStale);
-        assert!(runtime.search(id,"searchable",20).await.is_err());
+        activate_operational_workspace_inner(&services, temp.path(), "legacy")
+            .await
+            .unwrap();
+        assert_eq!(
+            collection.ensure_current_configuration().unwrap_err().code,
+            ErrorCode::DocumentSessionStale
+        );
+        assert!(runtime.search(id, "searchable", 20).await.is_err());
         runtime.stop_session(id).await.unwrap();
     }
 
@@ -4266,6 +4546,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn v2_history_round_trip_reads_reincluded_versions_but_never_issues_excluded_rename_paths(
+    ) {
+        use crate::workspace::model::{
+            FolderScopeAction, FolderScopeRule, GithubRepositoryRef, WorkspaceDocument,
+        };
+        let fixture = DocumentServicesFixture::new();
+        let root = fixture._repository.path();
+        let config = root.join(".okf/workspace.yml");
+        let mut document = WorkspaceDocument::parse(&fs::read_to_string(&config).unwrap())
+            .unwrap()
+            .to_v2_for_editing(&GithubRepositoryRef {
+                id: "R_kgDOExample".into(),
+                full_name: REPOSITORY_FULL_NAME.into(),
+                extra: Default::default(),
+            })
+            .unwrap();
+        let rules = document.config.documents.repositories[0]
+            .rules
+            .as_mut()
+            .unwrap();
+        for (path, action) in [
+            ("docs/private", FolderScopeAction::Exclude),
+            ("docs/private/public", FolderScopeAction::Include),
+        ] {
+            rules.push(FolderScopeRule {
+                path: path.into(),
+                action,
+                extra: Default::default(),
+            });
+        }
+        fs::write(config, document.to_yaml().unwrap()).unwrap();
+        fs::create_dir_all(root.join("docs/private/public")).unwrap();
+        let doc_id = Uuid::new_v4();
+        let original = format!("---\nokf_hub_id: {doc_id}\ntitle: History\n---\n# Previous body\n");
+        fs::write(root.join("docs/private/old.md"), &original).unwrap();
+        let excluded_commit = commit_all(root, "add excluded historical path");
+        fs::rename(
+            root.join("docs/private/old.md"),
+            root.join("docs/private/public/history.md"),
+        )
+        .unwrap();
+        let allowed_commit = commit_all(root, "move to re-included folder");
+        fs::write(
+            root.join("docs/private/public/history.md"),
+            original.replace("Previous body", "Current body"),
+        )
+        .unwrap();
+        commit_all(root, "update included document");
+        let id = Uuid::new_v4();
+        start_document_session_inner(&fixture.services, id)
+            .await
+            .unwrap();
+        let page = list_document_history_inner(
+            &fixture.services,
+            id,
+            "docs/private/public/history.md".into(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(page
+            .items
+            .iter()
+            .all(|item| item.path_at_commit != "docs/private/old.md"));
+        let item = page
+            .items
+            .iter()
+            .find(|item| item.commit_oid == allowed_commit)
+            .unwrap();
+        let version = read_document_version_inner(
+            &fixture.services,
+            id,
+            read_request_id(),
+            item.commit_oid.clone(),
+            item.path_at_commit.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(version.markdown.contains("Previous body"));
+        assert!(read_document_version_inner(
+            &fixture.services,
+            id,
+            read_request_id(),
+            excluded_commit,
+            "docs/private/old.md".into()
+        )
+        .await
+        .is_err());
+        stop_document_session_inner(&fixture.services, id)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn repeated_reads_persist_selection_without_re_emitting_it() {
         let fixture = DocumentServicesFixture::new();
         let session_id = Uuid::new_v4();
@@ -4614,6 +4988,7 @@ mod tests {
         use super::{DocumentWorkspace, PullRequestChangedFile};
         let root = tempfile::tempdir().unwrap();
         let scope = DocumentWorkspace {
+            scope_policy: None,
             workspace_id: Uuid::new_v4(),
             repository_root: root.path().into(),
             document_roots: vec!["docs".into()],
@@ -4643,11 +5018,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn v2_pr_preview_and_history_guard_honor_reinclusion_without_local_files() {
+        use super::{DocumentWorkspace, PullRequestChangedFile};
+        use base64::Engine;
+        let root = tempfile::tempdir().unwrap();
+        let repository:crate::workspace::model::DocumentRepository=serde_yaml_ng::from_str("repository: {id: R_DOCS, full_name: acme/docs}\nrules:\n - {path: docs, action: include}\n - {path: docs/private, action: exclude}\n - {path: docs/private/public, action: include}\n - {path: docs/private/public/secret, action: exclude}\n").unwrap();
+        let policy = repository.scope_policy();
+        let scope = DocumentWorkspace {
+            scope_policy: Some(policy.clone()),
+            workspace_id: Uuid::new_v4(),
+            repository_root: root.path().into(),
+            document_roots: policy.discovery_roots(),
+            excluded_paths: vec![],
+            additional_repositories: vec![],
+            source_config: None,
+            registered_guard: None,
+            cache_path: root.path().join("unused"),
+        };
+        let text = |source: &str| serde_json::json!({"type":"file","encoding":"base64","content":base64::engine::general_purpose::STANDARD.encode(source)});
+        let (github,requests)=crate::github::automation_test_support::fixture(vec![
+            ("/repos/acme/docs/contents/docs/private/public/new.md",text("# ReIncluded")),
+            ("/repos/acme/docs/contents/docs/private/public/new.html",text("<link rel=\"stylesheet\" href=\"../hidden.css\"><link rel=\"stylesheet\" href=\"visible.css\">")),
+            ("/repos/acme/docs/contents/docs/private/public/visible.css",text("h1{color:green}")),
+        ]);
+        let files = [
+            "docs/private/public/new.md",
+            "docs/private/hidden.md",
+            "docs/private/public/secret/new.md",
+        ]
+        .map(|path| PullRequestChangedFile {
+            filename: path.into(),
+            status: "added".into(),
+            previous_filename: None,
+        });
+        let documents =
+            super::read_planning_pr_documents(&github, "acme/docs", &scope, "base", "head", &files)
+                .await
+                .unwrap();
+        assert_eq!(documents.len(), 1);
+        assert!(documents[0]
+            .companion_html
+            .as_ref()
+            .unwrap()
+            .contains("color:green"));
+        assert!(!documents[0]
+            .companion_html
+            .as_ref()
+            .unwrap()
+            .contains("hidden.css"));
+        let resolved = scope.resolve_path("docs/private/public/new.md").unwrap();
+        assert!(!resolved.excludes("docs/private/public/new.md"));
+        assert!(resolved.excludes("docs/private/old-name.md"));
+        assert!(resolved.excludes("docs/private/public/secret/old-name.md"));
+        assert!(requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(url, body)| !url.contains("hidden")
+                && !url.contains("/secret/")
+                && body.is_none()));
+    }
+
+    #[tokio::test]
     async fn pr_preview_keeps_new_documents_but_never_fetches_excluded_companions_or_css() {
         use super::{DocumentWorkspace, PullRequestChangedFile};
         use base64::Engine;
         let root = tempfile::tempdir().unwrap();
         let scope = DocumentWorkspace {
+            scope_policy: None,
             workspace_id: Uuid::new_v4(),
             repository_root: root.path().into(),
             document_roots: vec!["docs".into()],

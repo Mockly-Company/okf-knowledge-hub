@@ -2,7 +2,7 @@
 
 ## 구현 범위
 
-워크스페이스 설정 관리 계획의 작업 2에 해당한다. 실제 설정 파일을 변경하거나 자동 이관하지 않는다. 앱/MCP 전체 조회 경로 연결은 작업 3이다.
+워크스페이스 설정 관리 계획의 작업 2·3에 해당한다. 실제 설정 파일을 변경하거나 자동 이관하지 않는다. 공용 폴더 정책을 앱/MCP 조회·검색·캐시·첨부·별도 창·과거 버전·PR 미리보기에 전달한다.
 
 | 버전 | 형식 | 판정 |
 |---|---|---|
@@ -67,13 +67,14 @@ documents:
 
 ## 구버전·부분 지원 보호
 
-- `WorkspaceDocument::parse`와 기존 운영용 inspection/공유 조회기는 계속 v1만 허용한다. v2는 기존 `WorkspaceVersionUnsupported` 또는 Invalid 상태로 차단한다.
-- 편집 기능만 `WorkspaceDocument::parse_for_editing`을 명시적으로 호출해 v1/v2를 검증한다. 0, 3 이상, 범위를 넘는 버전도 정상 설정으로 받아들이지 않는다.
-- 단계 3에서 앱/MCP의 목록·검색·본문·캐시·별도 창 등에 공용 정책을 연결하고 검사한 뒤에만 운영용 v2 지원을 연다.
+- 현재 `WorkspaceDocument::parse`와 운영용 inspection/공유 조회기는 v1/v2를 지원한다. v2를 모르는 이전 버전은 계속 unsupported 상태로 거절한다.
+- 편집용 `parse_for_editing`은 전체 설정 검증을 추가로 수행한다. 0, 3 이상, 범위를 넘는 버전은 지원하지 않는다.
+- `DocumentScopePolicy`는 v2 규칙을 전역 제외 배열로 평탄화하지 않는다. 정책 변경은 앱 캐시/문서 세션과 MCP 후속 페이지 fingerprint에 반영한다.
+- v1에서 발급된 이름 변경 이력은 기존처럼 현재 root 이전 경로도 읽을 수 있지만 기존 제외 규칙과 자격증명 차단은 유지한다. v2 과거 경로는 현재 명시적 규칙으로 추가 제한한다.
 - 폴더 정책은 파일시스템 권한 부여가 아니다. 경로 이탈·심볼릭 링크·자격증명 차단은 별도 보안 검사로 계속 적용해야 한다.
 
 ## 테스트
 
-`folder_contract` 테스트와 `v2_most_specific_rule_wins_without_disabling_descendants`, `v2_contract_is_not_activated_before_all_document_readers_support_it`를 사용한다.
+`folder_contract`, `documents::policy_tests`, `v2_rules_reach_shared_context_without_flattening` 및 commands/MCP의 `v2_` 회귀 테스트를 사용한다.
 
-포함/제외/재포함/재제외, 순서 독립성, 경로 경계·대소문자·Windows 구분자, 서로 다른 저장소의 독립 범위, 잘못된 규칙·혼합 형식, 확장 필드 왕복, v1 변환 전후 조회 범위, 운영용 v2 거절을 확인한다. 실제 GitHub 설정에 쓰지 않고 fixture로 실행한다.
+포함/제외/재포함/재제외, 순서 독립성, 경로 경계·대소문자·Windows 구분자, 저장소별 독립 범위, 잘못된 규칙·혼합 형식, 확장 필드 왕복, v1 변환 전후 범위를 확인한다. 추가로 앱/MCP 목록·검색·본문, 캐시 재시작, SDK 후속 페이지, 별도 창, 첨부·HTML 별칭, PR 및 실제 임시 Git 과거 버전 조회를 검사한다. 실제 GitHub 설정에 쓰지 않고 fixture로 실행한다.

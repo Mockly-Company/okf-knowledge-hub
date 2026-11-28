@@ -412,12 +412,17 @@ pub async fn resolve_shared_workspace(
         for root in &mut documents.roots {
             root.extra.clear();
         }
+        if let Some(rules) = &mut documents.rules {
+            for rule in rules {
+                rule.extra.clear();
+            }
+        }
     }
     let primary = document_repositories
         .first()
         .ok_or_else(|| invalid("문서 저장소와 루트가 필요합니다."))?;
     let docs = primary.repository.clone();
-    let primary_roots: Vec<String> = primary.roots.iter().map(|root| root.path.clone()).collect();
+    let primary_roots = primary.scope_policy().discovery_roots();
     let mut codes = config.repositories.clone();
     for c in &mut codes {
         c.extra.clear();

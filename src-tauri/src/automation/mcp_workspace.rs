@@ -491,7 +491,7 @@ impl AutomationRuntime {
             self.mcp_document_roots = Some(
                 scopes
                     .first()
-                    .map(|s| s.roots.iter().map(|r| r.path.clone()).collect())
+                    .map(|s| s.scope_policy().discovery_roots())
                     .unwrap_or_default(),
             );
             self.mcp_document_scopes = Some(scopes);
@@ -635,8 +635,17 @@ impl AutomationRuntime {
         let cfg = read_config(target.workspace.local_path.as_deref())?;
         let docs_root_rel = cfg
             .as_ref()
-            .and_then(|cfg| cfg.documents.roots.first())
-            .map(|r| r.path.clone())
+            .and_then(|cfg| {
+                cfg.documents
+                    .roots
+                    .first()
+                    .map(|r| r.path.clone())
+                    .or_else(|| {
+                        cfg.documents.repositories.first().and_then(|scope| {
+                            scope.scope_policy().discovery_roots().into_iter().next()
+                        })
+                    })
+            })
             .unwrap_or_else(|| "docs".into());
         let repositories = if let Some(root) = &target.workspace.local_path {
             crate::commands::code_repositories::resolve_code_repositories_for_workspace(
@@ -697,8 +706,17 @@ impl AutomationRuntime {
                         extra: Default::default(),
                     })
             }),
-            mcp_document_roots: cfg
-                .map(|c| c.documents.roots.into_iter().map(|r| r.path).collect()),
+            mcp_document_roots: cfg.as_ref().map(|c| {
+                if c.documents.roots.is_empty() {
+                    c.documents
+                        .repositories
+                        .first()
+                        .map(|scope| scope.scope_policy().discovery_roots())
+                        .unwrap_or_default()
+                } else {
+                    c.documents.roots.iter().map(|r| r.path.clone()).collect()
+                }
+            }),
             mcp_remote_rules: None,
             mcp_target_fingerprint: target.fingerprint.clone(),
             mcp_workspace_id: target.workspace.id.clone(),

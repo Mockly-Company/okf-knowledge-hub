@@ -407,6 +407,7 @@ mod tests {
         });
         let temp = TempDir::new().unwrap();
         let workspace = DocumentWorkspace {
+            scope_policy: None,
             workspace_id: uuid::Uuid::new_v4(),
             repository_root: temp.path().join("repository"),
             document_roots: vec!["docs".to_owned()],
@@ -455,6 +456,7 @@ mod tests {
         });
         let temp = TempDir::new().unwrap();
         let workspace = DocumentWorkspace {
+            scope_policy: None,
             workspace_id: uuid::Uuid::new_v4(),
             repository_root: temp.path().join("repository"),
             document_roots: vec!["docs".to_owned()],
@@ -528,6 +530,7 @@ mod tests {
         });
         let temp = TempDir::new().unwrap();
         let workspace = DocumentWorkspace {
+            scope_policy: None,
             workspace_id: uuid::Uuid::new_v4(),
             repository_root: temp.path().join("repository"),
             document_roots: vec!["docs".to_owned()],
@@ -710,6 +713,7 @@ mod tests {
     fn workspace() -> DocumentWorkspace {
         let temp = TempDir::new().unwrap();
         DocumentWorkspace {
+            scope_policy: None,
             workspace_id: uuid::Uuid::new_v4(),
             repository_root: temp.path().join("repository"),
             document_roots: vec!["docs".to_owned()],

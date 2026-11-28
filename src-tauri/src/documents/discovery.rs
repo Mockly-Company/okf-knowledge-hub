@@ -10,9 +10,12 @@ use crate::error::{AppError, ErrorCode};
 
 use super::contract::{DocumentCatalog, DocumentSummary, DocumentTreeEntry, FrontmatterStatus};
 use super::frontmatter::{parse_document_reader, MAX_UNTERMINATED_FRONTMATTER_BYTES};
+#[cfg(test)]
+use super::reader::resolve_companion_html;
 use super::reader::{
-    is_reserved_markdown_path, lower_stem_key, resolve_companion_html, scan_markdown_preview,
-    sort_companion_html_candidates, validate_companion_html_path, MAX_PREVIEW_SCAN_BYTES,
+    is_reserved_markdown_path, lower_stem_key, resolve_companion_html_with_scope,
+    scan_markdown_preview, sort_companion_html_candidates, validate_companion_html_path,
+    MAX_PREVIEW_SCAN_BYTES,
 };
 
 /// Advances `reader` past a leading `---` … `---`/`...` block, mirroring
@@ -66,6 +69,15 @@ pub fn discover_documents_with_exclusions(
     roots: &[String],
     exclusions: &[String],
 ) -> Result<DocumentCatalog, AppError> {
+    discover_documents_with_policy(repository_root, roots, exclusions, None)
+}
+
+pub fn discover_documents_with_policy(
+    repository_root: &Path,
+    roots: &[String],
+    exclusions: &[String],
+    policy: Option<crate::workspace::model::DocumentScopePolicy>,
+) -> Result<DocumentCatalog, AppError> {
     let repository_root = repository_root.canonicalize().map_err(|error| {
         document_path_error(
             repository_root,
@@ -80,10 +92,11 @@ pub fn discover_documents_with_exclusions(
         .filter(|root| !contains_git_component(root))
         .cloned()
         .collect::<Vec<_>>();
-    let scope = super::reader::DocumentReader::with_exclusions(
+    let scope = super::reader::DocumentReader::with_policy(
         &repository_root,
         &visible_roots,
         exclusions,
+        policy,
     )?;
     let mut documents = Vec::new();
     let mut seen_documents = HashSet::new();
@@ -226,6 +239,7 @@ fn discover_directory(
                 &canonical_path,
                 metadata,
                 sibling_candidates,
+                scope,
             )?;
             if seen_documents.insert(canonical_path) {
                 documents.push(summary.clone());
@@ -251,6 +265,7 @@ fn summarize_document(
     path: &Path,
     metadata: fs::Metadata,
     sibling_html_candidates: Option<&[PathBuf]>,
+    scope: &super::reader::DocumentReader,
 ) -> Result<DocumentSummary, AppError> {
     let file =
         fs::File::open(path).map_err(|error| document_path_error(path, error.to_string()))?;
@@ -312,9 +327,14 @@ fn summarize_document(
     let has_companion_html = !is_reserved_markdown_path(&relative_path, &file_name)
         && match sibling_html_candidates {
             Some(candidates) => candidates.iter().any(|candidate| {
-                validate_companion_html_path(repository_root, candidate).is_some()
+                scope.allows_path(candidate)
+                    && validate_companion_html_path(repository_root, candidate)
+                        .is_some_and(|(canonical, _)| scope.allows_path(&canonical))
             }),
-            None => has_valid_companion_html(repository_root, path),
+            None => resolve_companion_html_with_scope(repository_root, path, |candidate| {
+                scope.allows_path(candidate)
+            })
+            .is_some(),
         };
 
     Ok(DocumentSummary {
@@ -339,6 +359,7 @@ fn summarize_document(
     })
 }
 
+#[cfg(test)]
 fn has_valid_companion_html(repository_root: &Path, markdown_path: &Path) -> bool {
     resolve_companion_html(repository_root, markdown_path).is_some()
 }

@@ -1,5 +1,108 @@
 use super::{DocumentRepository, DocumentsConfig, GithubRepositoryRef};
 
+/// Complete logical policy. Never flatten v2 overrides into global exclusions.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DocumentScopePolicy {
+    scope: DocumentRepository,
+}
+
+impl DocumentScopePolicy {
+    pub fn new(scope: &DocumentRepository) -> Self {
+        Self {
+            scope: scope.clone(),
+        }
+    }
+    pub fn is_v2(&self) -> bool {
+        self.scope.rules.is_some()
+    }
+    pub fn allows_path(&self, path: &str) -> bool {
+        if credential_path(path) {
+            return false;
+        }
+        if path == "." {
+            return if let Some(rules) = &self.scope.rules {
+                super::folder_contract::valid_rules(rules)
+                    && rules.iter().any(|r| {
+                        normalized_path(&r.path).as_deref() == Some(".")
+                            && r.action == super::FolderScopeAction::Include
+                    })
+            } else {
+                self.scope
+                    .roots
+                    .iter()
+                    .any(|r| normalized_path(&r.path).as_deref() == Some("."))
+            };
+        }
+        self.scope.includes_path(path)
+    }
+    pub fn may_traverse(&self, path: &str) -> bool {
+        if credential_path(path) {
+            return false;
+        }
+        let Some(path) = normalized_path(path) else {
+            return false;
+        };
+        self.allows_path(&path)
+            || (self.is_v2()
+                && self
+                    .discovery_roots()
+                    .iter()
+                    .any(|root| normalized_path(root).is_some_and(|root| within(&root, &path))))
+    }
+    pub fn discovery_roots(&self) -> Vec<String> {
+        if let Some(rules) = &self.scope.rules {
+            rules
+                .iter()
+                .filter(|r| r.action == super::FolderScopeAction::Include)
+                .map(|r| r.path.clone())
+                .collect()
+        } else {
+            self.scope.roots.iter().map(|r| r.path.clone()).collect()
+        }
+    }
+    pub fn legacy_exclusions(&self) -> Vec<String> {
+        if self.is_v2() {
+            vec![]
+        } else {
+            self.scope
+                .roots
+                .iter()
+                .flat_map(|r| r.exclude.clone())
+                .collect()
+        }
+    }
+}
+
+/// Mirrors the existing external-code boundary; folder rules never grant credentials.
+pub(crate) fn credential_path(path: &str) -> bool {
+    path.replace('\\', "/").split('/').any(|part| {
+        let name = part.to_ascii_lowercase();
+        [
+            ".git",
+            ".ssh",
+            ".aws",
+            ".npmrc",
+            ".netrc",
+            ".pypirc",
+            ".git-credentials",
+        ]
+        .contains(&name.as_str())
+            || name.starts_with(".env")
+            || name.starts_with("id_rsa")
+            || name.starts_with("id_ed25519")
+            || name.contains("credentials")
+            || [".pem", ".key", ".p12", ".pfx"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+    })
+}
+
+impl DocumentRepository {
+    pub fn scope_policy(&self) -> DocumentScopePolicy {
+        DocumentScopePolicy::new(self)
+    }
+}
+
 impl DocumentsConfig {
     /// Canonical list for new consumers. Never mutates or rewrites legacy settings.
     pub fn resolved_repositories(&self, source: &GithubRepositoryRef) -> Vec<DocumentRepository> {
@@ -18,8 +121,8 @@ impl DocumentsConfig {
 }
 
 impl DocumentRepository {
-    /// Pure scope check, not filesystem/symlink authorization. Exclusions win
-    /// across overlapping roots, so adding a nested root cannot bypass them.
+    /// Pure scope check, not filesystem/symlink authorization. In v1 exclusions
+    /// win across roots; v2 uses the most specific explicit include/exclude rule.
     pub fn includes_path(&self, path: &str) -> bool {
         let Some(path) = normalized_path(path).filter(|path| path != ".") else {
             return false;

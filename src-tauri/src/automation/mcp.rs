@@ -776,7 +776,7 @@ mod tests {
         std::fs::create_dir_all(ws.join("docs")).unwrap();
         std::fs::write(
             ws.join(".okf").join("workspace.yml"),
-            "schema_version: 1\nworkspace:\n  id: 00000000-0000-0000-0000-000000000001\n  name: Acme Docs\ndocuments:\n  roots:\n    - path: docs\nrepositories:\n  - key: web\n    label: Acme Web\n    github:\n      id: R_web\n      full_name: Acme-Org/acme-web\n",
+            "schema_version: 1\nworkspace:\n  id: d5b90530-6041-47e3-a348-2bff3642d5fb\n  name: Acme Docs\ndocuments:\n  roots:\n    - path: docs\nrepositories:\n  - key: web\n    label: Acme Web\n    github:\n      id: R_web\n      full_name: Acme-Org/acme-web\n",
         )
         .unwrap();
         std::fs::write(ws.join("docs").join("overview.md"), "# 개요\n").unwrap();

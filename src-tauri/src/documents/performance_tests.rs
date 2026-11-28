@@ -41,6 +41,7 @@ impl LargeWorkspace {
 
     fn workspace(&self) -> DocumentWorkspace {
         DocumentWorkspace {
+            scope_policy: None,
             workspace_id: self.workspace_id,
             repository_root: self.directory.path().to_owned(),
             document_roots: vec!["docs".to_owned()],
@@ -162,13 +163,14 @@ async fn discovery_read_search_and_history_leave_markdown_byte_for_byte_unchange
     let bytes_before = fs::read(&document_path).expect("current bytes");
 
     let workspace = DocumentWorkspace {
+        scope_policy: None,
         workspace_id: Uuid::new_v4(),
         repository_root: fixture.path().to_owned(),
         document_roots: vec!["docs".to_owned()],
         excluded_paths: Vec::new(),
         additional_repositories: Vec::new(),
         source_config: None,
-            registered_guard: None,
+        registered_guard: None,
         cache_path: fixture.path().join("document-search.sqlite3"),
     };
     let runtime = DocumentRuntime::new();

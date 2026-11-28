@@ -8,12 +8,12 @@ mod mcp_document_tests;
 mod mcp_documents;
 mod mcp_paging;
 mod mcp_pr;
+#[cfg(test)]
+mod mcp_registered_tests;
 mod mcp_rules;
 mod mcp_sdk;
 mod mcp_sources;
 mod mcp_workspace;
-#[cfg(test)]
-mod mcp_registered_tests;
 mod mcp_write;
 pub use mcp_workspace::inspect_shared_workspace_definition;
 
@@ -35,8 +35,8 @@ use crate::automation::context_pack::{
     IssueContextPack, ReadyBoardItem,
 };
 use crate::automation::doc_validator::{
-    update_doc_impl_status, validate_workspace_docs, AutomationDocDetail, AutomationDocEntry,
-    DocImplStatusUpdateResult, DocValidationReport,
+    update_doc_impl_status, AutomationDocDetail, AutomationDocEntry, DocImplStatusUpdateResult,
+    DocValidationReport,
 };
 use crate::commands::code_repositories::resolve_code_repositories_for_workspace;
 use crate::error::{AppError, ErrorCode, RecoveryAction};
@@ -350,7 +350,10 @@ impl AutomationRuntime {
 
         use crate::settings::workspace_registry::RegistrationLookup;
         let registry = settings.workspace_registry();
-        let registered_default = registry.snapshot()?.active_workspace_id.map(|id| id.to_string());
+        let registered_default = registry
+            .snapshot()?
+            .active_workspace_id
+            .map(|id| id.to_string());
         let candidate = requested_workspace_id.or(if mcp_explicit_target {
             None
         } else {
@@ -385,14 +388,23 @@ impl AutomationRuntime {
                         test_github: None,
                     });
                 }
-                RegistrationLookup::Removed => return Err(AppError::new(
-                    ErrorCode::WorkspaceMissing, "해제된 워크스페이스입니다.",
-                )),
+                RegistrationLookup::Removed => {
+                    return Err(AppError::new(
+                        ErrorCode::WorkspaceMissing,
+                        "해제된 워크스페이스입니다.",
+                    ))
+                }
                 RegistrationLookup::Unregistered => {}
             }
         }
-        let all_hub_workspaces = settings.load_hub_workspaces()?.into_iter()
-            .map(|workspace| registry.lookup_id(&workspace.id).map(|lookup| (workspace, lookup)))
+        let all_hub_workspaces = settings
+            .load_hub_workspaces()?
+            .into_iter()
+            .map(|workspace| {
+                registry
+                    .lookup_id(&workspace.id)
+                    .map(|lookup| (workspace, lookup))
+            })
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .filter_map(|(workspace, lookup)| {
@@ -416,7 +428,8 @@ impl AutomationRuntime {
                 })?;
             Some(matched)
         } else {
-            all_hub_workspaces.iter()
+            all_hub_workspaces
+                .iter()
                 .find(|workspace| Some(&workspace.id) == active_hub_workspace_id.as_ref())
                 .cloned()
         };
@@ -795,14 +808,22 @@ impl AutomationRuntime {
         } else if let Some(config_path) = config_path.filter(|p| p.exists()) {
             let source =
                 fs::read_to_string(config_path).map_err(|e| mcp_sdk::error(e.to_string()))?;
-            let config: WorkspaceConfigV1 =
-                serde_yaml_ng::from_str(&source).map_err(|e| mcp_sdk::error(e.to_string()))?;
+            let config = crate::workspace::model::WorkspaceDocument::parse(&source)?.config;
+            let source = crate::workspace::model::GithubRepositoryRef {
+                id: "local-source".into(),
+                full_name: self
+                    .ai_context
+                    .docs_repository_full_name
+                    .clone()
+                    .unwrap_or_else(|| "local/workspace".into()),
+                extra: Default::default(),
+            };
             config
                 .documents
-                .roots
-                .into_iter()
-                .map(|r| r.path)
-                .collect::<Vec<_>>()
+                .resolved_repositories(&source)
+                .first()
+                .map(|scope| scope.scope_policy().discovery_roots())
+                .unwrap_or_default()
         } else {
             vec![self.docs_root_rel.clone()]
         };
@@ -845,7 +866,8 @@ impl AutomationRuntime {
 
     pub fn validate_docs(&self) -> Result<DocValidationReport, AppError> {
         let root = self.require_workspace_dir()?;
-        validate_workspace_docs(root, &self.docs_root_rel)
+        let scope = self.document_scope(self.ai_context.docs_repository_full_name.as_deref())?;
+        doc_validator::validate_scoped_workspace_docs(root, &scope)
     }
 
     pub fn update_doc_impl_status(

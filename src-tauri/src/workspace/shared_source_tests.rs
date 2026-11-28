@@ -5,20 +5,31 @@ use serde_json::{json, Value};
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-
 #[tokio::test]
-async fn v2_contract_is_not_activated_before_all_document_readers_support_it() {
-    let text = include_str!("fixtures/folder-rules-v2.yml");
+async fn v2_rules_reach_shared_context_without_flattening() {
+    let text = "schema_version: 2\nworkspace: {id: d5b90530-6041-47e3-a348-2bff3642d5fb, name: Team}\ndocuments:\n  repositories:\n    - repository: {id: R_SOURCE, full_name: team/source}\n      rules:\n        - {path: docs, action: include}\n        - {path: docs/private, action: exclude}\n        - {path: docs/private/public, action: include}\n";
     let (github, requests) = fixture(replies(text, SHA));
-    assert!(matches!(
+    let workspace = found(
         resolve_shared_workspace(&github, &source(), None)
             .await
             .unwrap(),
-        SharedWorkspaceLookup::Invalid { .. }
-    ));
-    let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 4);
-    assert!(requests.iter().all(|(_, body)| body.is_none()));
+    );
+    assert!(workspace.document_repositories[0].includes_path("docs/private/public/a.md"));
+    assert!(!workspace.document_repositories[0].includes_path("docs/private/a.md"));
+    assert_eq!(workspace.document_roots, ["docs", "docs/private/public"]);
+    let changed = text.replace("docs/private/public", "docs/private/other");
+    let (other, _) = fixture(replies(&changed, SHA));
+    let other = found(
+        resolve_shared_workspace(&other, &source(), None)
+            .await
+            .unwrap(),
+    );
+    assert_ne!(workspace.target_fingerprint, other.target_fingerprint);
+    assert!(requests
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(_, body)| body.is_none()));
 }
 
 #[tokio::test]

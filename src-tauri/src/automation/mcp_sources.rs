@@ -434,7 +434,7 @@ async fn list_docs_inner(runtime: &AutomationRuntime, args: &Value) -> Result<Va
     if let Some(repo) = args["repository"].as_str() {
         scopes = vec![runtime.document_scope(Some(repo))?];
     }
-    let scope_value:Vec<_>=scopes.iter().map(|s|json!({"repository":s.repository.full_name,"roots":s.roots.iter().map(|r|json!({"path":r.path,"exclude":r.exclude})).collect::<Vec<_>>() })).collect();
+    let scope_value:Vec<_>=scopes.iter().map(|s|json!({"repository":s.repository.full_name,"roots":s.roots.iter().map(|r|json!({"path":r.path,"exclude":r.exclude})).collect::<Vec<_>>(),"rules":s.rules.as_ref().map(|rules|rules.iter().map(|r|json!({"path":r.path,"action":r.action})).collect::<Vec<_>>())})).collect();
     use sha2::Digest;
     let scope_fingerprint = format!(
         "{:x}",
@@ -881,6 +881,98 @@ async fn code_evidence(
 mod tests {
     use super::*;
     use crate::github::automation_test_support::fixture;
+
+    #[tokio::test]
+    async fn v2_remote_multi_repository_paging_and_scope_changes_are_enforced() {
+        use base64::Engine;
+        let dir = tempfile::tempdir().unwrap();
+        let sha = "a".repeat(40);
+        let markdown = "---\ntype: Product Spec\n---\n# Approved";
+        let file = json!({"encoding":"base64","content":base64::engine::general_purpose::STANDARD.encode(markdown)});
+        let mut replies = vec![];
+        for _ in 0..2 {
+            for (detail, head, tree, contents, history, id) in [
+                (
+                    "/repos/acme/docs",
+                    "/repos/acme/docs/commits/main",
+                    "/repos/acme/docs/git/trees/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "/repos/acme/docs/contents/docs/private/public/a.md",
+                    "/repos/acme/docs/commits",
+                    "R_DOCS",
+                ),
+                (
+                    "/repos/acme/notes",
+                    "/repos/acme/notes/commits/main",
+                    "/repos/acme/notes/git/trees/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "/repos/acme/notes/contents/docs/private/public/a.md",
+                    "/repos/acme/notes/commits",
+                    "R_NOTES",
+                ),
+            ] {
+                replies.extend([
+                (detail,json!({"node_id":id,"default_branch":"main"})),(head,json!({"sha":sha})),
+                (tree,json!({"tree":[
+                    {"path":"docs/private/public/a.md","type":"blob","mode":"100644","size":markdown.len()},
+                    {"path":"docs/private/hidden.md","type":"blob","mode":"100644","size":20},
+                    {"path":"docs/private/public/secret/a.md","type":"blob","mode":"100644","size":20}
+                ],"truncated":false})),(contents,file.clone()),
+                (history,json!([{"sha":sha,"commit":{"committer":{"date":"2026-11-19T00:00:00Z"}}}])),
+            ]);
+            }
+        }
+        replies.extend([
+            ("/repos/acme/docs",json!({"node_id":"R_DOCS","default_branch":"main"})),
+            ("/repos/acme/docs/git/trees/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",json!({"tree":[{"path":"docs/private/public/a.md","type":"blob","mode":"100644","size":markdown.len()}],"truncated":false})),
+            ("/repos/acme/docs/contents/docs/private/public/a.md",file),
+        ]);
+        let (github, requests) = fixture(replies);
+        let mut runtime = configured_runtime(dir.path(), github);
+        runtime.mcp_document_scopes=Some([("R_DOCS","acme/docs"),("R_NOTES","acme/notes")].into_iter().map(|(id,repo)|serde_yaml_ng::from_str::<crate::workspace::model::DocumentRepository>(&format!(
+            "repository: {{id: {id}, full_name: {repo}}}\nrules:\n - {{path: docs, action: include}}\n - {{path: docs/private, action: exclude}}\n - {{path: docs/private/public, action: include}}\n - {{path: docs/private/public/secret, action: exclude}}\n"
+        )).unwrap()).collect());
+        let first = list_docs(&runtime, &json!({"limit":1,"sort":"path"}))
+            .await
+            .unwrap();
+        assert_eq!(first["total"], 2);
+        assert_eq!(first["nextOffset"], 1);
+        assert_eq!(first["items"][0]["repository"], "acme/docs");
+        assert!(first["documentScopes"][0]["rules"].is_array());
+        let second=list_docs(&runtime,&json!({"limit":1,"sort":"path","offset":1,"repositoryCommits":first["repositoryCommits"],"documentScopeFingerprint":first["documentScopeFingerprint"]})).await.unwrap();
+        assert_eq!(second["items"][0]["repository"], "acme/notes");
+        assert!(second["nextOffset"].is_null());
+        let read = read_doc(
+            &runtime,
+            &json!({"repository":"acme/docs","path":"docs/private/public/a.md","commit":sha}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(read["markdown"], markdown);
+        let before = requests.lock().unwrap().len();
+        assert!(read_doc(
+            &runtime,
+            &json!({"repository":"acme/docs","path":"docs/private/hidden.md","commit":sha})
+        )
+        .await
+        .is_err());
+        runtime.mcp_document_scopes.as_mut().unwrap()[0]
+            .rules
+            .as_mut()
+            .unwrap()[2]
+            .path = "docs/private/other".into();
+        assert!(list_docs(
+            &runtime,
+            &json!({"documentScopeFingerprint":first["documentScopeFingerprint"]})
+        )
+        .await
+        .is_err());
+        let calls = requests.lock().unwrap();
+        assert_eq!(calls.len(), before);
+        assert!(!calls
+            .iter()
+            .any(|(url, _)| url.contains("/contents/docs/private/hidden")
+                || url.contains("/contents/docs/private/public/secret")));
+        assert!(calls.iter().all(|(_, body)| body.is_none()));
+    }
 
     #[tokio::test]
     async fn mcp_read_error_missing_document_is_distinct_from_size_and_file_type() {

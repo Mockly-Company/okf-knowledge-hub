@@ -104,20 +104,14 @@ pub(super) fn list_scoped_workspace_docs(
     workspace_root: &Path,
     scope: &crate::workspace::model::DocumentRepository,
 ) -> Result<Vec<AutomationDocEntry>, AppError> {
-    let roots = scope
-        .roots
-        .iter()
-        .map(|root| root.path.clone())
-        .collect::<Vec<_>>();
-    let excluded = scope
-        .roots
-        .iter()
-        .flat_map(|root| root.exclude.clone())
-        .collect::<Vec<_>>();
-    let catalog = crate::documents::discovery::discover_documents_with_exclusions(
+    let policy = scope.scope_policy();
+    let roots = policy.discovery_roots();
+    let excluded = policy.legacy_exclusions();
+    let catalog = crate::documents::discovery::discover_documents_with_policy(
         workspace_root,
         &roots,
         &excluded,
+        Some(policy),
     )?;
     catalog
         .documents
@@ -552,6 +546,21 @@ pub fn validate_workspace_docs(
     workspace_root: &Path,
     docs_root_rel: &str,
 ) -> Result<DocValidationReport, AppError> {
+    validate_workspace_docs_inner(workspace_root, docs_root_rel, None)
+}
+
+pub(super) fn validate_scoped_workspace_docs(
+    workspace_root: &Path,
+    scope: &crate::workspace::model::DocumentRepository,
+) -> Result<DocValidationReport, AppError> {
+    validate_workspace_docs_inner(workspace_root, ".", Some(scope))
+}
+
+fn validate_workspace_docs_inner(
+    workspace_root: &Path,
+    docs_root_rel: &str,
+    scope: Option<&crate::workspace::model::DocumentRepository>,
+) -> Result<DocValidationReport, AppError> {
     let canonical_root = workspace_root.canonicalize().map_err(|err| {
         AppError::new(
             ErrorCode::WorkspaceInvalid,
@@ -562,7 +571,14 @@ pub fn validate_workspace_docs(
         )
         .with_detail("reason", err.to_string())
     })?;
-    let md_files = collect_markdown_files(workspace_root, docs_root_rel)?;
+    let md_files = if let Some(scope) = scope {
+        list_scoped_workspace_docs(workspace_root, scope)?
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect()
+    } else {
+        collect_markdown_files(workspace_root, docs_root_rel)?
+    };
     let mut issues = Vec::new();
     let mut highlighted_markdown_files = Vec::new();
     let mut highlighted_html_files = Vec::new();
@@ -666,7 +682,14 @@ pub fn validate_workspace_docs(
 
         let html_rel = companion_html_rel_path(rel_path);
         let full_html = workspace_root.join(&html_rel);
-        let sync_status = compute_html_sync_status(&full_md, &full_html);
+        let html_allowed = scope.is_none_or(|scope| {
+            super::mcp_documents::local_relative(scope, workspace_root, &html_rel).is_ok()
+        });
+        let sync_status = if html_allowed {
+            compute_html_sync_status(&full_md, &full_html)
+        } else {
+            "missing".to_owned()
+        };
         match sync_status.as_str() {
             "missing" if !is_reserved => {
                 issues.push(DocValidationIssue {
@@ -691,7 +714,10 @@ pub fn validate_workspace_docs(
             _ => {}
         }
 
-        if let Ok(html) = fs::read_to_string(&full_html) {
+        if let Some(html) = html_allowed
+            .then(|| fs::read_to_string(&full_html).ok())
+            .flatten()
+        {
             let lower = html.to_ascii_lowercase();
             if lower.contains("<script") {
                 issues.push(DocValidationIssue {

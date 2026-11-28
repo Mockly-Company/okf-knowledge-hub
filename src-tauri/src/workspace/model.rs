@@ -379,6 +379,7 @@ mod folder_contract;
 
 #[path = "document_scopes.rs"]
 pub(crate) mod document_scopes;
+pub use document_scopes::DocumentScopePolicy;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LinkedRepository {
@@ -538,8 +539,7 @@ pub struct WorkspaceDocument {
 
 impl WorkspaceDocument {
     pub fn parse(source: &str) -> Result<Self, AppError> {
-        // Operational readers remain v1-only until every document surface uses v2.
-        Self::parse_supported(source, 1)
+        Self::parse_supported(source, 2)
     }
 
     /// Explicit opt-in for schema editing, never an operational access decision.
@@ -712,10 +712,10 @@ mod tests {
 
     #[test]
     fn reports_a_newer_schema_without_deserializing_it_as_v1() {
-        let error = WorkspaceDocument::parse("schema_version: 2\n").unwrap_err();
+        let error = WorkspaceDocument::parse("schema_version: 3\n").unwrap_err();
 
         assert_eq!(error.code, ErrorCode::WorkspaceVersionUnsupported);
-        assert_eq!(error.details["foundVersion"], "2");
+        assert_eq!(error.details["foundVersion"], "3");
     }
 
     #[test]
