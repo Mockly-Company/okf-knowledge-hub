@@ -976,6 +976,16 @@ async fn review_duplicate_project_entries_are_invalid_but_legacy_mirror_is_valid
 }
 
 #[tokio::test]
+async fn v2_does_not_infer_default_from_a_single_board() {
+    let text = "schema_version: 2\nworkspace: {id: d5b90530-6041-47e3-a348-2bff3642d5fb, name: Team}\ndocuments:\n  repositories:\n    - repository: {id: R_SOURCE, full_name: team/source}\n      rules: [{path: docs, action: include}]\ngithub:\n  projects: [{id: P, owner: team, number: 1}]\n";
+    let mut responses = replies(text, SHA);
+    responses.push(("/graphql", json!({"data":{"organization":{"projectV2":{"id":"P","title":"Board"}}}})));
+    let (github, _) = fixture(responses);
+    let result = found(resolve_shared_workspace(&github, &source(), None).await.unwrap());
+    assert_eq!(result.default_project_id, None);
+}
+
+#[tokio::test]
 async fn review_invalid_files_and_bad_provider_metadata_are_not_empty_or_transient() {
     let text = yaml("Team");
     for t in [

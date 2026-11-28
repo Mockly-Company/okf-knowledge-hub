@@ -9,10 +9,11 @@ function repository(row: RepositorySelection | null) {
   return row ? <><span>{row.repository.full_name}</span><span className="workspace-summary-uses">{row.uses.includes("document") && <StatusBadge>문서</StatusBadge>}{row.uses.includes("code") && <StatusBadge>코드</StatusBadge>}</span>{row.uses.includes("document") && <span className="workspace-summary-scope">{scope(row)}</span>}</> : "없음";
 }
 function projectLabel(draft: WorkspaceEditDraft, id: string | null, titles: Record<string, string>) { const project = draft.projects.find(p => p.id === id); return project ? `${titles[project.id] ? `${titles[project.id]} · ` : ""}${project.owner} #${project.number}` : "없음"; }
-export function WorkspaceDraftSummary({ state }: { state: WorkspaceEditState }) {
+export function WorkspaceDraftSummary({ state, schemaVersionChange }: { state: WorkspaceEditState; schemaVersionChange?: { from: number; to: number } | null }) {
   const changes = summarizeEdit(state), draft = state.draft;
   return <div className="workspace-draft-summary" role="region" aria-label="구성 내용" tabIndex={0}>
     <section><h2>설정 저장소</h2><p>{state.session.source.fullName}</p></section>
+    {schemaVersionChange && <section><h2>설정 형식</h2><dl className="workspace-summary-change"><dt>변경 전</dt><dd className="workspace-summary-before">버전 {schemaVersionChange.from}</dd><dt>변경 후</dt><dd className="workspace-summary-after">버전 {schemaVersionChange.to}</dd></dl></section>}
     {state.session.mode === "new" ? <>
       <section><h2>연결할 저장소</h2><ul>{draft.repositories.map(row => <li key={row.repository.id}>{repository(row)}</li>)}</ul></section>
       <section><h2>프로젝트 보드</h2>{draft.projects.length > 0 ? <ul>{draft.projects.map(p => <li key={p.id}>{projectLabel(draft, p.id, state.projectTitles)}{p.id === draft.defaultProjectId && <StatusBadge>기본</StatusBadge>}</li>)}</ul> : <p>없음</p>}</section>

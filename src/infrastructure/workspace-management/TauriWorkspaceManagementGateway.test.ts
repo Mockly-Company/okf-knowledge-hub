@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { TauriWorkspaceManagementGateway, type InvokeWorkspaceManagement } from "./TauriWorkspaceManagementGateway";
 
 describe("TauriWorkspaceManagementGateway", () => {
+  it("prepares the exact server draft revision without client YAML", async () => {
+    const calls: unknown[] = [];
+    const gateway = new TauriWorkspaceManagementGateway(async <T>(command: string, args?: Record<string, unknown>) => { calls.push({ command, args }); return {} as T; });
+    await gateway.prepareChange("D1", 7);
+    expect(calls).toEqual([{ command: "prepare_workspace_change", args: { draftId: "D1", revision: 7 } }]);
+  });
   it("scopes project candidates and verification to the editing session", async () => {
     const calls: unknown[] = [];
     const gateway = new TauriWorkspaceManagementGateway(async <T>(command: string, args?: Record<string, unknown>) => { calls.push({ command, args }); return {} as T; });

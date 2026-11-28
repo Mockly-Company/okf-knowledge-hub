@@ -142,6 +142,7 @@ pub fn run() {
             commands::workspace_management::list_managed_workspaces,
             commands::workspace_management::read_managed_workspace,
             commands::workspace_management::begin_workspace_edit,
+            commands::workspace_management::prepare_workspace_change,
             commands::workspace_management::read_workspace_edit,
             commands::workspace_management::update_workspace_edit,
             commands::workspace_management::cancel_workspace_edit,

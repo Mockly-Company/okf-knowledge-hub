@@ -2,7 +2,7 @@ use crate::error::{AppError, CommandResult, ErrorCode};
 use crate::project_board::ResolvedGithubProject;
 use crate::state::AppServices;
 use crate::workspace::definition_edit::{
-    WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget,
+    WorkspaceChangePreview, WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget,
 };
 use crate::workspace::management::{
     ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationAuthority,
@@ -13,6 +13,26 @@ use crate::workspace::repository_catalog::{FolderPage, FolderRequest};
 use crate::workspace::shared::WorkspaceSourceRef;
 use tauri::State;
 use uuid::Uuid;
+
+pub(crate) async fn prepare_workspace_change_inner(
+    services: &AppServices,
+    draft_id: Uuid,
+    revision: u64,
+) -> CommandResult<WorkspaceChangePreview> {
+    let _access = services.acquire_authenticated_command().await?;
+    let authority = registration_authority(services).await?;
+    services
+        .workspace_edits
+        .prepare(draft_id, authority, revision)
+}
+#[tauri::command]
+pub async fn prepare_workspace_change(
+    state: State<'_, AppServices>,
+    draft_id: Uuid,
+    revision: u64,
+) -> CommandResult<WorkspaceChangePreview> {
+    prepare_workspace_change_inner(&state, draft_id, revision).await
+}
 
 pub(crate) async fn list_workspace_project_candidates_inner(
     services: &AppServices,
@@ -404,6 +424,13 @@ mod tests {
     #[tokio::test]
     async fn unauthenticated_registration_commands_do_not_lookup_or_persist() {
         let services = AppServices::new(LocalSettingsService::new(RejectWrites));
+        assert_eq!(
+            prepare_workspace_change_inner(&services, Uuid::new_v4(), 0)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::ReauthenticationRequired
+        );
         assert_eq!(
             list_workspace_project_candidates_inner(&services, Uuid::new_v4(), None)
                 .await

@@ -1,5 +1,5 @@
 import type { WorkspaceManagementGateway } from "@/features/workspace-management/WorkspaceManagementGateway";
-import type { WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget } from "@/features/workspace-management/workspace-edit";
+import type { WorkspaceChangePreview, WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget } from "@/features/workspace-management/workspace-edit";
 import type { FolderPage, FolderRequest, ProjectCandidate, ProjectCandidatePage, ProjectCandidateRequest } from "@/features/workspace-management/model";
 import type { ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationConfirmation, RegistrationPreview, RepositoryPage, SharedWorkspaceDefinition, WorkspaceSourceRef } from "@/features/workspace-management/model";
 
@@ -19,6 +19,12 @@ export const managementPreview: RegistrationPreview = {
 };
 
 export class FakeWorkspaceManagementGateway implements WorkspaceManagementGateway {
+  async prepareChange(draftId: string, revision: number): Promise<WorkspaceChangePreview> {
+    const session = await this.readEdit(draftId);
+    this.calls.push({ action: "prepareChange", input: { draftId, revision } });
+    if (session.revision !== revision) throw new Error("edit session conflict");
+    return { previewId: `preview-${draftId}-${revision}`, draftId, revision, workspaceId: session.workspaceId, mode: session.mode, source: session.source, baseCommit: session.baseCommit, expiresAtUnix: session.expiresAtUnix, proposedDigest: "d".repeat(64), schemaVersionChange: null, initialDraft: structuredClone(session.initialDraft), draft: structuredClone(session.draft) };
+  }
   projectPage: ProjectCandidatePage = { items: [], hasMore: false, continuation: null, truncated: false };
   projectResolutions = new Map<string, ProjectCandidate>();
   async listProjectCandidates(draftId: string, continuation?: string): Promise<ProjectCandidatePage> { await this.readEdit(draftId); if (continuation) throw new Error("unconfigured project continuation"); this.calls.push({ action: "projectCandidates", input: draftId }); return structuredClone(this.projectPage); }

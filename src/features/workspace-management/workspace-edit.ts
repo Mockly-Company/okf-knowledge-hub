@@ -26,6 +26,13 @@ export interface WorkspaceEditSession {
   initialDraft: WorkspaceEditDraft;
   draft: WorkspaceEditDraft;
 }
+export interface WorkspaceChangePreview {
+  previewId: string; draftId: string; revision: number; workspaceId: string;
+  mode: "existing" | "new"; source: WorkspaceSourceRef; baseCommit: string;
+  expiresAtUnix: number; proposedDigest: string;
+  schemaVersionChange: { from: number; to: number } | null;
+  initialDraft: WorkspaceEditDraft; draft: WorkspaceEditDraft;
+}
 export type WorkspaceEditTarget = { mode: "existing"; workspaceId: string } | { mode: "new"; source: WorkspaceSourceRef; name: string };
 export type EditStep = "repositories" | "purposes" | "boards" | "review";
 export interface WorkspaceEditState {
@@ -123,6 +130,7 @@ function canonical(value: unknown): string {
   if (value !== null && typeof value === "object") return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
   return JSON.stringify(value) ?? "null";
 }
+export function sameEditContent(a: unknown, b: unknown): boolean { return canonical(a) === canonical(b); }
 export interface EntityChange<T> { id: string; kind: "added" | "removed" | "modified"; before: T | null; after: T | null }
 function changes<T>(before: T[], after: T[], id: (row: T) => string): EntityChange<T>[] {
   const ids = [...new Set([...before.map(id), ...after.map(id)])];

@@ -9,7 +9,7 @@ import { WorkspaceDetail } from "./WorkspaceDetail";
 import { RepositoryPicker } from "./RepositoryPicker";
 import { RepositoryPurposePanel } from "./RepositoryPurposePanel";
 import { BoardPicker } from "./BoardPicker";
-import { WorkspaceDraftSummary } from "./WorkspaceDraftSummary";
+import { WorkspaceReview } from "./WorkspaceReview";
 import { useWorkspaceEditor } from "./useWorkspaceEditor";
 import { canReviewEdit, summarizeEdit, type WorkspaceEditDraft } from "./workspace-edit";
 import { useOptionalWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
@@ -86,6 +86,8 @@ export function WorkspaceManagementPage({ gateway, titleId = "workspace-manageme
     if (summary.repositories.length === 0 && summary.projects.length === 0 && !summary.defaultProject) void editor.cancel();
   }
   async function applyDialog() { if (await editor.sync()) setEditDialog(null); }
+  async function openReview() { if (await editor.prepare()) setReviewing(true); }
+  function closeReview() { setReviewing(false); void editor.dismissPreview(); }
   async function choosePurposes() {
     if (await editor.sync()) setEditDialog(value => value && ({ ...value, kind: "purposes", repositoryId: editor.state?.draft.repositories.find(row => row.uses.length === 0)?.repository.id }));
   }
@@ -108,14 +110,14 @@ export function WorkspaceManagementPage({ gateway, titleId = "workspace-manageme
       {!!list?.workspaces.length && <ul className="workspace-management-rows">{list.workspaces.map(item => <li key={item.id} className="workspace-management-list-row"><Button variant="ghost" className="workspace-management-list-button" onClick={() => choose(item.id)}><span className="truncate">{item.title ?? item.source?.fullName ?? "워크스페이스"}</span></Button>{item.error && <p role="alert">{item.error.message}</p>}</li>)}</ul>}
     </>}
     {editor.error && !editDialog && <p role="alert">{editor.error}</p>}
-    {dirty && editor.state && !editDialog && <div className="workspace-picker-footer workspace-flow-actions"><Button variant="secondary" onClick={() => requestLeave(() => {})}>취소</Button><Button disabled={!canReviewEdit(editor.state)} onClick={() => setReviewing(true)}>변경 저장</Button></div>}
+    {dirty && editor.state && !editDialog && <div className="workspace-picker-footer workspace-flow-actions"><Button variant="secondary" onClick={() => requestLeave(() => {})}>취소</Button><Button loading={editor.busy} disabled={!canReviewEdit(editor.state)} onClick={() => void openReview()}>변경 저장</Button></div>}
     <Dialog open={editDialog !== null && editor.state !== null} onOpenChange={open => { if (!open) cancelDialog(); }}><DialogContent className="workspace-edit-dialog"><DialogHeader><DialogTitle>{editDialog?.kind === "boards" ? "프로젝트 보드 편집" : editDialog?.kind === "repositories" ? "저장소 선택" : "저장소 편집"}</DialogTitle><DialogCloseButton label="편집 닫기" /></DialogHeader><DialogBody className="workspace-edit-dialog-body">
       {editor.error && <p role="alert">{editor.error}</p>}
       {editor.state && editDialog?.kind === "repositories" && <RepositoryPicker gateway={gateway} state={editor.state} authorityKey={authorityKey} dispatch={editor.dispatch} submitting={editor.busy} onCancel={cancelDialog} onNext={() => void choosePurposes()} />}
       {editor.state && editDialog?.kind === "purposes" && <RepositoryPurposePanel key={editDialog.repositoryId ?? "purposes"} gateway={gateway} state={editor.state} authorityKey={authorityKey} dispatch={editor.dispatch} initialRepositoryId={editDialog.repositoryId} submitting={editor.busy} backLabel={editDialog.adding ? "이전" : "취소"} nextLabel="적용" onBack={() => editDialog.adding ? setEditDialog({ ...editDialog, kind: "repositories" }) : cancelDialog()} onNext={() => void applyDialog()} />}
       {editor.state && editDialog?.kind === "boards" && <BoardPicker gateway={gateway} state={editor.state} authorityKey={authorityKey} dispatch={editor.dispatch} submitting={editor.busy} backLabel="취소" nextLabel="적용" onBack={cancelDialog} onNext={() => void applyDialog()} />}
     </DialogBody></DialogContent></Dialog>
-    <Dialog open={reviewing && editor.state !== null} onOpenChange={setReviewing}><DialogContent className="workspace-review-dialog"><DialogHeader><DialogTitle>변경 내용 확인</DialogTitle><DialogCloseButton label="확인 닫기" /></DialogHeader><DialogBody>{editor.state && <WorkspaceDraftSummary state={editor.state} />}</DialogBody><DialogFooter><Button variant="secondary" onClick={() => setReviewing(false)}>취소</Button><Button disabled>저장</Button></DialogFooter></DialogContent></Dialog>
+    <Dialog open={reviewing && editor.state !== null && editor.preview !== null} onOpenChange={open => { if (!open) closeReview(); }}><DialogContent className="workspace-review-dialog"><DialogHeader><DialogTitle>변경 내용 확인</DialogTitle><DialogCloseButton label="확인 닫기" /></DialogHeader><DialogBody>{editor.state && editor.preview && <WorkspaceReview state={editor.state} preview={editor.preview} />}</DialogBody><DialogFooter><Button variant="secondary" onClick={closeReview}>취소</Button><Button disabled>저장</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={pendingLeave !== null} onOpenChange={open => { if (!open) setPendingLeave(null); }}><DialogContent><DialogHeader><DialogTitle>변경 내용을 버릴까요?</DialogTitle></DialogHeader><DialogFooter><Button variant="secondary" onClick={() => setPendingLeave(null)}>계속 편집</Button><Button variant="destructive" onClick={() => { const action = pendingLeave; setPendingLeave(null); void editor.cancel(); action?.(); }}>버리기</Button></DialogFooter></DialogContent></Dialog>
     <WorkspaceImportDialog open={importing} onOpenChange={setImporting} gateway={gateway} onRegistered={() => { setImporting(false); void loadList(); void Promise.resolve(onRegistrationChange?.()).catch(error => setListError(describe(error))); }} />
   </div>;

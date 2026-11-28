@@ -12,6 +12,7 @@ use crate::{
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
@@ -62,6 +63,29 @@ pub struct WorkspaceEditSession {
     pub draft: WorkspaceEditDraft,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SchemaVersionChange {
+    pub from: u32,
+    pub to: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceChangePreview {
+    pub preview_id: Uuid,
+    pub draft_id: Uuid,
+    pub revision: u64,
+    pub workspace_id: Uuid,
+    pub mode: &'static str,
+    pub source: WorkspaceSourceRef,
+    pub base_commit: String,
+    pub expires_at_unix: i64,
+    pub proposed_digest: String,
+    pub schema_version_change: Option<SchemaVersionChange>,
+    pub initial_draft: WorkspaceEditDraft,
+    pub draft: WorkspaceEditDraft,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkspaceEditTarget {
@@ -79,6 +103,7 @@ struct PendingEdit {
     // Unsanitized source never crosses the public DTO boundary. The later save
     // service must patch this original, not reconstruct YAML from display rows.
     _baseline_yaml: Option<String>,
+    preview: Option<(WorkspaceChangePreview, String)>,
 }
 pub struct WorkspaceEditSessions {
     clock: Arc<dyn Clock>,
@@ -210,6 +235,9 @@ impl WorkspaceEditDraft {
             }
             let mut paths = HashSet::new();
             for rule in &mut row.folder_rules {
+                if !rule.extra.is_empty() {
+                    return Err(invalid("폴더 규칙의 추가 설정은 초안에서 바꿀 수 없어요."));
+                }
                 rule.path = document_scopes::normalized_path(&rule.path)
                     .ok_or_else(|| invalid("문서 폴더 경로를 확인해 주세요."))?;
                 if !paths.insert(rule.path.clone()) {
@@ -250,6 +278,102 @@ impl WorkspaceEditDraft {
 }
 
 impl WorkspaceEditSessions {
+    pub(crate) fn prepare(
+        &self,
+        id: Uuid,
+        authority: RegistrationAuthority,
+        revision: u64,
+    ) -> Result<WorkspaceChangePreview, AppError> {
+        let mut sessions = self.sessions.lock().map_err(|_| stale())?;
+        let pending = sessions.get_mut(&id).ok_or_else(stale)?;
+        let now = self.clock.now_unix();
+        if pending.authority != authority
+            || now < 0
+            || now >= pending.session.expires_at_unix
+            || pending.session.revision != revision
+        {
+            return Err(stale());
+        }
+        pending.preview = None;
+        if pending
+            .session
+            .draft
+            .repositories
+            .iter()
+            .any(|row| row.uses.is_empty())
+        {
+            return Err(invalid("모든 저장소의 용도를 선택해 주세요."));
+        }
+        if pending.session.mode == "existing"
+            && pending.session.draft == pending.session.initial_draft
+        {
+            return Err(invalid("변경한 내용이 없어요."));
+        }
+        let candidate = super::definition_payload::build_yaml(
+            &pending.session,
+            pending._baseline_yaml.as_deref(),
+        )?;
+        let preview = WorkspaceChangePreview {
+            preview_id: Uuid::new_v4(),
+            draft_id: id,
+            revision,
+            workspace_id: pending.session.workspace_id,
+            mode: pending.session.mode,
+            source: pending.session.source.clone(),
+            base_commit: pending.session.base_commit.clone(),
+            expires_at_unix: pending
+                .session
+                .expires_at_unix
+                .min(now.saturating_add(TTL_SECONDS)),
+            proposed_digest: format!("{:x}", Sha256::digest(candidate.as_bytes())),
+            schema_version_change: pending
+                ._baseline_yaml
+                .as_deref()
+                .map(WorkspaceDocument::parse_for_editing)
+                .transpose()?
+                .filter(|document| document.config.schema_version != 2)
+                .map(|document| SchemaVersionChange {
+                    from: document.config.schema_version,
+                    to: 2,
+                }),
+            initial_draft: pending.session.initial_draft.clone(),
+            draft: pending.session.draft.clone(),
+        };
+        pending.preview = Some((preview.clone(), candidate));
+        drop(sessions);
+        self.prepared_payload(preview.preview_id, authority)?;
+        Ok(preview)
+    }
+    /// Server-side save input; never exposed through a Tauri/MCP DTO.
+    pub(crate) fn prepared_payload(
+        &self,
+        id: Uuid,
+        authority: RegistrationAuthority,
+    ) -> Result<String, AppError> {
+        let sessions = self.sessions.lock().map_err(|_| stale())?;
+        let now = self.clock.now_unix();
+        let pending = sessions
+            .values()
+            .find(|pending| {
+                pending.authority == authority
+                    && pending
+                        .preview
+                        .as_ref()
+                        .is_some_and(|(preview, _)| preview.preview_id == id)
+            })
+            .ok_or_else(stale)?;
+        let (preview, payload) = pending.preview.as_ref().ok_or_else(stale)?;
+        if now < 0
+            || now >= preview.expires_at_unix
+            || now >= pending.session.expires_at_unix
+            || preview.revision != pending.session.revision
+            || preview.draft != pending.session.draft
+            || preview.proposed_digest != format!("{:x}", Sha256::digest(payload.as_bytes()))
+        {
+            return Err(stale());
+        }
+        Ok(payload.clone())
+    }
     pub(crate) fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
             clock,
@@ -350,6 +474,7 @@ impl WorkspaceEditSessions {
                 authority,
                 session: session.clone(),
                 _baseline_yaml: baseline_yaml,
+                preview: None,
             },
         );
         Ok(session)
@@ -384,7 +509,7 @@ impl WorkspaceEditSessions {
         revision: u64,
         mut draft: WorkspaceEditDraft,
     ) -> Result<WorkspaceEditSession, AppError> {
-        self.access(id, authority, |session| {
+        let result = self.access(id, authority, |session| {
             if session.revision != revision {
                 return Err(stale());
             }
@@ -393,7 +518,11 @@ impl WorkspaceEditSessions {
             session.draft = draft;
             session.revision = next;
             Ok(session.clone())
-        })
+        })?;
+        if let Some(pending) = self.sessions.lock().map_err(|_| stale())?.get_mut(&id) {
+            pending.preview = None;
+        }
+        Ok(result)
     }
     pub(crate) fn cancel(
         &self,
@@ -451,6 +580,119 @@ mod tests {
             store.read(session.draft_id, authority()).unwrap().draft,
             session.initial_draft
         );
+    }
+    #[test]
+    fn review_matches_exact_payload_and_editing_invalidates_preview() {
+        use sha2::{Digest, Sha256};
+        let store = WorkspaceEditSessions::default();
+        let mut session = store
+            .begin_existing(authority(), &resolved(), original_yaml().into())
+            .unwrap();
+        session.draft.repositories[0]
+            .folder_rules
+            .push(FolderScopeRule {
+                path: "docs/new".into(),
+                action: FolderScopeAction::Exclude,
+                extra: Default::default(),
+            });
+        session = store
+            .update(session.draft_id, authority(), 0, session.draft)
+            .unwrap();
+        let preview = store
+            .prepare(session.draft_id, authority(), session.revision)
+            .unwrap();
+        let payload = store
+            .prepared_payload(preview.preview_id, authority())
+            .unwrap();
+        assert_eq!(
+            preview.proposed_digest,
+            format!("{:x}", Sha256::digest(payload.as_bytes()))
+        );
+        assert_eq!(preview.base_commit, session.base_commit);
+        assert_eq!(preview.draft, session.draft);
+        assert_eq!(preview.initial_draft, session.initial_draft);
+        let public = serde_json::to_value(&preview).unwrap();
+        assert_eq!(
+            public["schemaVersionChange"],
+            serde_json::json!({"from": 1, "to": 2})
+        );
+        assert!(public.get("candidateYaml").is_none());
+        assert!(!public.to_string().contains("custom"));
+        store
+            .update(
+                session.draft_id,
+                authority(),
+                session.revision,
+                session.initial_draft,
+            )
+            .unwrap();
+        assert!(store
+            .prepared_payload(preview.preview_id, authority())
+            .is_err());
+    }
+    #[test]
+    fn preview_rejects_incomplete_choices_and_is_account_expiry_cancel_bound() {
+        let (store, clock, mut session) = setup();
+        assert!(store.prepare(session.draft_id, authority(), 0).is_err());
+        session.draft.repositories.push(serde_json::from_value(serde_json::json!({"repository":{"id":"R_DOCS","full_name":"team/docs"},"uses":["document"],"folderRules":[{"path":".","action":"include"}],"codeEntries":[],"documentExtra":{}})).unwrap());
+        session = store
+            .update(session.draft_id, authority(), 0, session.draft)
+            .unwrap();
+        let preview = store.prepare(session.draft_id, authority(), 1).unwrap();
+        assert!(store
+            .prepared_payload(
+                preview.preview_id,
+                RegistrationAuthority {
+                    account_id: 8,
+                    ..authority()
+                }
+            )
+            .is_err());
+        assert!(store
+            .prepared_payload(preview.preview_id, authority())
+            .is_ok());
+        clock.0.store(1600, Ordering::SeqCst);
+        assert!(store
+            .prepared_payload(preview.preview_id, authority())
+            .is_err());
+        clock.0.store(1000, Ordering::SeqCst);
+        let preview = store.prepare(session.draft_id, authority(), 1).unwrap();
+        store.cancel(session.draft_id, authority()).unwrap();
+        assert!(store
+            .prepared_payload(preview.preview_id, authority())
+            .is_err());
+    }
+    #[test]
+    fn preview_cannot_silently_discard_unselected_purpose_or_untrusted_rule_metadata() {
+        let store = WorkspaceEditSessions::default();
+        let session = store
+            .begin_existing(authority(), &resolved(), original_yaml().into())
+            .unwrap();
+        let mut draft = session.draft.clone();
+        draft.repositories.push(RepositorySelection {
+            repository: GithubRepositoryRef {
+                id: "R_UNKNOWN".into(),
+                full_name: "team/unknown".into(),
+                extra: Default::default(),
+            },
+            uses: vec![],
+            folder_rules: vec![],
+            code_entries: vec![],
+            document_extra: Default::default(),
+        });
+        let updated = store
+            .update(session.draft_id, authority(), 0, draft)
+            .unwrap();
+        assert!(store
+            .prepare(session.draft_id, authority(), updated.revision)
+            .is_err());
+        let mut draft = session.draft.clone();
+        draft.repositories[0].folder_rules[0]
+            .extra
+            .insert("untrusted".into(), Value::Bool(true));
+        assert!(store
+            .update(session.draft_id, authority(), updated.revision, draft)
+            .is_err());
     }
     #[test]
     fn shared_draft_keeps_all_changes_and_revision_blocks_late_updates() {

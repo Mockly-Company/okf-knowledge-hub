@@ -1,5 +1,6 @@
 mod contract;
 pub mod definition_edit;
+mod definition_payload;
 mod diagnostics;
 mod initialization;
 mod inspection;

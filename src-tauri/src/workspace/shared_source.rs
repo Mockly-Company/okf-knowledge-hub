@@ -500,7 +500,7 @@ pub async fn resolve_shared_workspace(
                 .or_else(|| g.project.as_ref().map(|p| p.id.clone()))
         })
         .or_else(|| {
-            if projects.len() == 1 {
+            if config.schema_version == 1 && projects.len() == 1 {
                 Some(projects[0].id.clone())
             } else {
                 None

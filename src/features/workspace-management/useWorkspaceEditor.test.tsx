@@ -3,6 +3,30 @@ import { describe, expect, it } from "vitest";
 import { FakeWorkspaceManagementGateway, managementDefinition } from "@/test/FakeWorkspaceManagementGateway";
 import { useWorkspaceEditor } from "./useWorkspaceEditor";
 describe("shared workspace editing controller", () => {
+  it("prepares server-owned review and discards it after another local edit", async () => {
+    const gateway = new FakeWorkspaceManagementGateway();
+    const { result } = renderHook(() => useWorkspaceEditor(gateway, "A"));
+    await act(async () => { await result.current.begin({ mode: "existing", workspaceId: managementDefinition.id }); });
+    const id = result.current.state!.session.draftId;
+    act(() => result.current.dispatch({ type: "setUses", draftId: id, repositoryId: "R_SOURCE", uses: ["document", "code"] }));
+    await act(async () => { expect(await result.current.prepare()).toBe(true); });
+    expect(result.current.preview?.draft.repositories[0].uses).toContain("code");
+    expect(result.current.preview?.revision).toBe(result.current.state!.session.revision);
+    act(() => result.current.dispatch({ type: "setFolderRules", draftId: id, repositoryId: "R_SOURCE", rules: [{ path: "docs/new", action: "include" }] }));
+    expect(result.current.preview).toBeNull();
+  });
+  it("compares review content structurally and rejects a late mismatched review", async () => {
+    const gateway = new FakeWorkspaceManagementGateway();
+    const { result } = renderHook(() => useWorkspaceEditor(gateway, "A"));
+    await act(async () => { await result.current.begin({ mode: "existing", workspaceId: managementDefinition.id }); });
+    const original = gateway.prepareChange.bind(gateway);
+    gateway.prepareChange = async (...args) => { const value = await original(...args); value.draft = { defaultProjectId: value.draft.defaultProjectId, projects: value.draft.projects, repositories: value.draft.repositories }; return value; };
+    await act(async () => { expect(await result.current.prepare()).toBe(true); });
+    gateway.prepareChange = async (...args) => ({ ...await original(...args), baseCommit: "f".repeat(40) });
+    await act(async () => { expect(await result.current.prepare()).toBe(false); });
+    expect(result.current.preview).toBeNull();
+    expect(result.current.error).toContain("기준");
+  });
   it("reuses a single draft, syncs revision, and cancels without registration changes", async () => {
     const gateway = new FakeWorkspaceManagementGateway();
     const before = structuredClone(gateway.workspaces);
