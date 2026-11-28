@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { TauriWorkspaceManagementGateway, type InvokeWorkspaceManagement } from "./TauriWorkspaceManagementGateway";
 
 describe("TauriWorkspaceManagementGateway", () => {
+  it("scopes project candidates and verification to the editing session", async () => {
+    const calls: unknown[] = [];
+    const gateway = new TauriWorkspaceManagementGateway(async <T>(command: string, args?: Record<string, unknown>) => { calls.push({ command, args }); return {} as T; });
+    const request = { kind: "reference" as const, url: "https://github.com/orgs/team/projects/3" };
+    await gateway.listProjectCandidates("D1");
+    await gateway.resolveProjectCandidate("D1", request);
+    expect(calls).toEqual([{ command: "list_workspace_project_candidates", args: { draftId: "D1", continuation: null } }, { command: "resolve_workspace_project_candidate", args: { draftId: "D1", request } }]);
+  });
   it("keeps folder continuation bound to the draft, repository and commit", async () => {
     const calls: unknown[] = [];
     const gateway = new TauriWorkspaceManagementGateway(async <T>(command: string, args?: Record<string, unknown>) => { calls.push({ command, args }); return {} as T; });

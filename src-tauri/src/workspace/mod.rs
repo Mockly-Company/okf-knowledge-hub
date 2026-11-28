@@ -7,6 +7,7 @@ pub mod management;
 pub mod model;
 mod path_safety;
 mod references;
+pub mod project_catalog;
 pub mod registered_context;
 pub mod repository_catalog;
 pub mod service;

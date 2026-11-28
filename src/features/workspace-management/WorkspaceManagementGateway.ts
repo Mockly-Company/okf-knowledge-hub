@@ -1,8 +1,10 @@
 import type { ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationConfirmation, RegistrationPreview, RepositoryPage, WorkspaceSourceRef } from "./model";
 import type { WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget } from "./workspace-edit";
-import type { FolderPage, FolderRequest } from "./model";
+import type { FolderPage, FolderRequest, ProjectCandidate, ProjectCandidatePage, ProjectCandidateRequest } from "./model";
 
 export interface WorkspaceManagementGateway {
+  listProjectCandidates(draftId: string, continuation?: string): Promise<ProjectCandidatePage>;
+  resolveProjectCandidate(draftId: string, request: ProjectCandidateRequest): Promise<ProjectCandidate>;
   listFolders(draftId: string, request: FolderRequest): Promise<FolderPage>;
   beginEdit(target: WorkspaceEditTarget): Promise<WorkspaceEditSession>;
   readEdit(draftId: string): Promise<WorkspaceEditSession>;

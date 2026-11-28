@@ -1,4 +1,5 @@
 use crate::error::{AppError, CommandResult, ErrorCode};
+use crate::project_board::ResolvedGithubProject;
 use crate::state::AppServices;
 use crate::workspace::definition_edit::{
     WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget,
@@ -7,10 +8,76 @@ use crate::workspace::management::{
     ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationAuthority,
     RegistrationConfirmation, RegistrationPreview,
 };
+use crate::workspace::project_catalog::{ProjectCandidatePage, ProjectCandidateRequest};
 use crate::workspace::repository_catalog::{FolderPage, FolderRequest};
 use crate::workspace::shared::WorkspaceSourceRef;
 use tauri::State;
 use uuid::Uuid;
+
+pub(crate) async fn list_workspace_project_candidates_inner(
+    services: &AppServices,
+    draft_id: Uuid,
+    continuation: Option<String>,
+) -> CommandResult<ProjectCandidatePage> {
+    let _access = services.acquire_authenticated_command().await?;
+    let authority = registration_authority(services).await?;
+    let session = services.workspace_edits.read(draft_id, authority)?;
+    if continuation.is_some() {
+        return Err(AppError::new(
+            ErrorCode::WorkspaceInvalid,
+            "이 보드 목록은 추가 페이지를 제공하지 않아요. 보드 주소로 추가해 주세요.",
+        ));
+    }
+    let github = services
+        .github
+        .as_ref()
+        .ok_or_else(authentication_required)?;
+    let result = crate::workspace::project_catalog::list(github).await?;
+    if services.workspace_edits.read(draft_id, authority)?.revision != session.revision {
+        return Err(AppError::new(
+            ErrorCode::WorkspaceChangedSincePreview,
+            "편집 초안이 변경됐어요. 다시 조회해 주세요.",
+        ));
+    }
+    Ok(result)
+}
+pub(crate) async fn resolve_workspace_project_candidate_inner(
+    services: &AppServices,
+    draft_id: Uuid,
+    request: ProjectCandidateRequest,
+) -> CommandResult<ResolvedGithubProject> {
+    let _access = services.acquire_authenticated_command().await?;
+    let authority = registration_authority(services).await?;
+    let session = services.workspace_edits.read(draft_id, authority)?;
+    let github = services
+        .github
+        .as_ref()
+        .ok_or_else(authentication_required)?;
+    let result = crate::workspace::project_catalog::resolve(github, request).await?;
+    if services.workspace_edits.read(draft_id, authority)?.revision != session.revision {
+        return Err(AppError::new(
+            ErrorCode::WorkspaceChangedSincePreview,
+            "편집 초안이 변경됐어요. 다시 확인해 주세요.",
+        ));
+    }
+    Ok(result)
+}
+#[tauri::command]
+pub async fn list_workspace_project_candidates(
+    state: State<'_, AppServices>,
+    draft_id: Uuid,
+    continuation: Option<String>,
+) -> CommandResult<ProjectCandidatePage> {
+    list_workspace_project_candidates_inner(&state, draft_id, continuation).await
+}
+#[tauri::command]
+pub async fn resolve_workspace_project_candidate(
+    state: State<'_, AppServices>,
+    draft_id: Uuid,
+    request: ProjectCandidateRequest,
+) -> CommandResult<ResolvedGithubProject> {
+    resolve_workspace_project_candidate_inner(&state, draft_id, request).await
+}
 
 pub(crate) async fn list_workspace_repository_folders_inner(
     services: &AppServices,
@@ -337,6 +404,26 @@ mod tests {
     #[tokio::test]
     async fn unauthenticated_registration_commands_do_not_lookup_or_persist() {
         let services = AppServices::new(LocalSettingsService::new(RejectWrites));
+        assert_eq!(
+            list_workspace_project_candidates_inner(&services, Uuid::new_v4(), None)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::ReauthenticationRequired
+        );
+        assert_eq!(
+            resolve_workspace_project_candidate_inner(
+                &services,
+                Uuid::new_v4(),
+                ProjectCandidateRequest::Reference {
+                    url: "https://github.com/orgs/team/projects/3".into()
+                }
+            )
+            .await
+            .unwrap_err()
+            .code,
+            ErrorCode::ReauthenticationRequired
+        );
         let source = WorkspaceSourceRef {
             repository_id: "R_SOURCE".into(),
             full_name: "team/source".into(),

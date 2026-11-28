@@ -1,6 +1,6 @@
 import type { WorkspaceManagementGateway } from "@/features/workspace-management/WorkspaceManagementGateway";
 import type { WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget } from "@/features/workspace-management/workspace-edit";
-import type { FolderPage, FolderRequest } from "@/features/workspace-management/model";
+import type { FolderPage, FolderRequest, ProjectCandidate, ProjectCandidatePage, ProjectCandidateRequest } from "@/features/workspace-management/model";
 import type { ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationConfirmation, RegistrationPreview, RepositoryPage, SharedWorkspaceDefinition, WorkspaceSourceRef } from "@/features/workspace-management/model";
 
 export const managementSource: WorkspaceSourceRef = { repositoryId: "R_SOURCE", fullName: "example-team/knowledge" };
@@ -19,6 +19,16 @@ export const managementPreview: RegistrationPreview = {
 };
 
 export class FakeWorkspaceManagementGateway implements WorkspaceManagementGateway {
+  projectPage: ProjectCandidatePage = { items: [], hasMore: false, continuation: null, truncated: false };
+  projectResolutions = new Map<string, ProjectCandidate>();
+  async listProjectCandidates(draftId: string, continuation?: string): Promise<ProjectCandidatePage> { await this.readEdit(draftId); if (continuation) throw new Error("unconfigured project continuation"); this.calls.push({ action: "projectCandidates", input: draftId }); return structuredClone(this.projectPage); }
+  async resolveProjectCandidate(draftId: string, request: ProjectCandidateRequest): Promise<ProjectCandidate> {
+    await this.readEdit(draftId);
+    const key = request.kind === "reference" ? request.url : request.project.id;
+    const result = this.projectResolutions.get(key) ?? this.projectPage.items.find(item => item.id === key);
+    if (!result || (request.kind === "selected" && result.id !== request.project.id)) throw new Error("project identity unavailable");
+    this.calls.push({ action: "resolveProject", input: { draftId, request } }); return structuredClone(result);
+  }
   folderPages = new Map<string, FolderPage>();
   async listFolders(draftId: string, request: FolderRequest): Promise<FolderPage> {
     const session = await this.readEdit(draftId);

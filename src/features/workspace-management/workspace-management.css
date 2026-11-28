@@ -142,6 +142,15 @@
 .workspace-purpose-uses label { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-height); }
 .workspace-purpose-back { display: none; }
 .workspace-purpose .workspace-picker-footer { gap: var(--space-2); }
+.workspace-board-search { display: flex; gap: var(--space-2); }
+.workspace-board-search input { flex: 1; }
+.workspace-board-row { display: flex; align-items: center; gap: var(--space-3); min-height: 48px; border-bottom: 1px solid var(--color-border); }
+.workspace-board-row:last-child { border-bottom: 0; }
+.workspace-board-identity { display: flex; align-items: center; gap: var(--space-3); flex: 1; min-width: 0; cursor: pointer; }
+.workspace-board-identity input { flex-shrink: 0; }
+.workspace-board-meta { color: var(--color-text-muted); font-size: var(--font-meta-size); }
+.workspace-board-action { display: flex; justify-content: flex-end; width: 108px; flex-shrink: 0; }
+.workspace-board-footer { gap: var(--space-2); }
 @media (max-width: 640px) {
   .workspace-purpose-body { grid-template-columns: minmax(0, 1fr); }
   .workspace-purpose-body[data-detail="true"] .workspace-purpose-repositories { display: none; }

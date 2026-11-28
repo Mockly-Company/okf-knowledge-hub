@@ -2,7 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { WorkspaceManagementGateway } from "@/features/workspace-management/WorkspaceManagementGateway";
 import type { WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget } from "@/features/workspace-management/workspace-edit";
-import type { FolderPage, FolderRequest } from "@/features/workspace-management/model";
+import type { FolderPage, FolderRequest, ProjectCandidate, ProjectCandidatePage, ProjectCandidateRequest } from "@/features/workspace-management/model";
 import type { ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationConfirmation, RegistrationPreview, RepositoryPage, WorkspaceSourceRef } from "@/features/workspace-management/model";
 
 export type InvokeWorkspaceManagement = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -13,6 +13,8 @@ const invokeDesktop: InvokeWorkspaceManagement = async <T>(command: string, args
 };
 
 export class TauriWorkspaceManagementGateway implements WorkspaceManagementGateway {
+  listProjectCandidates(draftId: string, continuation?: string): Promise<ProjectCandidatePage> { return this.invokeCommand("list_workspace_project_candidates", { draftId, continuation: continuation ?? null }); }
+  resolveProjectCandidate(draftId: string, request: ProjectCandidateRequest): Promise<ProjectCandidate> { return this.invokeCommand("resolve_workspace_project_candidate", { draftId, request }); }
   listFolders(draftId: string, request: FolderRequest): Promise<FolderPage> { return this.invokeCommand("list_workspace_repository_folders", { draftId, request }); }
   beginEdit(target: WorkspaceEditTarget): Promise<WorkspaceEditSession> { return this.invokeCommand("begin_workspace_edit", { target }); }
   readEdit(draftId: string): Promise<WorkspaceEditSession> { return this.invokeCommand("read_workspace_edit", { draftId }); }
