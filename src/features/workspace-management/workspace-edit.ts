@@ -34,6 +34,7 @@ export interface WorkspaceEditState {
   status: "active" | "cancelled" | "invalidated";
   step: EditStep;
   draft: WorkspaceEditDraft;
+  projectTitles: Record<string, string>;
 }
 type Scoped = { draftId: string };
 export type WorkspaceEditAction =
@@ -47,11 +48,13 @@ export type WorkspaceEditAction =
     | { type: "addProject"; project: WorkspaceEditDraft["projects"][number] }
     | { type: "removeProject" | "undoProject"; projectId: string }
     | { type: "setDefaultProject"; projectId: string | null }
+    | { type: "setProjectTitle"; projectId: string; title: string }
+    | { type: "restoreDraft"; draft: WorkspaceEditDraft }
     | { type: "reset" | "cancel" }
   ));
 
 export function createEditState(session: WorkspaceEditSession, authorityKey: string): WorkspaceEditState {
-  return { session: structuredClone(session), authorityKey, status: "active", step: "repositories", draft: structuredClone(session.draft) };
+  return { session: structuredClone(session), authorityKey, status: "active", step: "repositories", draft: structuredClone(session.draft), projectTitles: {} };
 }
 
 export function workspaceEditReducer(state: WorkspaceEditState, action: WorkspaceEditAction): WorkspaceEditState {
@@ -60,6 +63,7 @@ export function workspaceEditReducer(state: WorkspaceEditState, action: Workspac
   }
   if (state.status !== "active" || action.draftId !== state.session.draftId) return state;
   if (action.type === "navigate") return { ...state, step: action.step };
+  if (action.type === "setProjectTitle") return { ...state, projectTitles: { ...state.projectTitles, [action.projectId]: action.title } };
   const draft = structuredClone(state.draft);
   switch (action.type) {
     case "addRepository": {
@@ -107,6 +111,7 @@ export function workspaceEditReducer(state: WorkspaceEditState, action: Workspac
       if (action.projectId !== null && !draft.projects.some(p => p.id === action.projectId)) return state;
       draft.defaultProjectId = action.projectId; break;
     case "reset": return { ...state, draft: structuredClone(state.session.initialDraft) };
+    case "restoreDraft": return { ...state, draft: structuredClone(action.draft) };
     case "cancel": return { ...state, status: "cancelled", draft: structuredClone(state.session.initialDraft) };
   }
   return { ...state, draft };

@@ -13,12 +13,14 @@ export interface RepositoryPickerProps {
   authorityKey: string;
   dispatch: Dispatch<WorkspaceEditAction>;
   onNext(): void;
+  onCancel?(): void;
+  submitting?: boolean;
 }
 function errorMessage(error: unknown): string {
   return error !== null && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : "저장소 목록을 불러오지 못했어요.";
 }
 
-export function RepositoryPicker({ gateway, state, authorityKey, dispatch, onNext }: RepositoryPickerProps) {
+export function RepositoryPicker({ gateway, state, authorityKey, dispatch, onNext, onCancel, submitting = false }: RepositoryPickerProps) {
   const id = useId();
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<GithubRepositorySummary[]>([]);
@@ -80,6 +82,6 @@ export function RepositoryPicker({ gateway, state, authorityKey, dispatch, onNex
       {loading && <p role="status" className="workspace-picker-empty">불러오는 중…</p>}
       {error !== null && <div role="alert" className="workspace-picker-error"><p>{error}</p><Button variant="secondary" onClick={() => setRetry(value => value + 1)}>다시 시도</Button></div>}
     </div>
-    <div className="workspace-picker-footer"><Button disabled={!active || !complete || selected.size === 0 || unavailable.length > 0} onClick={onNext}>다음</Button></div>
+    <div className="workspace-picker-footer workspace-flow-actions">{onCancel && <Button variant="secondary" onClick={onCancel}>취소</Button>}<Button loading={submitting} disabled={!active || !complete || selected.size === 0 || unavailable.length > 0} onClick={onNext}>다음</Button></div>
   </section>;
 }

@@ -11,10 +11,13 @@ interface Props {
   gateway: Pick<WorkspaceManagementGateway, "listFolders">;
   state: WorkspaceEditState; authorityKey: string; dispatch: Dispatch<WorkspaceEditAction>;
   onNext(): void; onBack(): void;
+  submitting?: boolean;
+  backLabel?: string; nextLabel?: string;
+  initialRepositoryId?: string;
 }
 type Availability = { loading: boolean; error: boolean; ready: boolean };
-export function RepositoryPurposePanel({ gateway, state, authorityKey, dispatch, onNext, onBack }: Props) {
-  const [selected, setSelected] = useState<string | null>(state.draft.repositories[0]?.repository.id ?? null);
+export function RepositoryPurposePanel({ gateway, state, authorityKey, dispatch, onNext, onBack, submitting = false, backLabel = "이전", nextLabel = "다음", initialRepositoryId }: Props) {
+  const [selected, setSelected] = useState<string | null>(initialRepositoryId ?? state.draft.repositories[0]?.repository.id ?? null);
   const [availability, setAvailability] = useState<Record<string, Availability>>({});
   const active = state.draft.repositories.find(row => row.repository.id === selected);
   const activeId = active?.repository.id;
@@ -42,6 +45,6 @@ export function RepositoryPurposePanel({ gateway, state, authorityKey, dispatch,
         </> : <p className="workspace-picker-empty">저장소를 선택해 주세요.</p>}
       </div>
     </div>
-    <div className="workspace-picker-footer"><Button variant="secondary" onClick={onBack}>이전</Button><Button disabled={!enabled || unavailable || editIssues(state.draft).length > 0} onClick={onNext}>다음</Button></div>
+    <div className="workspace-picker-footer"><Button variant="secondary" onClick={onBack}>{backLabel}</Button><Button loading={submitting} disabled={!enabled || unavailable || editIssues(state.draft).length > 0} onClick={onNext}>{nextLabel}</Button></div>
   </section>;
 }
