@@ -26,6 +26,7 @@ pub struct AppServices {
     pub(crate) repository_git: Arc<dyn GitRepositoryPort>,
     pub initialization_previews: Arc<PreviewRegistry>,
     pub(crate) workspace_management: Arc<crate::workspace::management::WorkspaceManagementService>,
+    pub(crate) workspace_edits: crate::workspace::definition_edit::WorkspaceEditSessions,
     pub local_settings: LocalSettingsService,
     pub(crate) document_runtime: DocumentRuntime,
     pub(crate) document_cache_root: PathBuf,
@@ -819,6 +820,7 @@ impl AppServices {
 
     pub fn new(local_settings: LocalSettingsService) -> Self {
         Self {
+            workspace_edits: Default::default(),
             auth: None,
             github: None,
             repository_git: Arc::new(Git2RepositoryAdapter),
@@ -856,6 +858,7 @@ impl AppServices {
         );
         Self {
             auth: Some(auth),
+            workspace_edits: Default::default(),
             github: Some(github),
             repository_git: Arc::new(Git2RepositoryAdapter),
             initialization_previews: Arc::new(PreviewRegistry::default()),

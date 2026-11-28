@@ -2,6 +2,23 @@ import { describe, expect, it } from "vitest";
 import { TauriWorkspaceManagementGateway, type InvokeWorkspaceManagement } from "./TauriWorkspaceManagementGateway";
 
 describe("TauriWorkspaceManagementGateway", () => {
+  it("maps common draft operations without exposing a save or registration mutation", async () => {
+    const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+    const invoke: InvokeWorkspaceManagement = async <T>(command: string, args?: Record<string, unknown>) => { calls.push({ command, args }); return {} as T; };
+    const gateway = new TauriWorkspaceManagementGateway(invoke);
+    const target = { mode: "existing" as const, workspaceId: "W1" };
+    const draft = { repositories: [], projects: [], defaultProjectId: null };
+    await gateway.beginEdit(target);
+    await gateway.readEdit("D1");
+    await gateway.updateEdit("D1", 3, draft);
+    await gateway.cancelEdit("D1");
+    expect(calls).toEqual([
+      { command: "begin_workspace_edit", args: { target } },
+      { command: "read_workspace_edit", args: { draftId: "D1" } },
+      { command: "update_workspace_edit", args: { draftId: "D1", revision: 3, draft } },
+      { command: "cancel_workspace_edit", args: { draftId: "D1" } },
+    ]);
+  });
   it("reports a desktop-only error outside Tauri instead of leaking bridge errors", async () => {
     await expect(new TauriWorkspaceManagementGateway().listWorkspaces()).rejects.toMatchObject({ code: "desktop_only", message: "데스크톱 앱에서 사용할 수 있어요." });
   });

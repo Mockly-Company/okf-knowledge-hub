@@ -1,4 +1,5 @@
 import type { WorkspaceManagementGateway } from "@/features/workspace-management/WorkspaceManagementGateway";
+import type { WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget } from "@/features/workspace-management/workspace-edit";
 import type { ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationConfirmation, RegistrationPreview, RepositoryPage, SharedWorkspaceDefinition, WorkspaceSourceRef } from "@/features/workspace-management/model";
 
 export const managementSource: WorkspaceSourceRef = { repositoryId: "R_SOURCE", fullName: "example-team/knowledge" };
@@ -17,6 +18,42 @@ export const managementPreview: RegistrationPreview = {
 };
 
 export class FakeWorkspaceManagementGateway implements WorkspaceManagementGateway {
+  constructor(private readonly nowUnix = () => Math.floor(Date.now() / 1000)) {}
+  // Explicit input for editor tests: never infer/migrate arbitrary read DTOs here.
+  editDraftFixture = {
+    workspaceId: managementDefinition.id,
+    baseCommit: managementDefinition.provenance.commit,
+    draft: { repositories: [{ repository: { id: managementSource.repositoryId, full_name: managementSource.fullName }, uses: ["document"], folderRules: [{ path: "docs", action: "include" }], codeEntries: [], documentExtra: {} }], projects: [], defaultProjectId: null } as WorkspaceEditDraft,
+  };
+  private editSessions = new Map<string, WorkspaceEditSession>();
+  async beginEdit(target: WorkspaceEditTarget): Promise<WorkspaceEditSession> {
+    this.calls.push({ action: "beginEdit", input: target });
+    if (target.mode === "existing" && (this.readResult.status !== "live" || this.readResult.detail.workspace.id !== target.workspaceId)) throw new Error("edit source unavailable");
+    const definition = this.readResult.status === "live" ? this.readResult.detail.workspace : managementDefinition;
+    if (target.mode === "existing" && (this.editDraftFixture.workspaceId !== target.workspaceId || this.editDraftFixture.baseCommit !== definition.provenance.commit)) throw new Error("configure matching editDraftFixture");
+    const draft: WorkspaceEditDraft = target.mode === "new" ? { repositories: [], projects: [], defaultProjectId: null } : structuredClone(this.editDraftFixture.draft);
+    const session: WorkspaceEditSession = { draftId: `draft-${this.calls.length}`, workspaceId: target.mode === "new" ? "new-workspace" : target.workspaceId, workspaceName: target.mode === "new" ? target.name : definition.name, mode: target.mode, source: target.mode === "new" ? target.source : definition.sourceRepository, baseCommit: definition.provenance.commit, baseConfigFingerprint: target.mode === "new" ? null : definition.configFingerprint, expiresAtUnix: this.nowUnix() + 600, revision: 0, initialDraft: structuredClone(draft), draft: structuredClone(draft) };
+    this.editSessions.set(session.draftId, structuredClone(session));
+    return session;
+  }
+  async readEdit(draftId: string): Promise<WorkspaceEditSession> {
+    this.calls.push({ action: "readEdit", input: draftId });
+    const session = this.editSessions.get(draftId);
+    if (!session || this.nowUnix() >= session.expiresAtUnix) { this.editSessions.delete(draftId); throw new Error("edit session unavailable"); }
+    return structuredClone(session);
+  }
+  async updateEdit(draftId: string, revision: number, draft: WorkspaceEditDraft): Promise<WorkspaceEditSession> {
+    this.calls.push({ action: "updateEdit", input: { draftId, revision, draft } });
+    const session = this.editSessions.get(draftId);
+    if (!session || this.nowUnix() >= session.expiresAtUnix || session.revision !== revision) throw new Error("edit session conflict");
+    const next = { ...session, revision: revision + 1, draft: structuredClone(draft) };
+    this.editSessions.set(draftId, next);
+    return structuredClone(next);
+  }
+  async cancelEdit(draftId: string): Promise<boolean> {
+    this.calls.push({ action: "cancelEdit", input: draftId });
+    return this.editSessions.delete(draftId);
+  }
   workspaces: ManagedWorkspaceList = { workspaces: [{ id: managementDefinition.id, title: managementDefinition.name, source: managementSource, status: "live", error: null }], legacyError: null };
   readResult: ManagedWorkspaceRead = { status: "live", detail: this.detail() };
   readImplementation: ((id: string) => Promise<ManagedWorkspaceRead>) | null = null;

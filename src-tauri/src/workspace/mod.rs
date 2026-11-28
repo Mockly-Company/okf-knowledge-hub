@@ -1,4 +1,5 @@
 mod contract;
+pub mod definition_edit;
 mod diagnostics;
 mod initialization;
 mod inspection;

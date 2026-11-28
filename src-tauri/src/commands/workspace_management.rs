@@ -1,5 +1,8 @@
 use crate::error::{AppError, CommandResult, ErrorCode};
 use crate::state::AppServices;
+use crate::workspace::definition_edit::{
+    WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget,
+};
 use crate::workspace::management::{
     ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationAuthority,
     RegistrationConfirmation, RegistrationPreview,
@@ -7,6 +10,121 @@ use crate::workspace::management::{
 use crate::workspace::shared::WorkspaceSourceRef;
 use tauri::State;
 use uuid::Uuid;
+
+pub(crate) async fn begin_workspace_edit_inner(
+    services: &AppServices,
+    target: WorkspaceEditTarget,
+) -> CommandResult<WorkspaceEditSession> {
+    let _access = services.acquire_authenticated_command().await?;
+    let _transition = services.initialization_contexts.lock_mutation().await;
+    let authority = registration_authority(services).await?;
+    let github = services
+        .github
+        .as_ref()
+        .ok_or_else(authentication_required)?;
+    match target {
+        WorkspaceEditTarget::Existing { workspace_id } => {
+            match services
+                .workspace_management
+                .read_workspace(github, &services.local_settings, &workspace_id, authority)
+                .await?
+            {
+                ManagedWorkspaceRead::Live { detail } => {
+                    let original = crate::workspace::shared_source::read_edit_source_at(
+                        github,
+                        &detail.workspace.source_repository,
+                        &detail.workspace.provenance.commit,
+                    )
+                    .await?;
+                    services
+                        .workspace_edits
+                        .begin_existing(authority, &detail.workspace, original)
+                }
+                _ => Err(AppError::new(
+                    ErrorCode::WorkspaceChangedSincePreview,
+                    "최신 연결 정보를 조회한 뒤 다시 편집해 주세요.",
+                )),
+            }
+        }
+        WorkspaceEditTarget::New { source, name } => {
+            match crate::workspace::shared_read::read_shared_workspace(github, &source, None)
+                .await?
+            {
+                crate::workspace::shared::SharedWorkspaceLookup::Missing { provenance } => services
+                    .workspace_edits
+                    .begin_new(authority, provenance.source, name, provenance.commit),
+                _ => Err(AppError::new(
+                    ErrorCode::WorkspaceInvalid,
+                    "설정 파일이 없는 저장소에서만 새 구성을 시작할 수 있어요.",
+                )),
+            }
+        }
+    }
+}
+
+pub(crate) async fn read_workspace_edit_inner(
+    services: &AppServices,
+    draft_id: Uuid,
+) -> CommandResult<WorkspaceEditSession> {
+    let _access = services.acquire_authenticated_command().await?;
+    services
+        .workspace_edits
+        .read(draft_id, registration_authority(services).await?)
+}
+pub(crate) async fn update_workspace_edit_inner(
+    services: &AppServices,
+    draft_id: Uuid,
+    revision: u64,
+    draft: WorkspaceEditDraft,
+) -> CommandResult<WorkspaceEditSession> {
+    let _access = services.acquire_authenticated_command().await?;
+    services.workspace_edits.update(
+        draft_id,
+        registration_authority(services).await?,
+        revision,
+        draft,
+    )
+}
+pub(crate) async fn cancel_workspace_edit_inner(
+    services: &AppServices,
+    draft_id: Uuid,
+) -> CommandResult<bool> {
+    let _access = services.acquire_authenticated_command().await?;
+    services
+        .workspace_edits
+        .cancel(draft_id, registration_authority(services).await?)
+}
+
+#[tauri::command]
+pub async fn begin_workspace_edit(
+    state: State<'_, AppServices>,
+    target: WorkspaceEditTarget,
+) -> CommandResult<WorkspaceEditSession> {
+    begin_workspace_edit_inner(&state, target).await
+}
+#[tauri::command]
+pub async fn read_workspace_edit(
+    state: State<'_, AppServices>,
+    draft_id: Uuid,
+) -> CommandResult<WorkspaceEditSession> {
+    read_workspace_edit_inner(&state, draft_id).await
+}
+#[tauri::command]
+pub async fn update_workspace_edit(
+    state: State<'_, AppServices>,
+    draft_id: Uuid,
+    revision: u64,
+    draft: WorkspaceEditDraft,
+) -> CommandResult<WorkspaceEditSession> {
+    update_workspace_edit_inner(&state, draft_id, revision, draft).await
+}
+#[tauri::command]
+pub async fn cancel_workspace_edit(
+    state: State<'_, AppServices>,
+    draft_id: Uuid,
+) -> CommandResult<bool> {
+    cancel_workspace_edit_inner(&state, draft_id).await
+}
 
 pub(crate) async fn preview_workspace_registration_inner(
     services: &AppServices,
@@ -233,6 +351,44 @@ mod tests {
         );
         assert_eq!(
             read_managed_workspace_inner(&services, "workspace")
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::ReauthenticationRequired
+        );
+        assert_eq!(
+            begin_workspace_edit_inner(
+                &services,
+                WorkspaceEditTarget::Existing {
+                    workspace_id: "workspace".into()
+                }
+            )
+            .await
+            .unwrap_err()
+            .code,
+            ErrorCode::ReauthenticationRequired
+        );
+        assert_eq!(
+            read_workspace_edit_inner(&services, Uuid::new_v4())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::ReauthenticationRequired
+        );
+        assert_eq!(
+            update_workspace_edit_inner(
+                &services,
+                Uuid::new_v4(),
+                0,
+                WorkspaceEditDraft::default()
+            )
+            .await
+            .unwrap_err()
+            .code,
+            ErrorCode::ReauthenticationRequired
+        );
+        assert_eq!(
+            cancel_workspace_edit_inner(&services, Uuid::new_v4())
                 .await
                 .unwrap_err()
                 .code,

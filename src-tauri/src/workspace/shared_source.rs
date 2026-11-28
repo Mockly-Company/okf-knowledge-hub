@@ -236,6 +236,61 @@ async fn read_blob(
     String::from_utf8(bytes).map_err(|_| invalid("파일은 UTF-8 텍스트여야 합니다."))
 }
 
+/// Private editing baseline at the already resolved commit. Unlike the public
+/// lookup DTO this retains unknown fields/comments, and is never sent to MCP/UI.
+pub(crate) async fn read_edit_source_at(
+    github: &GithubService,
+    source: &WorkspaceSourceRef,
+    commit: &str,
+) -> Result<String, AppError> {
+    let (owner, repo) = split_repo(&source.full_name)?;
+    if !valid_sha(commit) {
+        return Err(invalid("기준 커밋을 확인해 주세요."));
+    }
+    let detail = github.automation_get(&["repos", owner, repo], &[]).await?;
+    if !identity_matches(&detail, &source.repository_id) {
+        return Err(invalid("기준 저장소 신원이 일치하지 않습니다."));
+    }
+    let tree = github
+        .automation_get(
+            &["repos", owner, repo, "git", "trees", commit],
+            &[("recursive", "1".into())],
+        )
+        .await?;
+    if tree["truncated"].as_bool() != Some(false) {
+        return Err(invalid("원격 트리가 잘려 편집 원본을 확인할 수 없습니다."));
+    }
+    let entries = tree["tree"]
+        .as_array()
+        .ok_or_else(|| invalid("Git 트리 응답이 잘못되었습니다."))?;
+    if entries
+        .iter()
+        .any(|e| e["path"] == ".okf" && e["type"] != "tree")
+    {
+        return Err(invalid(".okf는 Git 디렉터리여야 합니다."));
+    }
+    let entry = entries
+        .iter()
+        .find(|e| e["path"] == SHARED_CONFIG_PATH)
+        .ok_or_else(|| {
+            AppError::new(
+                ErrorCode::WorkspaceChangedSincePreview,
+                "기준 커밋의 설정 파일이 없습니다.",
+            )
+        })?;
+    read_blob(github, owner, repo, entry).await
+}
+
+pub(crate) fn configuration_fingerprint(
+    text: &str,
+    rules: Option<&SharedRules>,
+) -> Result<String, AppError> {
+    Ok(digest(
+        &serde_json::to_vec(&json!({"config":text,"rules":rules.map(|r|(&r.path,&r.text))}))
+            .map_err(|_| invalid("설정 지문 생성 실패"))?,
+    ))
+}
+
 pub async fn resolve_shared_workspace(
     github: &GithubService,
     source: &WorkspaceSourceRef,
@@ -507,12 +562,7 @@ pub async fn resolve_shared_workspace(
         });
     }
     let target_fingerprint=digest(&serde_json::to_vec(&json!({"id":config.workspace.id,"documents":document_repositories,"code":codes,"projects":projects,"defaultProjectId":default_project})).map_err(|_|invalid("연결 정보 직렬화 실패"))?);
-    let config_fingerprint = digest(
-        &serde_json::to_vec(
-            &json!({"config":text,"rules":rules.as_ref().map(|r|(&r.path,&r.text))}),
-        )
-        .map_err(|_| invalid("설정 지문 생성 실패"))?,
-    );
+    let config_fingerprint = configuration_fingerprint(&text, rules.as_ref())?;
     let warnings = if provenance.source_is_fork {
         vec![
             "fork의 설정에 원래 팀 대상이 남아 있을 수 있습니다. 등록 전에 연결 대상을 확인하세요."

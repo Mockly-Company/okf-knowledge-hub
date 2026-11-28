@@ -1,6 +1,11 @@
 import type { ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationConfirmation, RegistrationPreview, RepositoryPage, WorkspaceSourceRef } from "./model";
+import type { WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget } from "./workspace-edit";
 
 export interface WorkspaceManagementGateway {
+  beginEdit(target: WorkspaceEditTarget): Promise<WorkspaceEditSession>;
+  readEdit(draftId: string): Promise<WorkspaceEditSession>;
+  updateEdit(draftId: string, revision: number, draft: WorkspaceEditDraft): Promise<WorkspaceEditSession>;
+  cancelEdit(draftId: string): Promise<boolean>;
   listWorkspaces(): Promise<ManagedWorkspaceList>;
   readWorkspace(workspaceId: string): Promise<ManagedWorkspaceRead>;
   openRepository(source: WorkspaceSourceRef): Promise<void>;
