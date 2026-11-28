@@ -102,6 +102,46 @@ impl WorkspaceRegistry {
             Ok(())
         })
     }
+    /// A completed remote write may finish locally only against its captured
+    /// registration. Return false when another explicit registration superseded it.
+    pub(crate) fn confirm_saved_registration(
+        &self,
+        expected: Option<&WorkspaceRegistration>,
+        mut next: WorkspaceRegistration,
+    ) -> Result<bool, AppError> {
+        let mut applied = false;
+        self.update(|snapshot| {
+            let current = snapshot
+                .registrations
+                .iter_mut()
+                .find(|entry| entry.workspace_id == next.workspace_id);
+            if let Some(current) = current {
+                if current.source == next.source
+                    && current.accepted_commit == next.accepted_commit
+                    && current.accepted_config_fingerprint == next.accepted_config_fingerprint
+                    && current.accepted_target_fingerprint == next.accepted_target_fingerprint
+                {
+                    applied = true;
+                    return Ok(());
+                }
+                if expected != Some(current) {
+                    return Ok(());
+                }
+                next.legacy_ids = current.legacy_ids.clone();
+                *current = next.clone();
+                applied = true;
+            } else if expected.is_none()
+                && !snapshot
+                    .removed_legacy_ids
+                    .contains(&next.workspace_id.to_string())
+            {
+                snapshot.registrations.push(next.clone());
+                applied = true;
+            }
+            Ok(())
+        })?;
+        Ok(applied)
+    }
 
     pub(crate) fn replace_source(
         &self,
@@ -216,8 +256,12 @@ impl WorkspaceRegistry {
             .lock()
             .map_err(|_| registry_error("워크스페이스 등록을 다시 시도해 주세요."))?;
         let mut snapshot = self.snapshot()?;
+        let before = snapshot.clone();
         change(&mut snapshot)?;
         validate_snapshot(&snapshot)?;
+        if snapshot == before {
+            return Ok(());
+        }
         let raw = serde_json::to_string(&snapshot)
             .map_err(|_| registry_error("워크스페이스 등록 정보를 저장하지 못했어요."))?;
         // State, selection and tombstones commit together. No legacy keys,
@@ -554,6 +598,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn saved_registration_is_compare_and_swap_and_never_resurrects_removals() {
+        let registry = WorkspaceRegistry::new(Arc::new(MemoryStore::default()));
+        let id = Uuid::new_v4();
+        let base = registration(id, "R_docs", "PVT_old");
+        registry.confirm_registration(base.clone()).unwrap();
+        registry.select(id).unwrap();
+        let mut saved = base.clone();
+        saved.accepted_commit = "c".repeat(40);
+        assert!(registry
+            .confirm_saved_registration(Some(&base), saved.clone())
+            .unwrap());
+        assert!(registry
+            .confirm_saved_registration(Some(&base), saved.clone())
+            .unwrap());
+        let mut newer = saved.clone();
+        newer.accepted_commit = "d".repeat(40);
+        registry.confirm_registration(newer.clone()).unwrap();
+        assert!(!registry
+            .confirm_saved_registration(Some(&base), saved.clone())
+            .unwrap());
+        assert_eq!(registry.snapshot().unwrap().registrations, [newer]);
+        assert_eq!(registry.snapshot().unwrap().active_workspace_id, Some(id));
+        registry.remove(id).unwrap();
+        assert!(!registry.confirm_saved_registration(None, saved).unwrap());
+        assert!(registry.snapshot().unwrap().registrations.is_empty());
+    }
     #[test]
     fn explicit_removal_blocks_legacy_alias_resolution() {
         let store = Arc::new(MemoryStore::default());

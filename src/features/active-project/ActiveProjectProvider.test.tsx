@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act,cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -54,6 +54,14 @@ function renderProvider(projectGateway: FakeProjectBoardGateway) {
 }
 
 describe("ActiveProjectProvider", () => {
+  it("reports a refused switch and rechecks cancellation after an asynchronous document guard",async()=>{
+    const docs=new FakeDocsRepositoryGateway(),a="A",b="B";docs.workspaces=[a,b].map(id=>({id,title:id,project:null,docsRepository:{repositoryId:`R_${id}`,fullName:`team/${id}`}}));docs.activeWorkspaceId=a;
+    let active!:ReturnType<typeof useActiveProject>;function GuardProbe(){active=useActiveProject();return <output>{active.activeWorkspaceId}</output>;}
+    const select=vi.spyOn(docs,"setActiveWorkspace");render(<TestQueryProvider><ActiveProjectProvider projectGateway={FakeProjectBoardGateway.empty()} docsRepositoryGateway={docs}><GuardProbe/></ActiveProjectProvider></TestQueryProvider>);await screen.findByText(a);
+    const remove=active.registerBeforeWorkspaceSwitch!(async()=>false);let refused:unknown;await act(async()=>{refused=await active.selectWorkspace(b);});expect(refused).toBe(false);remove();
+    let release!:(allowed:boolean)=>void;active.registerBeforeWorkspaceSwitch!(()=>new Promise<boolean>(resolve=>{release=resolve;}));
+    const controller=new AbortController();let request!:Promise<unknown>;act(()=>{request=active.selectWorkspace(b,{signal:controller.signal});});controller.abort();await act(async()=>{release(true);await request;});expect(select).not.toHaveBeenCalled();expect(screen.getByText(a)).toBeInTheDocument();
+  });
   it("refreshes changed definitions without selecting a different workspace",async()=>{
     const docs=new FakeDocsRepositoryGateway();let notify!:(change:{workspaceId:string;commit:string})=>void;
     docs.onWorkspaceDefinitionChanged=async listener=>{notify=listener;return()=>{};};

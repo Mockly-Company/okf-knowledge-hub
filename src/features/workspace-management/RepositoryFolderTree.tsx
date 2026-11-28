@@ -32,7 +32,7 @@ export function RepositoryFolderTree({ draftId, repositoryId, authorityKey, gate
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
   const load = useCallback(async (parent: string, current = generation.current) => {
-    if (loading.current.has(parent) || loaded.current[parent] !== undefined) return;
+    if (loading.current.has(parent) || Object.hasOwn(loaded.current,parent)) return;
     loading.current.add(parent);
     setView(value => { const errors = { ...value.errors }; delete errors[parent]; return { ...value, errors, loading: [...loading.current] }; });
     try {
@@ -49,7 +49,7 @@ export function RepositoryFolderTree({ draftId, repositoryId, authorityKey, gate
         continuation = page.hasMore ? page.continuation! : undefined;
       } while (continuation);
       const nodes = [...rows.values()].sort((a, b) => a.name.localeCompare(b.name));
-      loaded.current[parent] = nodes;
+      loaded.current = { ...loaded.current, [parent]: nodes };
       setView(value => ({ ...value, nodes: { ...value.nodes, [parent]: nodes } }));
     } catch (error) {
       if (generation.current === current) setView(value => ({ ...value, errors: { ...value.errors, [parent]: error !== null && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : "폴더를 불러오지 못했어요." } }));
@@ -74,12 +74,12 @@ export function RepositoryFolderTree({ draftId, repositoryId, authorityKey, gate
     if (opening) void load(path);
   }
   function feedback(parent: string) {
-    return <>{view.loading.includes(parent) && <li role="status" className="workspace-folder-feedback">불러오는 중…</li>}{view.errors[parent] && <li role="alert" className="workspace-folder-feedback">{view.errors[parent]}<Button variant="ghost" disabled={disabled} onClick={() => void load(parent)}>다시 시도</Button></li>}</>;
+    return <>{view.loading.includes(parent) && <li role="status" className="workspace-folder-feedback">불러오는 중…</li>}{Object.hasOwn(view.errors,parent) && <li role="alert" className="workspace-folder-feedback">{view.errors[parent]}<Button variant="ghost" disabled={disabled} onClick={() => void load(parent)}>다시 시도</Button></li>}</>;
   }
   function children(parent: string) {
     return <ul className={parent === "." ? "workspace-folder-list" : "workspace-folder-children"}>
-      {(view.nodes[parent] ?? []).map(node => <li key={node.path}>
-        <div className="workspace-folder-row"><label><ScopeCheckbox path={node.path} rules={rules} onChange={onChange} disabled={disabled} /><Folder aria-hidden="true" /><span className="truncate" title={node.path}>{node.name}</span></label>{view.nodes[node.path]?.length !== 0 ? <IconButton disabled={disabled} label={`${node.path} ${view.expanded.has(node.path) ? "접기" : "펼치기"}`} aria-expanded={view.expanded.has(node.path)} onClick={() => expand(node.path)}>{view.expanded.has(node.path) ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}</IconButton> : <span className="workspace-folder-action-space" />}</div>
+      {(Object.hasOwn(view.nodes,parent)?view.nodes[parent]:[]).map(node => <li key={node.path}>
+        <div className="workspace-folder-row"><label><ScopeCheckbox path={node.path} rules={rules} onChange={onChange} disabled={disabled} /><Folder aria-hidden="true" /><span className="truncate" title={node.path}>{node.name}</span></label>{!Object.hasOwn(view.nodes,node.path)||view.nodes[node.path].length!==0 ? <IconButton disabled={disabled} label={`${node.path} ${view.expanded.has(node.path) ? "접기" : "펼치기"}`} aria-expanded={view.expanded.has(node.path)} onClick={() => expand(node.path)}>{view.expanded.has(node.path) ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}</IconButton> : <span className="workspace-folder-action-space" />}</div>
         {view.expanded.has(node.path) && children(node.path)}
       </li>)}
       {feedback(parent)}

@@ -67,7 +67,12 @@ pub(super) fn build_yaml(
             for rule in &mut rules {
                 rule.extra = previous
                     .and_then(|scope| scope.rules.as_ref())
-                    .and_then(|rules| rules.iter().find(|old| old.path == rule.path))
+                    .and_then(|rules| {
+                        rules.iter().find(|old| {
+                            super::model::document_scopes::normalized_path(&old.path)
+                                == super::model::document_scopes::normalized_path(&rule.path)
+                        })
+                    })
                     .map(|old| old.extra.clone())
                     .unwrap_or_default();
             }
@@ -109,38 +114,41 @@ pub(super) fn build_yaml(
             extra: Default::default(),
         });
     }
-    let mut github = old.github.clone().unwrap_or(GithubWorkspaceConfig {
-        project: None,
-        projects: vec![],
-        active_project_id: None,
-        extra: Default::default(),
-    });
-    let old_projects = github.all_projects();
-    github.projects = session
-        .draft
-        .projects
-        .iter()
-        .map(|p| {
-            old_projects
-                .iter()
-                .find(|old| old.id == p.id)
-                .cloned()
-                .unwrap_or_else(|| p.clone())
-        })
-        .collect();
-    github.active_project_id = session.draft.default_project_id.clone();
-    if github.project.is_some() {
-        github.project = github
+    let boards_changed = original.is_none()
+        || session.draft.projects != session.initial_draft.projects
+        || session.draft.default_project_id != session.initial_draft.default_project_id;
+    if boards_changed {
+        let mut github = old.github.clone().unwrap_or(GithubWorkspaceConfig {
+            project: None,
+            projects: vec![],
+            active_project_id: None,
+            extra: Default::default(),
+        });
+        let old_projects = github.all_projects();
+        github.projects = session
+            .draft
             .projects
             .iter()
-            .find(|p| Some(&p.id) == github.active_project_id.as_ref())
-            .cloned();
+            .map(|p| {
+                old_projects
+                    .iter()
+                    .find(|old| old.id == p.id)
+                    .cloned()
+                    .unwrap_or_else(|| p.clone())
+            })
+            .collect();
+        github.active_project_id = session.draft.default_project_id.clone();
+        if github.project.is_some() {
+            github.project = github
+                .project
+                .filter(|single| github.projects.iter().any(|p| p.id == single.id));
+        }
+        document.config.github = if old.github.is_some() || !github.projects.is_empty() {
+            Some(github)
+        } else {
+            None
+        };
     }
-    document.config.github = if old.github.is_some() || !github.projects.is_empty() {
-        Some(github)
-    } else {
-        None
-    };
     let rendered = document.to_yaml()?;
     if rendered.len() > 200 * 1024 {
         return Err(invalid());
@@ -331,6 +339,44 @@ mod tests {
         assert_eq!(
             parsed.config.github,
             WorkspaceDocument::parse(YAML).unwrap().config.github
+        );
+    }
+    #[test]
+    fn unrelated_edit_preserves_unique_single_and_list_project_metadata() {
+        let raw = YAML.replace(
+            "github:\n",
+            "github:\n  project: {id: P1, owner: team, number: 1, single_only: keep}\n",
+        );
+        let mut state = session();
+        state.initial_draft = state.draft.clone();
+        state.draft.repositories[0]
+            .folder_rules
+            .push(crate::workspace::model::FolderScopeRule {
+                path: "docs/archive".into(),
+                action: crate::workspace::model::FolderScopeAction::Exclude,
+                extra: Default::default(),
+            });
+        let result = build_yaml(&state, Some(&raw)).unwrap();
+        let before = WorkspaceDocument::parse_for_editing(&raw).unwrap();
+        let after = WorkspaceDocument::parse_for_editing(&result).unwrap();
+        assert_eq!(before.config.github, after.config.github);
+    }
+    #[test]
+    fn normalized_folder_paths_keep_their_original_rule_metadata() {
+        let raw = YAML.replace("path: docs,", "path: ./docs,");
+        let mut state = session();
+        state.initial_draft = state.draft.clone();
+        state.draft.default_project_id = None;
+        let result = build_yaml(&state, Some(&raw)).unwrap();
+        let after = WorkspaceDocument::parse_for_editing(&result).unwrap();
+        assert_eq!(
+            after.config.documents.repositories[0]
+                .rules
+                .as_ref()
+                .unwrap()[0]
+                .extra["rule_ext"]
+                .as_str(),
+            Some("keep")
         );
     }
     #[test]

@@ -3004,6 +3004,7 @@ impl GithubHttpClient {
         Ok(())
     }
 
+    pub(crate) const WORKSPACE_COMMIT_MUTATION:&'static str="mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){clientMutationId commit{oid}}}";
     pub(crate) async fn graphql_value(
         &self,
         query: &str,
@@ -3030,6 +3031,46 @@ impl GithubHttpClient {
             .and_then(serde_json::Value::as_array)
             .filter(|arr| !arr.is_empty())
         {
+            // Only this one-field CAS mutation has a known, fail-closed rejection
+            // contract. Partial commits, nested resolver errors and unknown types
+            // still require history-based recovery; never infer from message text.
+            if query == Self::WORKSPACE_COMMIT_MUTATION
+                && parsed
+                    .pointer("/data/createCommitOnBranch")
+                    .is_none_or(serde_json::Value::is_null)
+                && errors.iter().all(|error| {
+                    error["path"] == json!(["createCommitOnBranch"])
+                        && matches!(
+                            error["type"].as_str(),
+                            Some(
+                                "STALE_DATA"
+                                    | "FORBIDDEN"
+                                    | "INSUFFICIENT_SCOPES"
+                                    | "UNPROCESSABLE"
+                                    | "NOT_FOUND"
+                            )
+                        )
+                })
+            {
+                let kind = errors[0]["type"].as_str().unwrap_or_default();
+                let (code, message) = match kind {
+                    "STALE_DATA" => (
+                        ErrorCode::WorkspaceChangedSincePreview,
+                        "다른 변경이 먼저 반영됐어요. 최신 내용을 확인해 주세요.",
+                    ),
+                    "FORBIDDEN" | "INSUFFICIENT_SCOPES" => (
+                        ErrorCode::GithubPermissionDenied,
+                        "GitHub가 쓰기를 허용하지 않았어요. 권한과 브랜치 제한을 확인해 주세요.",
+                    ),
+                    _ => (
+                        ErrorCode::WorkspaceInvalid,
+                        "GitHub가 변경 조건을 거절했어요. 대상과 입력을 다시 확인해 주세요.",
+                    ),
+                };
+                return Err(AppError::new(code, message)
+                    .with_detail("mutationOutcome", "rejected")
+                    .with_detail("graphqlErrorType", kind));
+            }
             if query.trim_start().starts_with("mutation")
                 && parsed.get("data").is_some_and(|data| !data.is_null())
             {

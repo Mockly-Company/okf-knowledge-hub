@@ -156,21 +156,23 @@ impl WorkspaceEditDraft {
             .documents
             .repositories
             .into_iter()
-            .map(|mut scope| {
+            .map(|mut scope| -> Result<RepositorySelection, AppError> {
                 scope.repository.extra.clear();
                 let mut rules = scope.rules.unwrap_or_default();
                 for rule in &mut rules {
+                    rule.path = document_scopes::normalized_path(&rule.path)
+                        .ok_or_else(|| invalid("문서 폴더 경로를 확인해 주세요."))?;
                     rule.extra.clear();
                 }
-                RepositorySelection {
+                Ok(RepositorySelection {
                     repository: scope.repository,
                     uses: vec![RepositoryUse::Document],
                     folder_rules: rules,
                     code_entries: vec![],
                     document_extra: Default::default(),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
         for mut code in original.config.repositories.clone() {
             code.extra.clear();
             code.github.extra.clear();

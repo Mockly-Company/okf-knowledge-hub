@@ -36,7 +36,7 @@ fn split_repo(name: &str) -> Result<(&str, &str), AppError> {
 fn valid_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
-fn identity_matches(detail: &Value, expected: &str) -> bool {
+pub(crate) fn identity_matches(detail: &Value, expected: &str) -> bool {
     !expected.is_empty()
         && (detail["node_id"].as_str() == Some(expected)
             || detail["id"]

@@ -37,7 +37,7 @@ export function WorkspaceManagementPage({ gateway, titleId = "workspace-manageme
   const editOpener=useRef<HTMLElement|null>(null),reviewOpener=useRef<HTMLElement|null>(null);
   const editFocus=useDialogReturnFocus(titleId,editOpener),reviewFocus=useDialogReturnFocus(titleId,reviewOpener),leaveFocus=useDialogReturnFocus(titleId),latestFocus=useDialogReturnFocus(titleId),disconnectFocus=useDialogReturnFocus(titleId);
   const activeProject=useOptionalActiveProject();
-  const preparation=useWorkspacePreparation(gateway,authorityKey,async id=>{await activeProject?.selectWorkspace(id);await onRegistrationChange?.();});
+  const preparation=useWorkspacePreparation(gateway,authorityKey,async(id,options)=>{const activated=activeProject?await activeProject.selectWorkspace(id,options):!options.signal.aborted;if(activated)await onRegistrationChange?.();return activated;});
   const navigation = useNavigationGuard();
   const [editDialog, setEditDialog] = useState<{ kind: "repositories" | "purposes" | "boards"; snapshot: WorkspaceEditDraft; repositoryId?: string; adding?: boolean } | null>(null);
   const [reviewing, setReviewing] = useState(false);
@@ -119,7 +119,7 @@ export function WorkspaceManagementPage({ gateway, titleId = "workspace-manageme
   async function afterOutcome(result: SaveOutcome | null) {
     if (!result) return;
     void loadPending();
-    if (result.status === "saved" && !result.localRegistrationPending) { setPreviousIntent(null);void loadList(); if (configuring) { setConfiguring(false); choose(result.workspaceId); void preparation.prepare(result.workspaceId); } else if (selected) void loadDetail(selected); await Promise.resolve(onRegistrationChange?.()).catch(error => setDetailError(describe(error))); }
+    if (result.status === "saved" && !result.localRegistrationPending) { setPreviousIntent(null);void loadList(); if(result.registrationSuperseded){setConfiguring(false);if(selected)void loadDetail(selected);return;} if (configuring) { setConfiguring(false); choose(result.workspaceId); void preparation.prepare(result.workspaceId); } else if (selected) void loadDetail(selected); await Promise.resolve(onRegistrationChange?.()).catch(error => setDetailError(describe(error))); }
   }
   async function submitSave() { const result = await editor.save(); if (result) { setReviewing(false); await afterOutcome(result); } }
   async function resolveSave(requestId?: string) { await afterOutcome(await editor.resolveSave(requestId)); }
@@ -157,7 +157,7 @@ export function WorkspaceManagementPage({ gateway, titleId = "workspace-manageme
     {previousIntent&&<details><summary>이전 변경 내용</summary><WorkspaceDraftSummary state={previousIntent}/></details>}
     {!editor.locked&&((editor.state?.session.mode==="existing"&&(editor.saveOutcome?.status==="conflict"||editor.expired))||(detail?.status==="live"&&detail.detail.workspace.registrationRequired))&&<Button variant="secondary" onClick={()=>void inspectLatest()}>최신 내용 확인</Button>}
     {editor.state?.session.mode==="new"&&editor.expired&&!editor.locked&&<Button variant="secondary" onClick={()=>void renewSetup()}>다시 연결 준비</Button>}
-    {preparation.state && <div className="workspace-save-feedback">{preparation.state.status==="preparing"?<><p role="status">문서를 준비하는 중…</p><Button variant="secondary" onClick={()=>void preparation.cancel()}>취소</Button></>:preparation.state.status==="failed"?<><p role="alert">등록은 완료됐지만 문서를 열지 못했어요. {preparation.state.message}</p><Button variant="secondary" onClick={()=>void preparation.prepare(preparation.state!.workspaceId)}>다시 시도</Button></>:<p role="status">연결했어요.</p>}</div>}
+    {preparation.state && <div className="workspace-save-feedback">{preparation.state.status==="preparing"?<><p role="status">문서를 준비하는 중…</p><Button variant="secondary" onClick={()=>void preparation.cancel()}>취소</Button></>:preparation.state.status==="activating"?<p role="status">워크스페이스를 여는 중…</p>:preparation.state.status==="failed"?<><p role="alert">등록은 완료됐지만 문서를 열지 못했어요. {preparation.state.message}</p><Button variant="secondary" onClick={()=>void preparation.prepare(preparation.state!.workspaceId)}>다시 시도</Button></>:<p role="status">연결했어요.</p>}</div>}
     {selected && detail?.status==="live" && !dirty && !preparation.state && <div className="workspace-picker-footer"><Button onClick={()=>void preparation.prepare(selected)}>연결</Button></div>}
     {dirty && editor.state && !configuring && !editDialog && !editor.locked && <div className="workspace-picker-footer workspace-flow-actions"><Button variant="secondary" onClick={() => requestLeave(() => {})}>취소</Button><Button loading={editor.busy} disabled={!canReviewEdit(editor.state)} onClick={() => void openReview()}>변경 저장</Button></div>}
     <Dialog open={editDialog !== null && editor.state !== null} onOpenChange={open => { if (!open) cancelDialog(); }}><DialogContent {...editFocus} className="workspace-edit-dialog"><DialogHeader><DialogTitle>{editDialog?.kind === "boards" ? "프로젝트 보드 편집" : editDialog?.kind === "repositories" ? "저장소 선택" : "저장소 편집"}</DialogTitle><DialogCloseButton label="편집 닫기" /></DialogHeader><DialogBody className="workspace-edit-dialog-body">

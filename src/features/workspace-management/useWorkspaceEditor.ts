@@ -56,7 +56,7 @@ export function useWorkspaceEditor(gateway: WorkspaceManagementGateway, authorit
       if (ack.draftId !== before.session.draftId || ack.workspaceId !== before.session.workspaceId || ack.baseCommit !== before.session.baseCommit || ack.baseConfigFingerprint !== before.session.baseConfigFingerprint || ack.source.repositoryId !== before.session.source.repositoryId || ack.revision !== before.session.revision + 1) throw new Error("편집 기준이 변경됐어요. 다시 열어 주세요.");
       const latest = current.current;
       const changedDuringSync = JSON.stringify(latest.draft) !== JSON.stringify(sent);
-      replace({ ...latest, session: { ...latest.session, revision: ack.revision, draft: structuredClone(ack.draft) } });
+      replace({ ...latest, draft:changedDuringSync?latest.draft:structuredClone(ack.draft), session: { ...latest.session, revision: ack.revision, draft: structuredClone(ack.draft) } });
       if (changedDuringSync) { setError("선택이 변경됐어요. 다음을 다시 눌러 주세요."); return false; }
       return true;
     } catch (failure) { if (epoch === generation.current) setError(describe(failure)); return false; }
@@ -104,7 +104,9 @@ export function useWorkspaceEditor(gateway: WorkspaceManagementGateway, authorit
     operation.current = true; writeInFlight.current = true; setBusy(true); setError(null);
     const epoch = generation.current;
     try { const result = await gateway.applyChange(prepared.previewId,requestId); if (epoch !== generation.current || authority.current !== authorityKey) return null; return acceptOutcome(result,requestId); }
-    catch (failure) { if (epoch !== generation.current) return null; const error: WorkspaceError = { code: "save_result_unknown", message: describe(failure), recovery: null, details: {} }; return acceptOutcome({status:"unknown",requestId,error},requestId); }
+    catch (failure) { if (epoch !== generation.current) return null;
+      if(typeof failure==="object"&&failure!==null&&"details"in failure&&typeof failure.details==="object"&&failure.details!==null&&"writeOutcome"in failure.details&&failure.details.writeOutcome==="not_started")return acceptOutcome({status:"failed",requestId,message:describe(failure)},requestId);
+      const error: WorkspaceError = { code: "save_result_unknown", message: describe(failure), recovery: null, details: {} }; return acceptOutcome({status:"unknown",requestId,error},requestId); }
     finally { if (epoch === generation.current) {operation.current = false;writeInFlight.current = false;setBusy(false);} }
   }, [gateway,authorityKey,acceptOutcome]);
   const resolveSave = useCallback(async (requestedId?: string): Promise<SaveOutcome | null> => {

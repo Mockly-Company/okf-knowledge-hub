@@ -210,10 +210,7 @@ impl RepositoryCatalog {
             }
             let (owner, repo) = repo_parts(&selected.repository.full_name)?;
             let detail = github.automation_get(&["repos", owner, repo], &[]).await?;
-            if detail["node_id"].as_str() != Some(selected.repository.id.as_str())
-                && detail["id"].as_u64().map(|id| id.to_string()).as_deref()
-                    != Some(selected.repository.id.as_str())
-            {
+            if !super::shared_source::identity_matches(&detail, &selected.repository.id) {
                 return Err(stale());
             }
             let repository = GithubRepositoryRef {

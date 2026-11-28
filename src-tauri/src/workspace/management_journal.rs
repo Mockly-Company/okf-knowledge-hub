@@ -5,9 +5,21 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBeha
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RegistrationBase {
+    #[default]
+    Unknown,
+    Missing,
+    Existing {
+        registration: Box<crate::settings::workspace_registry::WorkspaceRegistration>,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeBinding {
+    #[serde(default)]
+    pub registration_base: RegistrationBase,
     pub preview_id: Uuid,
     pub workspace_id: Uuid,
     pub source: WorkspaceSourceRef,
@@ -25,6 +37,8 @@ pub enum ChangeStatus {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeRecord {
+    #[serde(default)]
+    pub registration_superseded: bool,
     pub binding: ChangeBinding,
     pub status: ChangeStatus,
     #[serde(default)]
@@ -121,6 +135,7 @@ impl SaveJournal {
             return Err(unavailable());
         }
         let record = ChangeRecord {
+            registration_superseded: false,
             binding: binding.clone(),
             status: ChangeStatus::Claimed,
             local_registration_complete: false,
@@ -184,7 +199,16 @@ impl SaveJournal {
             .map_err(|_| unavailable())?;
         transaction.commit().map_err(|_| unavailable())
     }
+    #[cfg(test)]
     pub fn mark_registered(&self, account: u64, request_id: Uuid) -> Result<(), AppError> {
+        self.mark_registration_complete(account, request_id, false)
+    }
+    pub fn mark_registration_complete(
+        &self,
+        account: u64,
+        request_id: Uuid,
+        superseded: bool,
+    ) -> Result<(), AppError> {
         let mut db = self.open(true)?;
         let transaction = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -193,7 +217,11 @@ impl SaveJournal {
         if !matches!(record.status, ChangeStatus::Saved { .. }) {
             return Err(unavailable());
         }
+        if record.local_registration_complete && record.registration_superseded != superseded {
+            return Err(unavailable());
+        }
         record.local_registration_complete = true;
+        record.registration_superseded = superseded;
         transaction
             .execute(
                 "UPDATE workspace_changes SET record=?3 WHERE account=?1 AND request=?2",
@@ -283,6 +311,7 @@ mod tests {
     use super::*;
     fn binding() -> ChangeBinding {
         ChangeBinding {
+            registration_base: RegistrationBase::Missing,
             preview_id: Uuid::new_v4(),
             workspace_id: Uuid::new_v4(),
             source: WorkspaceSourceRef {

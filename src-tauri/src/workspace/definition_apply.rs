@@ -3,7 +3,9 @@ use super::{
     definition_edit::WorkspaceEditSessions,
     definition_save::{conditional_commit_checked, PreparedWrite},
     management::RegistrationAuthority,
-    management_journal::{ChangeBinding, ChangeRecord, ChangeStatus, Claim, SaveJournal},
+    management_journal::{
+        ChangeBinding, ChangeRecord, ChangeStatus, Claim, RegistrationBase, SaveJournal,
+    },
     model::WorkspaceDocument,
     project_catalog::{self, ProjectCandidateRequest},
     shared::SharedWorkspaceLookup,
@@ -33,6 +35,7 @@ pub(crate) struct SaveContext<'a> {
 )]
 pub enum SaveOutcome {
     Saved {
+        registration_superseded: bool,
         request_id: Uuid,
         workspace_id: Uuid,
         commit: String,
@@ -75,8 +78,30 @@ pub(crate) async fn apply(
         }
         return replay(context, authority, request, record).await;
     }
+    // A reservation may already belong to an in-flight duplicate request.
+    // Refusal alone cannot prove that its remote write never started.
     let lease = context.edits.reserve_write(preview, authority, request)?;
     let binding = ChangeBinding {
+        registration_base: match context
+            .registry
+            .lookup_id(&lease.preview.workspace_id.to_string())
+        {
+            Ok(RegistrationLookup::Registered(registration)) => RegistrationBase::Existing {
+                registration: Box::new(registration),
+            },
+            Ok(RegistrationLookup::Unregistered) => RegistrationBase::Missing,
+            Ok(RegistrationLookup::Removed) => {
+                context.edits.release_request(authority, request)?;
+                return Ok(SaveOutcome::Conflict {
+                    request_id: request,
+                    message: changed().message,
+                });
+            }
+            Err(error) => {
+                context.edits.release_request(authority, request)?;
+                return Err(error.with_detail("writeOutcome", "not_started"));
+            }
+        },
         preview_id: preview,
         workspace_id: lease.preview.workspace_id,
         source: lease.preview.source.clone(),
@@ -95,7 +120,7 @@ pub(crate) async fn apply(
         }
         Err(error) => {
             context.edits.release_request(authority, request)?;
-            return Err(error);
+            return Err(error.with_detail("writeOutcome", "not_started"));
         }
     }
     let preflight = async {
@@ -103,6 +128,7 @@ pub(crate) async fn apply(
             .registry
             .lookup_id(&binding.workspace_id.to_string())?
         {
+            RegistrationLookup::Registered(ref entry) if !matches!(&binding.registration_base,RegistrationBase::Existing{registration} if registration.as_ref()==entry) => return Err(changed()),
             RegistrationLookup::Removed => return Err(changed()),
             RegistrationLookup::Unregistered if lease.preview.mode == "existing" => {
                 return Err(changed())
@@ -125,7 +151,7 @@ pub(crate) async fn apply(
                 .github
                 .automation_get(&["repos", owner, name], &[])
                 .await?;
-            if metadata["node_id"].as_str() != Some(row.repository.id.as_str()) {
+            if !super::shared_source::identity_matches(&metadata, &row.repository.id) {
                 return Err(changed());
             }
         }
@@ -166,6 +192,7 @@ pub(crate) async fn apply(
                 },
             ) {
                 return Ok(SaveOutcome::Saved {
+                    registration_superseded: false,
                     request_id: request,
                     workspace_id: binding.workspace_id,
                     commit,
@@ -295,16 +322,13 @@ async fn finish_local(
     verified: bool,
 ) -> Result<SaveOutcome, AppError> {
     let registration = async {
-        if matches!(
-            context
-                .registry
-                .lookup_id(&binding.workspace_id.to_string())?,
-            RegistrationLookup::Removed
-        ) {
-            return Err(AppError::new(
-                ErrorCode::WorkspaceMissing,
-                "해제한 워크스페이스를 다시 등록하지 않았어요.",
-            ));
+        let current=context.registry.lookup_id(&binding.workspace_id.to_string())?;
+        let already_saved=matches!(&current,RegistrationLookup::Registered(entry) if entry.source==binding.source&&entry.accepted_commit==commit);
+        let expected=match &binding.registration_base {RegistrationBase::Existing{registration}=>Some(registration.as_ref()),_=>None};
+        let base_matches=match (&binding.registration_base,&current){(RegistrationBase::Missing,RegistrationLookup::Unregistered)=>true,(RegistrationBase::Existing{registration},RegistrationLookup::Registered(entry))=>registration.as_ref()==entry,_=>false};
+        if !base_matches&&!already_saved {
+            context.journal.mark_registration_complete(authority.account_id,request,true)?;
+            return Ok::<bool,AppError>(true);
         }
         if !verified {
             verify_payload(context, binding, commit).await?;
@@ -333,9 +357,7 @@ async fn finish_local(
         {
             return Err(error);
         }
-        context
-            .registry
-            .confirm_registration(WorkspaceRegistration {
+        let applied=context.registry.confirm_saved_registration(expected,WorkspaceRegistration {
                 workspace_id: workspace.id,
                 source: workspace.source_repository.clone(),
                 accepted_commit: commit.into(),
@@ -343,15 +365,15 @@ async fn finish_local(
                 accepted_target_fingerprint: workspace.target_fingerprint.clone(),
                 legacy_ids: vec![],
             })?;
-        context
-            .journal
-            .mark_registered(authority.account_id, request)
+        context.journal.mark_registration_complete(authority.account_id,request,!applied)?;
+        Ok(!applied)
     }
     .await;
     if registration.is_ok() {
         context.edits.release_request(authority, request)?;
     }
     Ok(SaveOutcome::Saved {
+        registration_superseded: registration.as_ref().copied().unwrap_or(false),
         request_id: request,
         workspace_id: binding.workspace_id,
         commit: commit.into(),
@@ -369,6 +391,7 @@ async fn replay(
         ChangeStatus::Failed { kind, message } => Ok(failure_outcome(request, &kind, message)),
         ChangeStatus::Saved { commit } if record.local_registration_complete => {
             Ok(SaveOutcome::Saved {
+                registration_superseded: record.registration_superseded,
                 request_id: request,
                 workspace_id: record.binding.workspace_id,
                 commit,
@@ -474,6 +497,15 @@ mod tests {
         super::super::definition_edit::WorkspaceChangePreview,
         String,
     ) {
+        prepared_with_id("R_SOURCE")
+    }
+    fn prepared_with_id(
+        id: &str,
+    ) -> (
+        WorkspaceEditSessions,
+        super::super::definition_edit::WorkspaceChangePreview,
+        String,
+    ) {
         let edits = WorkspaceEditSessions::default();
         let session = edits
             .begin_new(
@@ -487,7 +519,7 @@ mod tests {
                 "main".into(),
             )
             .unwrap();
-        let draft: WorkspaceEditDraft = serde_json::from_value(json!({"repositories":[{"repository":{"id":"R_SOURCE","full_name":"team/source"},"uses":["document"],"folderRules":[{"path":"docs","action":"include"}],"codeEntries":[],"documentExtra":{}}],"projects":[],"defaultProjectId":null})).unwrap();
+        let draft: WorkspaceEditDraft = serde_json::from_value(json!({"repositories":[{"repository":{"id":id,"full_name":"team/source"},"uses":["document"],"folderRules":[{"path":"docs","action":"include"}],"codeEntries":[],"documentExtra":{}}],"projects":[],"defaultProjectId":null})).unwrap();
         let session = edits.update(session.draft_id, AUTH, 0, draft).unwrap();
         let preview = edits
             .prepare(session.draft_id, AUTH, session.revision)
@@ -526,6 +558,147 @@ mod tests {
         );
         replies.extend(lookup);
         replies
+    }
+    fn test_binding(
+        preview: &super::super::definition_edit::WorkspaceChangePreview,
+    ) -> ChangeBinding {
+        serde_json::from_value(json!({"preview_id":preview.preview_id,"workspace_id":preview.workspace_id,"source":preview.source,"base_commit":preview.base_commit,"base_branch":preview.base_branch,"digest":preview.proposed_digest})).unwrap()
+    }
+    #[tokio::test]
+    async fn older_pending_save_cannot_replace_a_newer_registration() {
+        let (edits, preview, payload) = prepared();
+        let request = Uuid::new_v4();
+        let temp = tempfile::tempdir().unwrap();
+        let journal = SaveJournal {
+            path: temp.path().join("journal.sqlite3"),
+        };
+        let binding = test_binding(&preview);
+        journal.claim(7, request, &binding).unwrap();
+        journal
+            .finish(7, request, ChangeStatus::Saved { commit: C.into() })
+            .unwrap();
+        let registry = WorkspaceRegistry::new(Arc::new(Store::default()));
+        let newer = WorkspaceRegistration {
+            workspace_id: preview.workspace_id,
+            source: preview.source.clone(),
+            accepted_commit: "b".repeat(40),
+            accepted_config_fingerprint: "e".repeat(64),
+            accepted_target_fingerprint: "f".repeat(64),
+            legacy_ids: vec![],
+        };
+        registry.confirm_registration(newer.clone()).unwrap();
+        let (github, _) = fixture(post_save(&payload));
+        let context = SaveContext {
+            github: &github,
+            edits: &edits,
+            journal: &journal,
+            registry: &registry,
+        };
+        assert!(matches!(
+            resolve(&context, AUTH, request).await.unwrap(),
+            SaveOutcome::Saved {
+                registration_superseded: true,
+                local_registration_pending: false,
+                ..
+            }
+        ));
+        assert_eq!(registry.snapshot().unwrap().registrations, [newer]);
+        assert!(journal.pending(7).unwrap().is_empty());
+        assert!(matches!(
+            resolve(&context, AUTH, request).await.unwrap(),
+            SaveOutcome::Saved {
+                registration_superseded: true,
+                ..
+            }
+        ));
+    }
+    #[tokio::test]
+    async fn an_inflight_reservation_is_not_proof_that_the_request_never_started() {
+        let (edits, preview, _) = prepared();
+        let request = Uuid::new_v4();
+        edits
+            .reserve_write(preview.preview_id, AUTH, request)
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let journal = SaveJournal {
+            path: temp.path().join("journal.sqlite3"),
+        };
+        let registry = WorkspaceRegistry::new(Arc::new(Store::default()));
+        let (github, requests) = fixture(vec![]);
+        let context = SaveContext {
+            github: &github,
+            edits: &edits,
+            journal: &journal,
+            registry: &registry,
+        };
+        let error = apply(&context, AUTH, preview.preview_id, request, true)
+            .await
+            .unwrap_err();
+        assert_ne!(
+            error.details.get("writeOutcome").map(String::as_str),
+            Some("not_started")
+        );
+        assert!(requests.lock().unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn claim_rejection_is_proven_to_be_before_any_remote_write() {
+        let (edits, preview, _) = prepared();
+        let temp = tempfile::tempdir().unwrap();
+        let journal = SaveJournal {
+            path: temp.path().join("journal.sqlite3"),
+        };
+        journal
+            .claim(7, Uuid::new_v4(), &test_binding(&preview))
+            .unwrap();
+        let db = rusqlite::Connection::open(&journal.path).unwrap();
+        db.execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10000) INSERT INTO workspace_changes(account,request,record) SELECT '99',CAST(x AS TEXT),'{}' FROM n",[]).unwrap();
+        drop(db);
+        let registry = WorkspaceRegistry::new(Arc::new(Store::default()));
+        let (github, requests) = fixture(vec![]);
+        let context = SaveContext {
+            github: &github,
+            edits: &edits,
+            journal: &journal,
+            registry: &registry,
+        };
+        let error = apply(&context, AUTH, preview.preview_id, Uuid::new_v4(), true)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.details.get("writeOutcome").map(String::as_str),
+            Some("not_started")
+        );
+        assert!(requests.lock().unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn numeric_repository_ids_use_the_same_identity_contract_as_catalog_reads() {
+        let (edits, preview, _) = prepared_with_id("1");
+        let temp = tempfile::tempdir().unwrap();
+        let journal = SaveJournal {
+            path: temp.path().join("journal.sqlite3"),
+        };
+        let registry = WorkspaceRegistry::new(Arc::new(Store::default()));
+        let (github, requests) = fixture(vec![
+            ("/repos/team/source", repo()),
+            ("/graphql", head()),
+            (
+                "/graphql",
+                json!({"errors":[{"type":"FORBIDDEN","message":"write denied"}]}),
+            ),
+        ]);
+        let context = SaveContext {
+            github: &github,
+            edits: &edits,
+            journal: &journal,
+            registry: &registry,
+        };
+        assert!(matches!(
+            apply(&context, AUTH, preview.preview_id, Uuid::new_v4(), true)
+                .await
+                .unwrap(),
+            SaveOutcome::Denied { .. }
+        ));
+        assert_eq!(requests.lock().unwrap().len(), 3);
     }
     #[tokio::test]
     async fn duplicate_request_returns_same_commit_and_local_failure_retries_only_registration() {

@@ -101,13 +101,13 @@ where
     before_mutation()?;
     // Use the verified immutable repository ID and a compare-and-swap head. There
     // is deliberately no PR, alternate branch, force update or retry fallback.
-    let result = github.graphql_value("mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){clientMutationId commit{oid}}}", json!({"input":{
+    let result = github.graphql_value(GithubService::WORKSPACE_COMMIT_MUTATION, json!({"input":{
         "branch":{"id":branch_id},
         "expectedHeadOid":write.base_commit,
         "fileChanges":{"additions":[{"path":".okf/workspace.yml","contents":STANDARD.encode(write.payload.as_bytes())}]},
         "message":{"headline":"Update workspace configuration","body":format!("OkHub-Workspace-Request: {}\nOkHub-Workspace-Digest: {}", write.request_id, write.digest)},
         "clientMutationId":write.request_id.to_string()
-    }})).await.map_err(|error| match error.code { ErrorCode::GithubPermissionDenied | ErrorCode::AuthenticationDenied | ErrorCode::ReauthenticationRequired | ErrorCode::AuthenticationExpired => error, _ => error.with_detail("mutationOutcome", "unknown") })?;
+    }})).await.map_err(|error| {if error.details.get("mutationOutcome").is_some_and(|value|value=="rejected"){return error;}match error.code { ErrorCode::GithubPermissionDenied | ErrorCode::AuthenticationDenied | ErrorCode::ReauthenticationRequired | ErrorCode::AuthenticationExpired => error, _ => error.with_detail("mutationOutcome", "unknown") }})?;
     let result = &result["createCommitOnBranch"];
     let commit = result["commit"]["oid"]
         .as_str()
@@ -142,6 +142,44 @@ mod tests {
     }
     fn head(sha: &str, branch: &str) -> Value {
         json!({"data":{"repository":{"id":"R_SOURCE","nameWithOwner":"team/source","viewerPermission":"WRITE","defaultBranchRef":{"id":"REF_SOURCE_MAIN","name":branch,"target":{"oid":sha}}}}})
+    }
+    #[tokio::test]
+    async fn definitive_mutation_head_conflict_is_not_an_unknown_result() {
+        let (github, _) = fixture(vec![
+            ("/graphql", head(&write().base_commit, "main")),
+            (
+                "/graphql",
+                json!({"data":{"createCommitOnBranch":null},"errors":[{"type":"STALE_DATA","path":["createCommitOnBranch"],"message":"Expected branch to point to the expected head but it did not."}]}),
+            ),
+        ]);
+        let error = conditional_commit(&github, &write(), true)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::WorkspaceChangedSincePreview);
+        assert_ne!(
+            error.details.get("mutationOutcome").map(String::as_str),
+            Some("unknown")
+        );
+    }
+    #[tokio::test]
+    async fn nested_partial_or_unknown_mutation_errors_remain_uncertain() {
+        for response in [
+            json!({"data":{"createCommitOnBranch":{"commit":{"oid":"c".repeat(40)}}},"errors":[{"type":"STALE_DATA","path":["createCommitOnBranch"]}]}),
+            json!({"data":{"createCommitOnBranch":null},"errors":[{"type":"STALE_DATA","path":["createCommitOnBranch","commit"]}]}),
+            json!({"data":{"createCommitOnBranch":null},"errors":[{"type":"INTERNAL","path":["createCommitOnBranch"]}]}),
+        ] {
+            let (github, _) = fixture(vec![
+                ("/graphql", head(&write().base_commit, "main")),
+                ("/graphql", response),
+            ]);
+            let error = conditional_commit(&github, &write(), true)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.details.get("mutationOutcome").map(String::as_str),
+                Some("unknown")
+            );
+        }
     }
     #[tokio::test]
     async fn confirmation_required_for_write() {

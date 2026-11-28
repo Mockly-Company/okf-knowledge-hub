@@ -3,6 +3,17 @@ import { describe, expect, it, vi } from "vitest";
 import { FakeWorkspaceManagementGateway, managementDefinition } from "@/test/FakeWorkspaceManagementGateway";
 import { useWorkspaceEditor } from "./useWorkspaceEditor";
 describe("shared workspace editing controller", () => {
+  it("uses a normalized acknowledgement when no newer local edit exists",async()=>{
+    const gateway=new FakeWorkspaceManagementGateway();gateway.editDraftFixture.draft.repositories[0].folderRules=[{path:"./docs",action:"include"}];
+    const update=gateway.updateEdit.bind(gateway);gateway.updateEdit=async(id,rev,draft)=>update(id,rev,{...draft,repositories:draft.repositories.map(row=>({...row,folderRules:row.folderRules.map(rule=>({...rule,path:rule.path.replace(/^\.\//,"")}))}))});
+    const {result}=renderHook(()=>useWorkspaceEditor(gateway,"A"));await act(async()=>{await result.current.begin({mode:"existing",workspaceId:managementDefinition.id});});
+    let prepared=false;await act(async()=>{prepared=await result.current.prepare();});expect(prepared).toBe(true);expect(result.current.state!.draft.repositories[0].folderRules[0].path).toBe("docs");
+  });
+  it("keeps a known prewrite rejection retryable without pretending the result is unknown",async()=>{
+    const gateway=new FakeWorkspaceManagementGateway();gateway.applyChange=async()=>{throw{code:"local_settings_unavailable",message:"journal unavailable",details:{writeOutcome:"not_started"}};};
+    const {result}=renderHook(()=>useWorkspaceEditor(gateway,"A"));await act(async()=>{await result.current.begin({mode:"existing",workspaceId:managementDefinition.id});await result.current.prepare();await result.current.save();});
+    expect(result.current.saveOutcome?.status).toBe("failed");expect(result.current.locked).toBe(false);expect(result.current.state).not.toBeNull();
+  });
   it("retains expired edits but never submits their old preview",async()=>{
     vi.useFakeTimers();try{
       const gateway=new FakeWorkspaceManagementGateway();const {result,unmount}=renderHook(()=>useWorkspaceEditor(gateway,"A"));

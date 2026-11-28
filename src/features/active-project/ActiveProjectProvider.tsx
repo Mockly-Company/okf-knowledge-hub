@@ -61,7 +61,7 @@ export interface ActiveProjectContextValue {
   /** 연결 후 목록에 반영한다. */
   linkProject(project: ResolvedGithubProject): Promise<void>;
   selectProject(projectId: string): Promise<void>;
-  selectWorkspace(workspaceId: string): Promise<void>;
+  selectWorkspace(workspaceId: string, options?: {signal?:AbortSignal;onActivationStart?():void}): Promise<boolean>;
   createStandaloneWorkspace(
     repositoryId: string,
     fullName: string,
@@ -454,10 +454,11 @@ export function ActiveProjectProvider({
   }, [selectMutation.reset]);
 
   const selectWorkspace = useCallback(
-    async (workspaceId: string) => {
+    async (workspaceId: string, options?: {signal?:AbortSignal;onActivationStart?():void}) => {
+      if(options?.signal?.aborted)return false;
       if (workspaceId === "") {
         clearActiveProject();
-        return;
+        return true;
       }
       setGuardSelectError(null);
       if (
@@ -466,10 +467,13 @@ export function ActiveProjectProvider({
       ) {
         if (!(await runBeforeSwitchGuards(workspaceId))) {
           setGuardSelectError(UNSAVED_DRAFT_SWITCH_ERROR);
-          return;
+          return false;
         }
       }
+      if(options?.signal?.aborted)return false;
+      options?.onActivationStart?.();
       await selectMutation.mutateAsync(workspaceId);
+      return true;
     },
     [clearActiveProject, runBeforeSwitchGuards, selectMutation.mutateAsync],
   );

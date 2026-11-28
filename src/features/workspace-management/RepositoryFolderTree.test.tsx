@@ -11,6 +11,13 @@ function Harness({ disabled = false, api = gateway }: { disabled?: boolean; api?
   return <><RepositoryFolderTree draftId="D1" repositoryId="R1" authorityKey="A" gateway={api} disabled={disabled} rules={rules} onChange={setRules} /><output aria-label="rules">{JSON.stringify(rules)}</output><button>외부 하단 버튼</button></>;
 }
 describe("RepositoryFolderTree", () => {
+  it("loads prototype-named folders as ordinary paths",async()=>{
+    let calls=0;const api={listFolders:async(_draft:string,request:FolderRequest)=>{calls++;return request.parent==="."?page(".",["constructor","__proto__","toString"]):page(request.parent,[`${request.parent}/child`]);}};
+    render(<Harness api={api}/>);
+    for(const name of ["constructor","__proto__","toString"]){fireEvent.click(await screen.findByRole("button",{name:`${name} 펼치기`}));expect(await screen.findByRole("checkbox",{name:`${name}/child`})).toBeInTheDocument();}
+    for(const name of ["constructor","__proto__","toString"]){fireEvent.click(screen.getByRole("button",{name:`${name} 접기`}));fireEvent.click(screen.getByRole("button",{name:`${name} 펼치기`}));}
+    expect(calls).toBe(4);
+  });
   it("parent_and_child_remain_editable and reinclude a grandchild", async () => {
     render(<Harness />);
     expect(await screen.findByRole("checkbox", { name: "docs" })).toBeChecked();

@@ -146,6 +146,7 @@ fn notify_saved(app: &AppHandle, result: &CommandResult<SaveOutcome>) {
         workspace_id,
         commit,
         local_registration_pending: false,
+        registration_superseded: false,
         ..
     }) = result
     {
