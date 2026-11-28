@@ -48,6 +48,12 @@ export interface WorkspaceRegistration {
 }
 export interface ManagedWorkspaceDetail { workspace: SharedWorkspaceDefinition; registration: WorkspaceRegistration }
 export type RepositoryPage = Page<GithubRepositorySummary>;
+export interface FolderRequest { repositoryId: string; parent: string; commit?: string | null; continuation?: string | null }
+export interface FolderNode { path: string; name: string }
+export interface FolderPage {
+  repository: SharedRepository; commit: string; parent: string; nodes: FolderNode[];
+  hasMore: boolean; continuation: string | null; truncated: boolean; recursiveFallback: boolean;
+}
 
 export type ManagedWorkspaceRead =
   | { status: "live"; detail: ManagedWorkspaceDetail }

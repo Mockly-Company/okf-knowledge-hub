@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { WorkspaceManagementGateway } from "@/features/workspace-management/WorkspaceManagementGateway";
 import type { WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget } from "@/features/workspace-management/workspace-edit";
+import type { FolderPage, FolderRequest } from "@/features/workspace-management/model";
 import type { ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationConfirmation, RegistrationPreview, RepositoryPage, WorkspaceSourceRef } from "@/features/workspace-management/model";
 
 export type InvokeWorkspaceManagement = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -12,6 +13,7 @@ const invokeDesktop: InvokeWorkspaceManagement = async <T>(command: string, args
 };
 
 export class TauriWorkspaceManagementGateway implements WorkspaceManagementGateway {
+  listFolders(draftId: string, request: FolderRequest): Promise<FolderPage> { return this.invokeCommand("list_workspace_repository_folders", { draftId, request }); }
   beginEdit(target: WorkspaceEditTarget): Promise<WorkspaceEditSession> { return this.invokeCommand("begin_workspace_edit", { target }); }
   readEdit(draftId: string): Promise<WorkspaceEditSession> { return this.invokeCommand("read_workspace_edit", { draftId }); }
   updateEdit(draftId: string, revision: number, draft: WorkspaceEditDraft): Promise<WorkspaceEditSession> { return this.invokeCommand("update_workspace_edit", { draftId, revision, draft }); }

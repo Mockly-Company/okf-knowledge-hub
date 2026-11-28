@@ -145,6 +145,7 @@ pub fn run() {
             commands::workspace_management::read_workspace_edit,
             commands::workspace_management::update_workspace_edit,
             commands::workspace_management::cancel_workspace_edit,
+            commands::workspace_management::list_workspace_repository_folders,
             commands::code_repositories::list_workspace_code_repositories,
             commands::code_repositories::set_code_repository_local_path,
             commands::code_repositories::clear_code_repository_local_path,

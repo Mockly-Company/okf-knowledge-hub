@@ -1,5 +1,6 @@
 import type { WorkspaceManagementGateway } from "@/features/workspace-management/WorkspaceManagementGateway";
 import type { WorkspaceEditDraft, WorkspaceEditSession, WorkspaceEditTarget } from "@/features/workspace-management/workspace-edit";
+import type { FolderPage, FolderRequest } from "@/features/workspace-management/model";
 import type { ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationConfirmation, RegistrationPreview, RepositoryPage, SharedWorkspaceDefinition, WorkspaceSourceRef } from "@/features/workspace-management/model";
 
 export const managementSource: WorkspaceSourceRef = { repositoryId: "R_SOURCE", fullName: "example-team/knowledge" };
@@ -18,6 +19,15 @@ export const managementPreview: RegistrationPreview = {
 };
 
 export class FakeWorkspaceManagementGateway implements WorkspaceManagementGateway {
+  folderPages = new Map<string, FolderPage>();
+  async listFolders(draftId: string, request: FolderRequest): Promise<FolderPage> {
+    const session = await this.readEdit(draftId);
+    if (!session.draft.repositories.some(row => row.repository.id === request.repositoryId)) throw new Error("repository not selected");
+    const page = this.folderPages.get(`${request.repositoryId}:${request.parent}:${request.continuation ?? ""}`);
+    if (!page || (request.commit != null && request.commit !== page.commit)) throw new Error("folder fixture unavailable or stale");
+    this.calls.push({ action: "folders", input: { draftId, request } });
+    return structuredClone(page);
+  }
   constructor(private readonly nowUnix = () => Math.floor(Date.now() / 1000)) {}
   // Explicit input for editor tests: never infer/migrate arbitrary read DTOs here.
   editDraftFixture = {

@@ -7,9 +7,43 @@ use crate::workspace::management::{
     ManagedWorkspaceDetail, ManagedWorkspaceList, ManagedWorkspaceRead, RegistrationAuthority,
     RegistrationConfirmation, RegistrationPreview,
 };
+use crate::workspace::repository_catalog::{FolderPage, FolderRequest};
 use crate::workspace::shared::WorkspaceSourceRef;
 use tauri::State;
 use uuid::Uuid;
+
+pub(crate) async fn list_workspace_repository_folders_inner(
+    services: &AppServices,
+    draft_id: Uuid,
+    request: FolderRequest,
+) -> CommandResult<FolderPage> {
+    let _access = services.acquire_authenticated_command().await?;
+    let authority = registration_authority(services).await?;
+    let session = services.workspace_edits.read(draft_id, authority)?;
+    let github = services
+        .github
+        .as_ref()
+        .ok_or_else(authentication_required)?;
+    let page = services
+        .workspace_repository_catalog
+        .list(github, &session, request)
+        .await?;
+    if services.workspace_edits.read(draft_id, authority)?.revision != session.revision {
+        return Err(AppError::new(
+            ErrorCode::WorkspaceChangedSincePreview,
+            "선택이 변경됐어요. 폴더를 다시 열어 주세요.",
+        ));
+    }
+    Ok(page)
+}
+#[tauri::command]
+pub async fn list_workspace_repository_folders(
+    state: State<'_, AppServices>,
+    draft_id: Uuid,
+    request: FolderRequest,
+) -> CommandResult<FolderPage> {
+    list_workspace_repository_folders_inner(&state, draft_id, request).await
+}
 
 pub(crate) async fn begin_workspace_edit_inner(
     services: &AppServices,
@@ -392,6 +426,22 @@ mod tests {
                 .await
                 .unwrap_err()
                 .code,
+            ErrorCode::ReauthenticationRequired
+        );
+        assert_eq!(
+            list_workspace_repository_folders_inner(
+                &services,
+                Uuid::new_v4(),
+                FolderRequest {
+                    repository_id: "R1".into(),
+                    parent: ".".into(),
+                    commit: None,
+                    continuation: None
+                }
+            )
+            .await
+            .unwrap_err()
+            .code,
             ErrorCode::ReauthenticationRequired
         );
     }
