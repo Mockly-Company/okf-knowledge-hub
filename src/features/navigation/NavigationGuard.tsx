@@ -1,13 +1,25 @@
-import { createContext, useContext, useMemo, useRef, type MouseEvent, type PropsWithChildren } from "react";
-import { Link, NavLink, useLocation, useNavigate, useResolvedPath, type LinkProps, type NavLinkProps } from "react-router-dom";
-type Guard = (continueNavigation: () => void) => void;
+import { createContext, useContext, useEffect, useMemo, useRef, type MouseEvent, type PropsWithChildren, type RefObject } from "react";
+import { Link, NavLink, useBlocker, UNSAFE_DataRouterContext, useLocation, useNavigate, useResolvedPath, type LinkProps, type NavLinkProps } from "react-router-dom";
+type Guard = (continueNavigation: () => void, cancelNavigation?: () => void) => void;
 interface GuardContext { request(action: () => void): boolean; register(guard: Guard): () => void }
 const Context = createContext<GuardContext | null>(null);
 const immediate: GuardContext = { request: action => { action(); return true; }, register: () => () => {} };
 export function NavigationGuardProvider({ children }: PropsWithChildren) {
   const guard = useRef<Guard | null>(null);
-  const value = useMemo<GuardContext>(() => ({ request(action) { if (guard.current) { guard.current(action); return false; } action(); return true; }, register(next) { guard.current = next; return () => { if (guard.current === next) guard.current = null; }; } }), []);
-  return <Context.Provider value={value}>{children}</Context.Provider>;
+  const allowed=useRef(false),dataRouter=useContext(UNSAFE_DataRouterContext);
+  const value = useMemo<GuardContext>(() => ({ request(action) { const proceed=()=>{allowed.current=true;queueMicrotask(()=>{allowed.current=false;});action();};if (guard.current) { guard.current(proceed); return false; } proceed(); return true; }, register(next) { guard.current = next; return () => { if (guard.current === next) guard.current = null; }; } }), []);
+  return <Context.Provider value={value}>{dataRouter&&<HistoryBlocker guard={guard} allowed={allowed}/ >}{children}</Context.Provider>;
+}
+function HistoryBlocker({guard,allowed}:{guard:RefObject<Guard|null>;allowed:RefObject<boolean>}){
+  const blocker=useBlocker(()=>{if(allowed.current){allowed.current=false;return false;}return guard.current!==null;});
+  const pending=useRef<string|null>(null);
+  useEffect(()=>{
+    if(blocker.state!=="blocked"){pending.current=null;return;}
+    if(!guard.current){blocker.reset();return;}
+    if(pending.current===blocker.location.key)return;pending.current=blocker.location.key;
+    guard.current(()=>blocker.proceed(),()=>blocker.reset());
+  },[blocker,guard]);
+  return null;
 }
 export function useOptionalNavigationGuard() { return useContext(Context); }
 export function useNavigationGuard() { return useContext(Context) ?? immediate; }

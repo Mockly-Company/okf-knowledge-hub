@@ -9,6 +9,8 @@ export function useWorkspaceEditor(gateway: WorkspaceManagementGateway, authorit
   const [state, setState] = useState<WorkspaceEditState | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const [preview, setPreviewState] = useState<WorkspaceChangePreview | null>(null);
   const [saveOutcome, setOutcomeState] = useState<SaveOutcome | null>(null);
+  const [expired,setExpired]=useState(false);
+  useEffect(()=>{const expires=state?.session.expiresAtUnix;if(!expires){setExpired(false);return;}const remaining=expires*1000-Date.now();setExpired(remaining<=0);if(remaining<=0)return;const timer=setTimeout(()=>setExpired(true),remaining);return()=>clearTimeout(timer);},[state?.session.draftId,state?.session.expiresAtUnix]);
   const previewRef = useRef<WorkspaceChangePreview | null>(null), outcomeRef = useRef<SaveOutcome | null>(null), writeInFlight = useRef(false);
   const activeRequest = useRef<{ previewId: string; requestId: string } | null>(null);
   const setPreview = useCallback((value: WorkspaceChangePreview | null) => { previewRef.current = value; setPreviewState(value); }, []);
@@ -30,7 +32,7 @@ export function useWorkspaceEditor(gateway: WorkspaceManagementGateway, authorit
     if (operation.current) return null;
     if (current.current) {
       const active = current.current;
-      const same = target.mode === "existing" ? active.session.mode === "existing" && active.session.workspaceId === target.workspaceId : active.session.mode === "new" && active.session.source.repositoryId === target.source.repositoryId && active.session.workspaceName === target.name.trim();
+      const same = target.mode !== "new" ? active.session.mode === "existing" && active.session.workspaceId === target.workspaceId && (target.mode!=="latest"||active.session.baseCommit===target.commit) : active.session.mode === "new" && active.session.source.repositoryId === target.source.repositoryId && active.session.workspaceName === target.name.trim();
       if (same && active.status === "active" && active.authorityKey === authorityKey && Date.now() / 1000 < active.session.expiresAtUnix) return active;
       setError("현재 편집을 마친 뒤 다시 열어 주세요."); return null;
     }
@@ -95,6 +97,7 @@ export function useWorkspaceEditor(gateway: WorkspaceManagementGateway, authorit
   }, [gateway, replace, setPreview, setOutcome]);
   const save = useCallback(async (): Promise<SaveOutcome | null> => {
     const prepared = previewRef.current, latest = current.current;
+    if(prepared&&prepared.expiresAtUnix<=Date.now()/1000){setError("편집 시간이 만료됐어요. 최신 내용을 확인해 주세요.");setPreview(null);return null;}
     if (!prepared || !latest || operation.current || writeInFlight.current || unresolvedSave(outcomeRef.current) || prepared.expiresAtUnix <= Date.now() / 1000 || prepared.revision !== latest.session.revision || !sameEditContent(prepared.draft,latest.draft)) return null;
     const requestId = activeRequest.current?.previewId === prepared.previewId ? activeRequest.current.requestId : crypto.randomUUID();
     activeRequest.current = { previewId: prepared.previewId, requestId };
@@ -113,5 +116,5 @@ export function useWorkspaceEditor(gateway: WorkspaceManagementGateway, authorit
     catch (failure) { if (epoch !== generation.current) return null; const error: WorkspaceError = {code:"save_result_unknown",message:describe(failure),recovery:null,details:{}}; setOutcome({status:"unknown",requestId,error}); return outcomeRef.current; }
     finally { if (epoch === generation.current) {operation.current = false;writeInFlight.current = false;setBusy(false);} }
   }, [gateway,authorityKey,acceptOutcome,setOutcome]);
-  return { state, dispatch, begin, sync, cancel, prepare, preview, dismissPreview, save, resolveSave, saveOutcome, locked: writeInFlight.current || unresolvedSave(saveOutcome), busy, error };
+  return { state, dispatch, begin, sync, cancel, prepare, preview, dismissPreview, save, resolveSave, saveOutcome, expired, locked: writeInFlight.current || unresolvedSave(saveOutcome), busy, error };
 }

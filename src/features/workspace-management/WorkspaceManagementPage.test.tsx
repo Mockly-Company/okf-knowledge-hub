@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeWorkspaceManagementGateway, managementDefinition, managementSource } from "@/test/FakeWorkspaceManagementGateway";
@@ -7,6 +7,21 @@ import { WorkspaceManagementPage } from "./WorkspaceManagementPage";
 
 afterEach(cleanup);
 describe("WorkspaceManagementPage", () => {
+  it("confirms a source replacement and disconnects locally without saving GitHub data",async()=>{
+    const api=new FakeWorkspaceManagementGateway(),user=userEvent.setup();render(<WorkspaceManagementPage gateway={api}/>);
+    await user.click(await screen.findByRole("button",{name:managementDefinition.name}));
+    await user.click(await screen.findByRole("button",{name:"워크스페이스 메뉴"}));await user.click(screen.getByRole("menuitem",{name:"설정 저장소 변경"}));
+    await user.click(await screen.findByRole("button",{name:managementSource.fullName}));
+    expect(api.calls.filter(call=>call.action==="previewReplacement")).toHaveLength(1);
+    expect(api.calls.filter(call=>call.action==="confirm")).toHaveLength(0);
+    await user.click(await screen.findByRole("button",{name:"변경"}));
+    await waitFor(()=>expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await user.click(screen.getByRole("button",{name:"워크스페이스 메뉴"}));await user.click(screen.getByRole("menuitem",{name:"연결 해제"}));
+    expect(api.calls.filter(call=>call.action==="disconnect")).toHaveLength(0);
+    const confirmation=await screen.findByRole("dialog");await user.click(within(confirmation).getByRole("button",{name:"연결 해제"}));
+    expect(await screen.findByText("등록된 워크스페이스가 없어요.")).toBeInTheDocument();
+    expect(api.calls.filter(call=>call.action==="disconnect")).toHaveLength(1);expect(api.calls.filter(call=>call.action==="applyChange")).toHaveLength(0);
+  });
   it("shows the real list and reads a selected workspace without repeated render requests", async () => {
     const gateway = new FakeWorkspaceManagementGateway();
     const user = userEvent.setup();

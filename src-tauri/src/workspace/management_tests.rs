@@ -21,6 +21,74 @@ const ACCEPT: RegistrationConfirmation = RegistrationConfirmation {
     accept: true,
     acknowledge_fork: false,
 };
+#[tokio::test]
+async fn source_replacement_requires_same_uuid_and_unchanged_original_registration() {
+    for scenario in ["same", "other_workspace", "registry_changed"] {
+        let (service, _, _, registry) = service();
+        let id = Uuid::parse_str("d5b90530-6041-47e3-a348-2bff3642d5fb").unwrap();
+        let old = WorkspaceRegistration {
+            workspace_id: id,
+            source: WorkspaceSourceRef {
+                repository_id: "R_OLD".into(),
+                full_name: "team/old".into(),
+            },
+            accepted_commit: SHA.into(),
+            accepted_config_fingerprint: "b".repeat(64),
+            accepted_target_fingerprint: "c".repeat(64),
+            legacy_ids: vec!["legacy".into()],
+        };
+        registry.confirm_registration(old.clone()).unwrap();
+        registry.select(id).unwrap();
+        let text = if scenario == "other_workspace" {
+            yaml("Team").replace(&id.to_string(), &Uuid::new_v4().to_string())
+        } else {
+            yaml("Team")
+        };
+        let mut r = replies(&text, SHA, false);
+        if scenario != "other_workspace" {
+            r.extend(replies(&text, SHA, false));
+        }
+        let (github, requests) = fixture(r);
+        let preview = service
+            .preview_source_replacement(&github, &registry, &id.to_string(), &source(), AUTH)
+            .await;
+        if scenario == "other_workspace" {
+            assert!(preview.is_err());
+            assert_eq!(registry.snapshot().unwrap().registrations, [old]);
+            continue;
+        }
+        let preview = preview.unwrap();
+        if scenario == "registry_changed" {
+            let mut changed = old.clone();
+            changed.accepted_commit = NEXT.into();
+            registry.confirm_registration(changed).unwrap();
+        }
+        let result = service
+            .confirm_registration(
+                &github,
+                &registry,
+                preview.preview_id.unwrap(),
+                ACCEPT,
+                AUTH,
+            )
+            .await;
+        let snapshot = registry.snapshot().unwrap();
+        assert_eq!(snapshot.active_workspace_id, Some(id));
+        assert_eq!(snapshot.registrations[0].legacy_ids, ["legacy"]);
+        if scenario == "same" {
+            assert!(result.is_ok());
+            assert_eq!(snapshot.registrations[0].source, source());
+        } else {
+            assert!(result.is_err());
+            assert_eq!(snapshot.registrations[0].source, old.source);
+        }
+        assert!(requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, body)| body.is_none()));
+    }
+}
 
 struct FixedClock(AtomicI64);
 impl Clock for FixedClock {

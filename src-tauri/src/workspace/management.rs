@@ -56,6 +56,7 @@ pub struct WorkspaceManagementService {
 }
 
 struct PendingRegistration {
+    replaces: Option<WorkspaceRegistration>,
     expected: Box<ResolvedSharedWorkspace>,
     authority: RegistrationAuthority,
     created_at_unix: i64,
@@ -85,6 +86,30 @@ impl WorkspaceManagementService {
         source: &WorkspaceSourceRef,
         authority: RegistrationAuthority,
     ) -> Result<RegistrationPreview, AppError> {
+        self.preview_registration_for(github, source, authority, None)
+            .await
+    }
+    pub(crate) async fn preview_source_replacement(
+        &self,
+        github: &GithubService,
+        registry: &WorkspaceRegistry,
+        workspace_id: &str,
+        source: &WorkspaceSourceRef,
+        authority: RegistrationAuthority,
+    ) -> Result<RegistrationPreview, AppError> {
+        let RegistrationLookup::Registered(expected) = registry.lookup_id(workspace_id)? else {
+            return Err(stale_preview());
+        };
+        self.preview_registration_for(github, source, authority, Some(expected))
+            .await
+    }
+    async fn preview_registration_for(
+        &self,
+        github: &GithubService,
+        source: &WorkspaceSourceRef,
+        authority: RegistrationAuthority,
+        replaces: Option<WorkspaceRegistration>,
+    ) -> Result<RegistrationPreview, AppError> {
         let lookup = super::shared_read::read_shared_workspace(github, source, None).await?;
         let SharedWorkspaceLookup::Found { workspace } = &lookup else {
             return Ok(RegistrationPreview {
@@ -94,6 +119,15 @@ impl WorkspaceManagementService {
                 lookup,
             });
         };
+        if replaces
+            .as_ref()
+            .is_some_and(|expected| expected.workspace_id != workspace.id)
+        {
+            return Err(AppError::new(
+                ErrorCode::WorkspaceInvalid,
+                "다른 워크스페이스예요. 별도로 가져와 주세요.",
+            ));
+        }
         let now = self.clock.now_unix();
         let expires = now
             .checked_add(REGISTRATION_TTL_SECONDS)
@@ -113,6 +147,7 @@ impl WorkspaceManagementService {
         previews.insert(
             id,
             Arc::new(PendingRegistration {
+                replaces,
                 expected: workspace.clone(),
                 authority,
                 created_at_unix: now,
@@ -196,14 +231,19 @@ impl WorkspaceManagementService {
             return Err(stale_preview());
         }
         self.check_pending(&pending, authority)?;
-        registry.confirm_registration(WorkspaceRegistration {
+        let next = WorkspaceRegistration {
             workspace_id: workspace.id,
             source: workspace.source_repository.clone(),
             accepted_commit: workspace.provenance.commit.clone(),
             accepted_config_fingerprint: workspace.config_fingerprint.clone(),
             accepted_target_fingerprint: workspace.target_fingerprint.clone(),
             legacy_ids: Vec::new(),
-        })?;
+        };
+        if let Some(expected) = &pending.replaces {
+            registry.replace_source(expected, next)?;
+        } else {
+            registry.confirm_registration(next)?;
+        }
         let registration = match registry.lookup_id(&workspace.id.to_string())? {
             RegistrationLookup::Registered(current)
                 if current.accepted_config_fingerprint == workspace.config_fingerprint =>

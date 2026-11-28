@@ -14,6 +14,7 @@ export interface WorkspaceEditDraft {
   defaultProjectId: string | null;
 }
 export interface WorkspaceEditSession {
+  reconfirmationRequired?: boolean;
   draftId: string;
   workspaceId: string;
   workspaceName: string;
@@ -27,6 +28,7 @@ export interface WorkspaceEditSession {
   draft: WorkspaceEditDraft;
 }
 export interface WorkspaceChangePreview {
+  reconfirmationRequired?: boolean;
   previewId: string; draftId: string; revision: number; workspaceId: string;
   mode: "existing" | "new"; source: WorkspaceSourceRef; baseCommit: string;
   baseBranch: string;
@@ -34,7 +36,7 @@ export interface WorkspaceChangePreview {
   schemaVersionChange: { from: number; to: number } | null;
   initialDraft: WorkspaceEditDraft; draft: WorkspaceEditDraft;
 }
-export type WorkspaceEditTarget = { mode: "existing"; workspaceId: string } | { mode: "new"; source: WorkspaceSourceRef; name: string };
+export type WorkspaceEditTarget = { mode: "existing"; workspaceId: string } | { mode: "latest"; workspaceId: string; commit: string } | { mode: "new"; source: WorkspaceSourceRef; name: string };
 export type EditStep = "repositories" | "purposes" | "boards" | "review";
 export interface WorkspaceEditState {
   session: WorkspaceEditSession;

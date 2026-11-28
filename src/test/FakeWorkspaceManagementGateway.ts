@@ -20,6 +20,8 @@ export const managementPreview: RegistrationPreview = {
 };
 
 export class FakeWorkspaceManagementGateway implements WorkspaceManagementGateway {
+  async previewSourceReplacement(workspaceId:string,source:WorkspaceSourceRef):Promise<RegistrationPreview>{this.calls.push({action:"previewReplacement",input:{workspaceId,source}});return this.previewRegistration(source);}
+  async disconnectWorkspace(workspaceId:string,sourceRepositoryId:string):Promise<void>{this.calls.push({action:"disconnect",input:{workspaceId,sourceRepositoryId}});this.workspaces.workspaces=this.workspaces.workspaces.filter(item=>item.id!==workspaceId);}
   async prepareDocuments(workspaceId: string, requestId: string): Promise<void> {this.calls.push({action:"prepareDocuments",input:{workspaceId,requestId}});}
   async cancelDocumentPreparation(requestId: string): Promise<boolean> {this.calls.push({action:"cancelPreparation",input:requestId});return true;}
   saveScenario: "saved" | "unknown" | "conflict" | "local_failure" = "saved";
@@ -58,7 +60,7 @@ export class FakeWorkspaceManagementGateway implements WorkspaceManagementGatewa
     const session = await this.readEdit(draftId);
     this.calls.push({ action: "prepareChange", input: { draftId, revision } });
     if (session.revision !== revision) throw new Error("edit session conflict");
-    const preview = { previewId: `preview-${draftId}-${revision}`, draftId, revision, workspaceId: session.workspaceId, mode: session.mode, source: session.source, baseCommit: session.baseCommit, baseBranch: managementDefinition.provenance.branch, expiresAtUnix: session.expiresAtUnix, proposedDigest: "d".repeat(64), schemaVersionChange: null, initialDraft: structuredClone(session.initialDraft), draft: structuredClone(session.draft) };
+    const preview = { reconfirmationRequired:session.reconfirmationRequired, previewId: `preview-${draftId}-${revision}`, draftId, revision, workspaceId: session.workspaceId, mode: session.mode, source: session.source, baseCommit: session.baseCommit, baseBranch: managementDefinition.provenance.branch, expiresAtUnix: session.expiresAtUnix, proposedDigest: "d".repeat(64), schemaVersionChange: null, initialDraft: structuredClone(session.initialDraft), draft: structuredClone(session.draft) };
     this.preparedChanges.set(preview.previewId,preview); return structuredClone(preview);
   }
   projectPage: ProjectCandidatePage = { items: [], hasMore: false, continuation: null, truncated: false };
@@ -94,7 +96,7 @@ export class FakeWorkspaceManagementGateway implements WorkspaceManagementGatewa
     const definition = this.readResult.status === "live" ? this.readResult.detail.workspace : managementDefinition;
     if (target.mode === "existing" && (this.editDraftFixture.workspaceId !== target.workspaceId || this.editDraftFixture.baseCommit !== definition.provenance.commit)) throw new Error("configure matching editDraftFixture");
     const draft: WorkspaceEditDraft = target.mode === "new" ? { repositories: [], projects: [], defaultProjectId: null } : structuredClone(this.editDraftFixture.draft);
-    const session: WorkspaceEditSession = { draftId: `draft-${this.calls.length}`, workspaceId: target.mode === "new" ? "new-workspace" : target.workspaceId, workspaceName: target.mode === "new" ? target.name : definition.name, mode: target.mode, source: target.mode === "new" ? target.source : definition.sourceRepository, baseCommit: definition.provenance.commit, baseConfigFingerprint: target.mode === "new" ? null : definition.configFingerprint, expiresAtUnix: this.nowUnix() + 600, revision: 0, initialDraft: structuredClone(draft), draft: structuredClone(draft) };
+    const session: WorkspaceEditSession = { reconfirmationRequired:target.mode==="latest",draftId: `draft-${this.calls.length}`, workspaceId: target.mode === "new" ? "new-workspace" : target.workspaceId, workspaceName: target.mode === "new" ? target.name : definition.name, mode: target.mode==="new"?"new":"existing", source: target.mode === "new" ? target.source : definition.sourceRepository, baseCommit: definition.provenance.commit, baseConfigFingerprint: target.mode === "new" ? null : definition.configFingerprint, expiresAtUnix: this.nowUnix() + 600, revision: 0, initialDraft: structuredClone(draft), draft: structuredClone(draft) };
     this.editSessions.set(session.draftId, structuredClone(session));
     return session;
   }

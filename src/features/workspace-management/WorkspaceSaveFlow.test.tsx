@@ -21,6 +21,25 @@ async function review() {
   return dialog;
 }
 describe("workspace save flow",()=>{
+  it("compares the latest configuration and requires a new reviewed save without merging old intent",async()=>{
+    const api=gateway();api.saveScenario="conflict";render(<WorkspaceManagementPage gateway={api}/>);
+    let dialog=await review();fireEvent.click(within(dialog).getByRole("button",{name:"저장"}));
+    await screen.findByText("다른 변경이 먼저 반영됐어요.");
+    if(api.readResult.status!=="live")throw new Error("fixture");
+    api.readResult.detail.workspace.provenance.commit="b".repeat(40);api.editDraftFixture.baseCommit="b".repeat(40);
+    fireEvent.click(screen.getByRole("button",{name:"최신 내용 확인"}));dialog=await screen.findByRole("dialog",{name:"최신 내용 확인"});
+    await waitFor(()=>expect(within(dialog).getByRole("button",{name:"최신 내용으로 편집"})).toBeEnabled());
+    expect(api.calls.filter(call=>call.action==="applyChange")).toHaveLength(1);
+    fireEvent.click(within(dialog).getByRole("button",{name:"최신 내용으로 편집"}));
+    await waitFor(()=>expect(screen.queryByRole("dialog")).not.toBeInTheDocument());expect(screen.getByText("이전 변경 내용")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:`${managementSource.fullName} 편집`}));dialog=await screen.findByRole("dialog",{name:"저장소 편집"});
+    const code=within(dialog).getByRole("checkbox",{name:"코드"});expect(code).not.toBeChecked();fireEvent.click(code);await within(dialog).findByRole("checkbox",{name:"docs"});
+    await waitFor(()=>expect(within(dialog).getByRole("button",{name:"적용"})).toBeEnabled());fireEvent.click(within(dialog).getByRole("button",{name:"적용"}));
+    await waitFor(()=>expect(screen.queryByRole("dialog")).not.toBeInTheDocument());api.saveScenario="saved";
+    fireEvent.click(screen.getByRole("button",{name:"변경 저장"}));dialog=await screen.findByRole("dialog",{name:"변경 내용 확인"});
+    expect(within(dialog).getByRole("region",{name:"저장 후 연결"})).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button",{name:"저장"}));expect(await screen.findByText("저장했어요.")).toBeInTheDocument();expect(api.calls.filter(call=>call.action==="applyChange")).toHaveLength(2);
+  });
   it("only saves after final confirmation and refreshes the displayed configuration",async()=>{
     const api = gateway(); render(<WorkspaceManagementPage gateway={api}/>);
     const dialog = await review();

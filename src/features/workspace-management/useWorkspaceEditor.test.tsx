@@ -1,8 +1,17 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FakeWorkspaceManagementGateway, managementDefinition } from "@/test/FakeWorkspaceManagementGateway";
 import { useWorkspaceEditor } from "./useWorkspaceEditor";
 describe("shared workspace editing controller", () => {
+  it("retains expired edits but never submits their old preview",async()=>{
+    vi.useFakeTimers();try{
+      const gateway=new FakeWorkspaceManagementGateway();const {result,unmount}=renderHook(()=>useWorkspaceEditor(gateway,"A"));
+      await act(async()=>{await result.current.begin({mode:"existing",workspaceId:managementDefinition.id});});
+      const id=result.current.state!.session.draftId;act(()=>result.current.dispatch({type:"setUses",draftId:id,repositoryId:"R_SOURCE",uses:["document","code"]}));
+      await act(async()=>{await result.current.prepare();});act(()=>vi.advanceTimersByTime(601000));expect(result.current.expired).toBe(true);
+      await act(async()=>{await result.current.save();});expect(result.current.error).toContain("만료");expect(result.current.state!.draft.repositories[0].uses).toContain("code");expect(gateway.calls.filter(call=>call.action==="applyChange")).toHaveLength(0);unmount();
+    }finally{vi.useRealTimers();}
+  });
   it("saves once and recovers an unknown result without sending another write", async () => {
     const gateway = new FakeWorkspaceManagementGateway(); gateway.saveScenario = "unknown";
     const { result } = renderHook(() => useWorkspaceEditor(gateway, "A"));

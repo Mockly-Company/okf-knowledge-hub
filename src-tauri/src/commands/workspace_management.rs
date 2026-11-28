@@ -315,6 +315,42 @@ pub(crate) async fn begin_workspace_edit_inner(
                 )),
             }
         }
+        WorkspaceEditTarget::Latest {
+            workspace_id,
+            commit,
+        } => {
+            let context = crate::workspace::registered_context::resolve_registered_workspace(
+                github,
+                &services.local_settings,
+                &workspace_id,
+            )
+            .await?
+            .ok_or_else(authentication_required)?;
+            if context.workspace.provenance.commit != commit
+                || context
+                    .workspace
+                    .target_access
+                    .iter()
+                    .any(|target| !target.available)
+            {
+                return Err(AppError::new(
+                    ErrorCode::WorkspaceChangedSincePreview,
+                    "최신 연결 정보가 바뀌었거나 접근할 수 없어요. 다시 확인해 주세요.",
+                ));
+            }
+            let original = crate::workspace::shared_source::read_edit_source_at(
+                github,
+                &context.workspace.source_repository,
+                &commit,
+            )
+            .await?;
+            services.workspace_edits.begin_latest(
+                authority,
+                &context.workspace,
+                original,
+                context.registration.accepted_config_fingerprint,
+            )
+        }
         WorkspaceEditTarget::New { source, name } => {
             crate::workspace::definition_setup::begin(
                 github,
@@ -532,6 +568,63 @@ pub async fn preview_workspace_registration(
     source: WorkspaceSourceRef,
 ) -> CommandResult<RegistrationPreview> {
     preview_workspace_registration_inner(&state, source).await
+}
+#[tauri::command]
+pub async fn preview_workspace_source_replacement(
+    state: State<'_, AppServices>,
+    workspace_id: String,
+    source: WorkspaceSourceRef,
+) -> CommandResult<RegistrationPreview> {
+    let _access = state.acquire_authenticated_command().await?;
+    let _transition = state.initialization_contexts.lock_mutation().await;
+    let authority = registration_authority(&state).await?;
+    state
+        .workspace_management
+        .preview_source_replacement(
+            state.github.as_ref().ok_or_else(authentication_required)?,
+            state.local_settings.workspace_registry(),
+            &workspace_id,
+            &source,
+            authority,
+        )
+        .await
+}
+#[tauri::command]
+pub async fn disconnect_registered_workspace(
+    app: AppHandle,
+    state: State<'_, AppServices>,
+    workspace_id: String,
+    source_repository_id: String,
+) -> CommandResult<()> {
+    let _access = state.acquire_authenticated_command().await?;
+    let _transition = state.initialization_contexts.lock_mutation().await;
+    let before = state.local_settings.workspace_registry().snapshot()?;
+    let crate::settings::workspace_registry::RegistrationLookup::Registered(expected) = state
+        .local_settings
+        .workspace_registry()
+        .lookup_id(&workspace_id)?
+    else {
+        return Err(AppError::new(
+            ErrorCode::WorkspaceMissing,
+            "등록된 연결을 찾지 못했어요.",
+        ));
+    };
+    if expected.source.repository_id != source_repository_id {
+        return Err(AppError::new(
+            ErrorCode::WorkspaceChangedSincePreview,
+            "설정 저장소가 변경됐어요. 다시 확인해 주세요.",
+        ));
+    }
+    state
+        .local_settings
+        .workspace_registry()
+        .remove_if(&expected)?;
+    super::workspace_refresh::invalidate_changed_registration(&state, &before).await;
+    let _ = app.emit(
+        "workspace-definition-changed",
+        serde_json::json!({"workspaceId":workspace_id,"commit":"disconnected"}),
+    );
+    Ok(())
 }
 
 #[tauri::command]

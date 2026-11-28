@@ -103,6 +103,46 @@ impl WorkspaceRegistry {
         })
     }
 
+    pub(crate) fn replace_source(
+        &self,
+        expected: &WorkspaceRegistration,
+        mut next: WorkspaceRegistration,
+    ) -> Result<(), AppError> {
+        self.update(|snapshot| {
+            if next.workspace_id != expected.workspace_id {
+                return Err(registry_error("다른 워크스페이스는 별도로 가져와 주세요."));
+            }
+            let current = snapshot
+                .registrations
+                .iter_mut()
+                .find(|entry| entry.workspace_id == expected.workspace_id)
+                .filter(|entry| *entry == expected)
+                .ok_or_else(|| registry_error("연결 정보가 변경됐어요. 다시 확인해 주세요."))?;
+            next.legacy_ids = current.legacy_ids.clone();
+            *current = next.clone();
+            Ok(())
+        })
+    }
+    pub(crate) fn remove_if(&self, expected: &WorkspaceRegistration) -> Result<(), AppError> {
+        self.update(|snapshot| {
+            let index = snapshot
+                .registrations
+                .iter()
+                .position(|entry| entry == expected)
+                .ok_or_else(|| registry_error("연결 정보가 변경됐어요. 다시 확인해 주세요."))?;
+            let entry = snapshot.registrations.remove(index);
+            snapshot.removed_legacy_ids.extend(entry.legacy_ids);
+            snapshot
+                .removed_legacy_ids
+                .push(entry.workspace_id.to_string());
+            snapshot.removed_legacy_ids.sort();
+            snapshot.removed_legacy_ids.dedup();
+            if snapshot.active_workspace_id == Some(entry.workspace_id) {
+                snapshot.active_workspace_id = None;
+            }
+            Ok(())
+        })
+    }
     pub fn select(&self, id: Uuid) -> Result<(), AppError> {
         self.update(|snapshot| {
             if !snapshot
@@ -333,6 +373,39 @@ mod tests {
             store.read("current-workspace-path").unwrap().as_deref(),
             Some("/personal/clone")
         );
+    }
+
+    #[test]
+    fn explicit_source_replacement_preserves_identity_aliases_and_selection_but_rejects_stale_state(
+    ) {
+        let registry = WorkspaceRegistry::new(Arc::new(MemoryStore::default()));
+        let id = Uuid::new_v4();
+        let old = registration(id, "R_old", "legacy");
+        registry.confirm_registration(old.clone()).unwrap();
+        registry.select(id).unwrap();
+        let mut next = old.clone();
+        next.source.repository_id = "R_new".into();
+        next.source.full_name = "acme/new".into();
+        next.legacy_ids.clear();
+        registry.replace_source(&old, next).unwrap();
+        let current = registry.snapshot().unwrap();
+        assert_eq!(current.active_workspace_id, Some(id));
+        assert_eq!(current.registrations[0].legacy_ids, ["legacy"]);
+        assert!(registry.replace_source(&old, old.clone()).is_err());
+        assert_eq!(registry.snapshot().unwrap(), current);
+        let mut different = current.registrations[0].clone();
+        different.workspace_id = Uuid::new_v4();
+        assert!(registry
+            .replace_source(&current.registrations[0], different)
+            .is_err());
+        registry.remove_if(&current.registrations[0]).unwrap();
+        assert!(matches!(
+            registry.lookup_id("legacy").unwrap(),
+            RegistrationLookup::Removed
+        ));
+        assert!(registry
+            .replace_source(&current.registrations[0], old)
+            .is_err());
     }
 
     #[test]

@@ -1,5 +1,5 @@
-import { Suspense, lazy, useEffect, useState } from "react";
-import { HashRouter } from "react-router-dom";
+import { Suspense, lazy, useEffect, useState, useRef } from "react";
+import { createHashRouter, RouterProvider, useRouteError } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createQueryClient } from "@/infrastructure/query/queryClient";
 import type { DocumentsGateway } from "@/features/documents/DocumentsGateway";
@@ -47,6 +47,13 @@ const ReactQueryDevtools = import.meta.env.DEV
     )
   : null;
 
+function RethrowRouteError():never{throw useRouteError();}
+function HashApplicationRouter(props:Parameters<typeof AppRoutes>[0]){
+  const [router]=useState(()=>createHashRouter([{path:"*",element:<AppRoutes {...props}/>,errorElement:<RethrowRouteError/>}])) ;
+  const mounted=useRef(false);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;queueMicrotask(()=>{if(!mounted.current)router.dispose();});};},[router]);
+  return <RouterProvider router={router}/>;
+}
 export function App({
   workspaceGateway = createWorkspaceConnectionGateway(),
   preferencesRepository = createPreferencesRepository(),
@@ -94,15 +101,13 @@ export function App({
               aiGateway={ai}
             >
               <PersonalDashboardProvider gateway={personalDashboard}>
-                <HashRouter>
-                  <AppRoutes
+                  <HashApplicationRouter
                     documentsGateway={documents}
                     aiGateway={ai}
                     projectBoardGateway={projectBoard}
                     docsRepositoryGateway={docsRepo}
                     repositoryGateway={workspace}
                   />
-                </HashRouter>
               </PersonalDashboardProvider>
             </ActiveProjectProvider>
           </WorkspaceConnectionProvider>

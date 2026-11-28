@@ -136,6 +136,8 @@ pub fn run() {
             commands::docs_repository::detach_project_from_workspace,
             commands::docs_repository::remove_hub_workspace,
             commands::workspace_management::preview_workspace_registration,
+            commands::workspace_management::preview_workspace_source_replacement,
+            commands::workspace_management::disconnect_registered_workspace,
             commands::workspace_management::resolve_workspace_registration_source,
             commands::workspace_management::confirm_workspace_registration,
             commands::workspace_management::cancel_workspace_registration,

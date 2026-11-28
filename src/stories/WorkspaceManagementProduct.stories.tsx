@@ -33,6 +33,7 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 export const Connected: Story = {};
 export const Empty: Story = { args: { empty: true } };
+export const NewWorkspace: Story = {args:{empty:true,missingSettings:true}};
 export const CreationTest: Story = {args:{empty:true,missingSettings:true},tags:["!dev","!autodocs"],play:async({canvasElement})=>{
   const canvas=within(canvasElement),page=within(canvasElement.ownerDocument.body);
   await userEvent.click(await canvas.findByRole("button",{name:"저장소에서 가져오기"}));

@@ -4,6 +4,8 @@ import type { FolderPage, FolderRequest, ProjectCandidate, ProjectCandidatePage,
 import type { PendingWorkspaceChanges, SaveOutcome } from "./workspace-save";
 
 export interface WorkspaceManagementGateway {
+  previewSourceReplacement(workspaceId:string,source:WorkspaceSourceRef):Promise<RegistrationPreview>;
+  disconnectWorkspace(workspaceId:string,sourceRepositoryId:string):Promise<void>;
   prepareDocuments(workspaceId: string, requestId: string): Promise<void>;
   cancelDocumentPreparation(requestId: string): Promise<boolean>;
   applyChange(previewId: string, requestId: string): Promise<SaveOutcome>;

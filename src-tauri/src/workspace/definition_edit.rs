@@ -50,6 +50,7 @@ pub struct WorkspaceEditDraft {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceEditSession {
+    pub reconfirmation_required: bool,
     pub draft_id: Uuid,
     pub workspace_id: Uuid,
     pub workspace_name: String,
@@ -72,6 +73,7 @@ pub struct SchemaVersionChange {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceChangePreview {
+    pub reconfirmation_required: bool,
     pub preview_id: Uuid,
     pub draft_id: Uuid,
     pub revision: u64,
@@ -97,6 +99,11 @@ pub(crate) struct WriteReservation {
 pub enum WorkspaceEditTarget {
     #[serde(rename_all = "camelCase")]
     Existing { workspace_id: String },
+    #[serde(rename_all = "camelCase")]
+    Latest {
+        workspace_id: String,
+        commit: String,
+    },
     New {
         source: WorkspaceSourceRef,
         name: String,
@@ -388,6 +395,7 @@ impl WorkspaceEditSessions {
             pending._baseline_yaml.as_deref(),
         )?;
         let preview = WorkspaceChangePreview {
+            reconfirmation_required: pending.session.reconfirmation_required,
             preview_id: Uuid::new_v4(),
             draft_id: id,
             revision,
@@ -477,6 +485,7 @@ impl WorkspaceEditSessions {
         self.insert(
             authority,
             WorkspaceEditSession {
+                reconfirmation_required: false,
                 draft_id: Uuid::new_v4(),
                 workspace_id: workspace.id,
                 workspace_name: workspace.name.clone(),
@@ -493,6 +502,20 @@ impl WorkspaceEditSessions {
             workspace.provenance.branch.clone(),
         )
     }
+    pub(crate) fn begin_latest(
+        &self,
+        authority: RegistrationAuthority,
+        workspace: &ResolvedSharedWorkspace,
+        baseline_yaml: String,
+        accepted_fingerprint: String,
+    ) -> Result<WorkspaceEditSession, AppError> {
+        let session = self.begin_existing(authority, workspace, baseline_yaml)?;
+        let mut sessions = self.sessions.lock().map_err(|_| stale())?;
+        let pending = sessions.get_mut(&session.draft_id).ok_or_else(stale)?;
+        pending.session.base_config_fingerprint = Some(accepted_fingerprint);
+        pending.session.reconfirmation_required = true;
+        Ok(pending.session.clone())
+    }
     pub(crate) fn begin_new(
         &self,
         authority: RegistrationAuthority,
@@ -507,6 +530,7 @@ impl WorkspaceEditSessions {
         self.insert(
             authority,
             WorkspaceEditSession {
+                reconfirmation_required: false,
                 draft_id: Uuid::new_v4(),
                 workspace_id: Uuid::new_v4(),
                 workspace_name: name.trim().into(),
@@ -679,6 +703,39 @@ mod tests {
             store.read(session.draft_id, authority()).unwrap().draft,
             session.initial_draft
         );
+    }
+    #[test]
+    fn latest_edit_pins_the_new_source_but_keeps_the_original_registration_guard() {
+        let store = WorkspaceEditSessions::default();
+        let accepted = "e".repeat(64);
+        let session = store
+            .begin_latest(
+                authority(),
+                &resolved(),
+                original_yaml().into(),
+                accepted.clone(),
+            )
+            .unwrap();
+        assert!(session.reconfirmation_required);
+        assert_eq!(
+            session.base_config_fingerprint.as_deref(),
+            Some(accepted.as_str())
+        );
+        let mut draft = session.draft.clone();
+        draft.repositories[0].folder_rules.push(FolderScopeRule {
+            path: "docs/archive".into(),
+            action: FolderScopeAction::Exclude,
+            extra: Default::default(),
+        });
+        store
+            .update(session.draft_id, authority(), 0, draft)
+            .unwrap();
+        let preview = store.prepare(session.draft_id, authority(), 1).unwrap();
+        assert!(preview.reconfirmation_required);
+        let reservation = store
+            .reserve_write(preview.preview_id, authority(), Uuid::new_v4())
+            .unwrap();
+        assert_eq!(reservation.base_config_fingerprint, Some(accepted));
     }
     #[test]
     fn review_matches_exact_payload_and_editing_invalidates_preview() {

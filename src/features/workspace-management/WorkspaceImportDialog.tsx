@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogBody, DialogCloseButton, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import "./workspace-management.css";
+import {useDialogReturnFocus} from "./useDialogReturnFocus";
 
 export interface WorkspaceImportDialogProps {
   open: boolean;
@@ -15,6 +16,8 @@ export interface WorkspaceImportDialogProps {
   onSetup?(source: WorkspaceSourceRef, name: string, signal: AbortSignal): Promise<boolean>;
   setupError?: string | null;
   initialSource?: WorkspaceSourceRef | null;
+  replacingWorkspaceId?: string | null;
+  fallbackFocusId?:string;
 }
 
 function message(error: unknown): string {
@@ -26,7 +29,8 @@ function code(error: unknown): string | null {
   return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : null;
 }
 
-export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistered, onSetup, setupError, initialSource }: WorkspaceImportDialogProps) {
+export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistered, onSetup, setupError, initialSource, replacingWorkspaceId,fallbackFocusId }: WorkspaceImportDialogProps) {
+  const focus=useDialogReturnFocus(fallbackFocusId);
   const referenceId = useId();
   const nameId = useId();
   const [setupName, setSetupName] = useState("");
@@ -89,7 +93,7 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
       previewId.current = null;
       if (id) void gateway.cancelRegistration(id).catch(() => {});
     };
-  }, [open, gateway, initialSource?.repositoryId, initialSource?.fullName]);
+  }, [open, gateway, initialSource?.repositoryId, initialSource?.fullName, replacingWorkspaceId]);
 
   function close() {
     setupController.current?.abort();
@@ -107,7 +111,7 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
       if (!isOpen.current || current !== generation.current) return;
       selectedSource.current = resolved;
       if (source) setReference(resolved.fullName);
-      const next = await gateway.previewRegistration(resolved);
+      const next = replacingWorkspaceId ? await gateway.previewSourceReplacement(replacingWorkspaceId,resolved) : await gateway.previewRegistration(resolved);
       if (!isOpen.current || current !== generation.current) {
         if (next.previewId) void gateway.cancelRegistration(next.previewId).catch(() => {});
         return;
@@ -145,8 +149,8 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
   const workspace = preview?.lookup.status === "found" ? preview.lookup.workspace : null;
   const filtered = repositories.filter(repository => repository.fullName.toLowerCase().includes(reference.toLowerCase()));
   return <Dialog open={open} onOpenChange={next => next ? onOpenChange(true) : close()}>
-    <DialogContent size="wide" aria-describedby={undefined} className="workspace-import-dialog">
-      <DialogHeader><DialogTitle>{preview?.lookup.status === "missing" && onSetup ? "워크스페이스 만들기" : "워크스페이스 가져오기"}</DialogTitle><DialogCloseButton label="닫기" /></DialogHeader>
+    <DialogContent {...focus} size="wide" aria-describedby={undefined} className="workspace-import-dialog">
+      <DialogHeader><DialogTitle>{replacingWorkspaceId ? "설정 저장소 변경" : preview?.lookup.status === "missing" && onSetup ? "워크스페이스 만들기" : "워크스페이스 가져오기"}</DialogTitle><DialogCloseButton label="닫기" /></DialogHeader>
       <DialogBody className="workspace-import-body">
         {!preview && <>
           <form onSubmit={event => { event.preventDefault(); void inspect(); }} className="grid gap-[var(--space-2)]">
@@ -181,7 +185,7 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
         {preview && <Button variant="ghost" disabled={busy} onClick={() => { generation.current += 1; cancelPreview(); setPreview(null); setError(null); setNeedsRefresh(false); }}>다른 저장소 선택</Button>}
         <Button variant="secondary" onClick={close}>취소</Button>
         {preview?.lookup.status === "missing" && onSetup && <Button loading={busy} disabled={!setupName.trim() || new TextEncoder().encode(setupName.trim()).length > 200} onClick={() => void beginSetup()}>다음</Button>}
-        {needsRefresh ? <Button disabled={busy} onClick={() => void inspect(selectedSource.current ?? undefined)}>다시 확인</Button> : workspace && <Button disabled={busy || !preview?.previewId} onClick={() => void confirm()}>{preview?.requiresForkConfirmation ? "대상을 확인하고 등록" : "등록"}</Button>}
+        {needsRefresh ? <Button disabled={busy} onClick={() => void inspect(selectedSource.current ?? undefined)}>다시 확인</Button> : workspace && <Button disabled={busy || !preview?.previewId} onClick={() => void confirm()}>{replacingWorkspaceId ? preview?.requiresForkConfirmation ? "대상을 확인하고 변경" : "변경" : preview?.requiresForkConfirmation ? "대상을 확인하고 등록" : "등록"}</Button>}
       </DialogFooter>
     </DialogContent>
   </Dialog>;
