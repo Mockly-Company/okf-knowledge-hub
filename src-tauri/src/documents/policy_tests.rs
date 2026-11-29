@@ -58,6 +58,59 @@ fn reader(root: &Path, policy: DocumentScopePolicy) -> DocumentReader {
     .unwrap()
 }
 
+#[test]
+fn overlapping_roots_keep_one_folder_tree_in_cold_and_cached_catalogs() {
+    use super::contract::DocumentTreeEntry;
+    fn paths(entries: &[DocumentTreeEntry]) -> Vec<String> {
+        let mut result = vec![];
+        for entry in entries {
+            match entry {
+                DocumentTreeEntry::Folder { path, children, .. } => {
+                    result.push(path.clone());
+                    result.extend(paths(children));
+                }
+                DocumentTreeEntry::Document { summary } => result.push(summary.path.clone()),
+            }
+        }
+        result
+    }
+    let temp = fixture();
+    for roots in [
+        vec!["docs", "docs/private/public"],
+        vec!["docs/private/public", "docs"],
+        vec!["./docs", "docs/", "docs\\private\\public"],
+    ] {
+        let mut workspace = workspace(&temp, policy("public"));
+        workspace.document_roots = roots.iter().map(|root| (*root).into()).collect();
+        let cold = FileSystemDocumentSource.discover(&workspace).unwrap();
+        let cached = super::indexer::catalog_from_summaries(
+            &workspace.document_roots,
+            cold.documents.clone(),
+        );
+        for catalog in [cold, cached] {
+            assert_eq!(
+                paths(&catalog.roots),
+                [
+                    "docs",
+                    "docs/private",
+                    "docs/private/public",
+                    "docs/private/public/page.md",
+                    "docs/readme.md",
+                ],
+                "roots={roots:?}"
+            );
+            assert_eq!(
+                catalog
+                    .documents
+                    .iter()
+                    .map(|doc| doc.path.as_str())
+                    .collect::<Vec<_>>(),
+                ["docs/private/public/page.md", "docs/readme.md"]
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn app_and_local_mcp_agree_on_v2_lists_and_direct_reads() {
     let temp = fixture();

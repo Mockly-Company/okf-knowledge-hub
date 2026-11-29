@@ -114,7 +114,8 @@ pub(crate) fn catalog_from_summaries(
     roots: &[String],
     documents: Vec<DocumentSummary>,
 ) -> DocumentCatalog {
-    let normalized_roots = roots
+    let minimal_roots = super::discovery::minimal_tree_roots(roots);
+    let normalized_roots = minimal_roots
         .iter()
         .filter_map(|root| {
             let components = normalize_relative_components(root)?;
@@ -576,17 +577,22 @@ mod tests {
     #[test]
     fn cached_catalog_matches_cold_tree_order_and_assigns_overlapping_roots_once() {
         let catalog = catalog_from_summaries(
-            &["docs".to_owned(), "docs/alpha".to_owned()],
+            &[
+                "docs/alpha".to_owned(),
+                "docs".to_owned(),
+                "docs2".to_owned(),
+            ],
             vec![
                 summary("docs/Zoo/z.md"),
                 summary("docs/alpha/a.md"),
                 summary("docs/readme.md"),
+                summary("docs2/separate.md"),
             ],
         );
 
         assert_eq!(
             catalog.roots.iter().map(tree_path).collect::<Vec<_>>(),
-            ["docs/alpha", "docs"]
+            ["docs", "docs2"]
         );
         let DocumentTreeEntry::Folder { children, .. } = catalog
             .roots
@@ -604,18 +610,15 @@ mod tests {
             &children[1],
             DocumentTreeEntry::Folder { name, .. } if name == "Zoo"
         ));
-        let DocumentTreeEntry::Folder {
-            children: overlapping,
-            ..
-        } = catalog
-            .roots
-            .iter()
-            .find(|entry| tree_path(entry) == "docs/alpha")
-            .unwrap()
-        else {
-            panic!();
-        };
-        assert!(overlapping.is_empty());
+        assert_eq!(
+            document_paths(&catalog.roots),
+            [
+                "docs/alpha/a.md",
+                "docs/Zoo/z.md",
+                "docs/readme.md",
+                "docs2/separate.md"
+            ]
+        );
     }
 
     #[test]
@@ -646,7 +649,7 @@ mod tests {
         );
         assert_eq!(
             catalog.roots.iter().map(tree_path).collect::<Vec<_>>(),
-            ["docs/alpha", "docs"]
+            ["docs"]
         );
         let DocumentTreeEntry::Folder { children, .. } = catalog
             .roots
@@ -660,18 +663,6 @@ mod tests {
             document_paths(children),
             ["docs/alpha/a.md", "docs/readme.md"]
         );
-        let DocumentTreeEntry::Folder {
-            children: overlapping,
-            ..
-        } = catalog
-            .roots
-            .iter()
-            .find(|entry| tree_path(entry) == "docs/alpha")
-            .unwrap()
-        else {
-            panic!();
-        };
-        assert!(overlapping.is_empty());
     }
 
     fn document_paths(entries: &[DocumentTreeEntry]) -> Vec<&str> {
