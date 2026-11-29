@@ -118,7 +118,10 @@ impl WorkspaceRegistry {
     }
 
     pub fn clear_selection(&self) -> Result<(), AppError> {
-        self.update(|snapshot| { snapshot.active_workspace_id = None; Ok(()) })
+        self.update(|snapshot| {
+            snapshot.active_workspace_id = None;
+            Ok(())
+        })
     }
 
     pub fn remove(&self, id: Uuid) -> Result<(), AppError> {

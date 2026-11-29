@@ -66,10 +66,9 @@ impl WorkspaceManagementService {
                     .ok_or_else(not_registered);
             }
         };
-        let resolved = super::super::registered_context::resolve_registered_workspace(
-            github, settings, id,
-        )
-        .await;
+        let resolved =
+            super::super::registered_context::resolve_registered_workspace(github, settings, id)
+                .await;
         // An in-flight refresh cannot revive a removed/replaced registration.
         if !matches!(settings.workspace_registry().lookup_id(&registration.workspace_id.to_string())?, RegistrationLookup::Registered(ref current) if current == &registration)
         {

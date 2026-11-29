@@ -701,13 +701,31 @@ pub async fn initialize_workspace(
 pub(crate) async fn get_current_workspace_inner(
     services: &AppServices,
 ) -> CommandResult<Option<CurrentWorkspace>> {
-    if let Some(id)=services.local_settings.workspace_registry().snapshot()?.active_workspace_id {
+    if let Some(id) = services
+        .local_settings
+        .workspace_registry()
+        .snapshot()?
+        .active_workspace_id
+    {
         super::workspace_activation::refresh_registered_activation(services).await?;
-        let settings=services.local_settings.clone();
-        let current=run_blocking(move||settings.load_current()).await?;
-        if services.local_settings.workspace_registry().snapshot()?.active_workspace_id != Some(id)
-            || current.as_ref().and_then(|workspace|workspace.summary.as_ref()).map(|summary|summary.id)!=Some(id) {
-            return Err(AppError::new(ErrorCode::WorkspaceInvalid,"선택이 변경됐어요. 다시 확인해 주세요."));
+        let settings = services.local_settings.clone();
+        let current = run_blocking(move || settings.load_current()).await?;
+        if services
+            .local_settings
+            .workspace_registry()
+            .snapshot()?
+            .active_workspace_id
+            != Some(id)
+            || current
+                .as_ref()
+                .and_then(|workspace| workspace.summary.as_ref())
+                .map(|summary| summary.id)
+                != Some(id)
+        {
+            return Err(AppError::new(
+                ErrorCode::WorkspaceInvalid,
+                "선택이 변경됐어요. 다시 확인해 주세요.",
+            ));
         }
         return Ok(current);
     }

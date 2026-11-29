@@ -541,7 +541,7 @@ mod tests {
 
     #[tokio::test]
     async fn sdk_registered_context_and_catalog_share_app_registration_without_writes() {
-        use crate::automation::mcp_registered_tests::{setup, replies, yaml, ID};
+        use crate::automation::mcp_registered_tests::{replies, setup, yaml, ID};
         let dir = tempfile::tempdir().unwrap();
         setup(dir.path()).await;
         let before = std::fs::read(dir.path().join("settings.json")).unwrap();
@@ -549,29 +549,78 @@ mod tests {
         responses.extend(replies(&yaml()));
         responses.extend(replies(&yaml()));
         let (github, requests) = fixture(responses);
-        let mut server = OkHubMcp::new(&AutomationOverrides { app_data_dir: Some(dir.path().into()), ..Default::default() }).unwrap();
+        let mut server = OkHubMcp::new(&AutomationOverrides {
+            app_data_dir: Some(dir.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
         Arc::get_mut(&mut server.runtime).unwrap().test_github = Some(github);
         let (server_io, client_io) = tokio::io::duplex(65536);
-        let task = tokio::spawn(async move { server.serve(server_io).await.unwrap().waiting().await.unwrap(); });
+        let task = tokio::spawn(async move {
+            server
+                .serve(server_io)
+                .await
+                .unwrap()
+                .waiting()
+                .await
+                .unwrap();
+        });
         let client = ().serve(client_io).await.unwrap();
-        let catalog = client.call_tool(serde_json::from_value(json!({"name":"okhub_workspace_list","arguments":{}})).unwrap()).await.unwrap();
+        let catalog = client
+            .call_tool(
+                serde_json::from_value(json!({"name":"okhub_workspace_list","arguments":{}}))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_ne!(catalog.is_error, Some(true), "{catalog:?}");
         let catalog = catalog.structured_content.unwrap();
         assert_eq!(catalog["defaultWorkspaceId"], ID);
         assert_eq!(catalog["items"][0]["id"], ID);
-        assert_eq!(catalog["items"][0]["docsRepository"]["fullName"], "team/docs");
-        for (arguments, selected) in [(json!({"workspaceId":"old-project","projectId":"P1"}), "P1"), (json!({}), "P2")] {
-            let result = client.call_tool(serde_json::from_value(json!({"name":"okhub_get_active_context","arguments":arguments})).unwrap()).await.unwrap();
+        assert_eq!(
+            catalog["items"][0]["docsRepository"]["fullName"],
+            "team/docs"
+        );
+        for (arguments, selected) in [
+            (json!({"workspaceId":"old-project","projectId":"P1"}), "P1"),
+            (json!({}), "P2"),
+        ] {
+            let result = client
+                .call_tool(
+                    serde_json::from_value(
+                        json!({"name":"okhub_get_active_context","arguments":arguments}),
+                    )
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
             assert_ne!(result.is_error, Some(true), "{result:?}");
             let result = result.structured_content.unwrap();
             assert_eq!(result["workspaceId"], ID);
             assert_eq!(result["selectedProjectId"], selected);
-            assert_eq!(result["sharedWorkspace"]["workspace"]["sourceRepository"]["fullName"], "team/source");
-            assert_eq!(result["sharedWorkspace"]["workspace"]["provenance"]["commit"], "a".repeat(40));
+            assert_eq!(
+                result["sharedWorkspace"]["workspace"]["sourceRepository"]["fullName"],
+                "team/source"
+            );
+            assert_eq!(
+                result["sharedWorkspace"]["workspace"]["provenance"]["commit"],
+                "a".repeat(40)
+            );
         }
-        client.cancel().await.unwrap(); task.await.unwrap();
-        assert_eq!(std::fs::read(dir.path().join("settings.json")).unwrap(), before);
-        assert!(requests.lock().unwrap().iter().all(|(_, body)| body.is_none() || body.as_ref().is_some_and(|body| body["query"].as_str().is_some_and(|query| !query.contains("mutation")))));
+        client.cancel().await.unwrap();
+        task.await.unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("settings.json")).unwrap(),
+            before
+        );
+        assert!(requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, body)| body.is_none()
+                || body.as_ref().is_some_and(|body| body["query"]
+                    .as_str()
+                    .is_some_and(|query| !query.contains("mutation")))));
     }
 
     #[test]

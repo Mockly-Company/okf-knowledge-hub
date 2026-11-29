@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[path = "registered_activation.rs"]
 mod registered_activation;
-pub(crate) use registered_activation::{RegisteredActivation, RegisteredDocumentGuard, hub_workspace as registered_hub_workspace, verify_root as verify_registered_root};
+pub(crate) use registered_activation::{
+    hub_workspace as registered_hub_workspace, verify_root as verify_registered_root,
+    RegisteredActivation, RegisteredDocumentGuard,
+};
 
 use crate::error::{AppError, ErrorCode, RecoveryAction};
 use crate::settings::model::{
@@ -113,7 +116,9 @@ impl LocalSettingsService {
     }
 
     pub fn load_current(&self) -> Result<Option<CurrentWorkspace>, AppError> {
-        if let Some(active) = self.registered_activation()? { return Ok(Some(active.current())); }
+        if let Some(active) = self.registered_activation()? {
+            return Ok(Some(active.current()));
+        }
         let Some(raw_connection) = self.store.read(CURRENT_WORKSPACE_PATH_KEY)? else {
             return Ok(None);
         };
@@ -161,7 +166,9 @@ impl LocalSettingsService {
     pub(crate) fn load_connected_document_workspace(
         &self,
     ) -> Result<ConnectedDocumentWorkspace, AppError> {
-        if let Some(workspace) = self.connected_registered_workspace()? { return Ok(workspace); }
+        if let Some(workspace) = self.connected_registered_workspace()? {
+            return Ok(workspace);
+        }
         let current = self
             .load_current()?
             .ok_or_else(document_workspace_missing)?;
@@ -378,7 +385,9 @@ impl LocalSettingsService {
 
     /// 저장된 활성 id가 연결 목록에 없으면 활성 프로젝트가 없는 것으로 본다.
     pub fn load_active_project(&self) -> Result<Option<LinkedProject>, AppError> {
-        if let Some(active) = self.registered_activation()? { return Ok(active.hub_workspace().project); }
+        if let Some(active) = self.registered_activation()? {
+            return Ok(active.hub_workspace().project);
+        }
         if self.store.read(HUB_WORKSPACES_KEY)?.is_some() {
             return Ok(self
                 .load_active_hub_workspace()?
@@ -500,7 +509,14 @@ impl LocalSettingsService {
                 .collect());
         }
 
-        if self.workspace_registry().snapshot()?.active_workspace_id.is_some() { return Ok(Vec::new()); }
+        if self
+            .workspace_registry()
+            .snapshot()?
+            .active_workspace_id
+            .is_some()
+        {
+            return Ok(Vec::new());
+        }
         if let Some(current) = self.load_current()? {
             if current.status == CurrentWorkspaceStatus::Connected {
                 if let Some(repository) = current.repository {
@@ -521,7 +537,9 @@ impl LocalSettingsService {
     }
 
     pub fn load_active_hub_workspace_id(&self) -> Result<Option<String>, AppError> {
-        if let Some(id) = self.workspace_registry().snapshot()?.active_workspace_id { return Ok(Some(id.to_string())); }
+        if let Some(id) = self.workspace_registry().snapshot()?.active_workspace_id {
+            return Ok(Some(id.to_string()));
+        }
         let workspaces = self.load_hub_workspaces()?;
         if let Some(active_id) = self.store.read(ACTIVE_HUB_WORKSPACE_KEY)? {
             return Ok(workspaces
@@ -550,7 +568,9 @@ impl LocalSettingsService {
     }
 
     pub fn load_active_hub_workspace(&self) -> Result<Option<HubWorkspace>, AppError> {
-        if let Some(active) = self.registered_activation()? { return Ok(Some(active.hub_workspace())); }
+        if let Some(active) = self.registered_activation()? {
+            return Ok(Some(active.hub_workspace()));
+        }
         let Some(active_id) = self.load_active_hub_workspace_id()? else {
             return Ok(None);
         };
