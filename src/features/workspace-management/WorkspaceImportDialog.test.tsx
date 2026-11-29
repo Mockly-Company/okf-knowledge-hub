@@ -18,6 +18,21 @@ function setup(gateway = new FakeWorkspaceManagementGateway()) {
 }
 
 describe("WorkspaceImportDialog", () => {
+  it("returns keyboard focus to the opener after cancelling", async () => {
+    const gateway = new FakeWorkspaceManagementGateway();
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return <><button onClick={() => setOpen(true)}>가져오기 열기</button><WorkspaceImportDialog open={open} onOpenChange={setOpen} gateway={gateway} onRegistered={() => {}} /></>;
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    const opener = screen.getByRole("button", { name: "가져오기 열기" });
+    await user.click(opener);
+    await screen.findByRole("dialog");
+    await user.click(screen.getByRole("button", { name: "취소" }));
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
   it("registers only after showing the verified workspace and explicit confirmation", async () => {
     const { gateway, registered, user } = setup();
     await user.click(await screen.findByRole("button", { name: managementSource.fullName }));
