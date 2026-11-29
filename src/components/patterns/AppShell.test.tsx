@@ -1,5 +1,5 @@
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceConnectionProvider } from "@/features/workspace-connection/WorkspaceConnectionProvider";
@@ -73,6 +73,26 @@ describe("AppShell", () => {
     await userEvent.click(openButton);
     expect(screen.getByRole("navigation", { name: "주 메뉴" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "사이드바 접기" })).toHaveFocus();
+  });
+
+  it("follows viewport changes without stealing focus from the main content", async () => {
+    const media = new EventTarget() as EventTarget & { matches: boolean };
+    media.matches = false;
+    vi.stubGlobal("matchMedia", () => media);
+    renderShell("/documents");
+    const main = screen.getByRole("main", { name: "OkHub" });
+    main.tabIndex = -1;
+    main.focus();
+    act(() => { media.matches = true; media.dispatchEvent(new Event("change")); });
+    expect(screen.queryByRole("navigation", { name: "주 메뉴" })).not.toBeInTheDocument();
+    expect(main).toHaveFocus();
+    act(() => { media.matches = false; media.dispatchEvent(new Event("change")); });
+    expect(screen.getByRole("navigation", { name: "주 메뉴" })).toBeVisible();
+    expect(main).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "사이드바 접기" }));
+    act(() => { media.matches = true; media.dispatchEvent(new Event("change")); });
+    act(() => { media.matches = false; media.dispatchEvent(new Event("change")); });
+    expect(screen.getByRole("navigation", { name: "주 메뉴" })).toBeVisible();
   });
 
   it("reserves space for the open button only while collapsed", async () => {

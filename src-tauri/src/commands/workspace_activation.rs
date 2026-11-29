@@ -421,6 +421,38 @@ pub(crate) mod tests {
             .exists());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn contained_clone_alias_is_accepted_but_retargeting_outside_is_rejected() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let (services, _) = services(temp.path(), 2).await;
+        let root = crate::repository::managed::managed_clone_dir(temp.path(), "team/docs").unwrap();
+        let actual = root.with_file_name("docs-actual");
+        std::fs::rename(&root, &actual).unwrap();
+        symlink(&actual, &root).unwrap();
+        let activated = activate_operational_workspace_inner(&services, temp.path(), ID)
+            .await
+            .unwrap();
+        assert!(activated.docs_connected);
+        assert_eq!(
+            services
+                .local_settings
+                .load_connected_document_workspace()
+                .unwrap()
+                .repository_root,
+            actual.canonicalize().unwrap()
+        );
+        std::fs::remove_file(&root).unwrap();
+        symlink(outside.path(), &root).unwrap();
+        assert!(
+            activate_operational_workspace_inner(&services, temp.path(), ID)
+                .await
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn legacy_edits_cannot_rewrite_a_registered_alias() {
         let temp = tempfile::tempdir().unwrap();

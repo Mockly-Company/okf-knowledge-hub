@@ -18,6 +18,32 @@ function setup(gateway = new FakeWorkspaceManagementGateway()) {
 }
 
 describe("WorkspaceImportDialog", () => {
+  it("can inspect again after closing during a pending lookup and ignores the old result", async () => {
+    const gateway = new FakeWorkspaceManagementGateway();
+    let finishOld!: (preview: RegistrationPreview) => void;
+    gateway.previewImplementation = () => new Promise(done => { finishOld = done; });
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return <><button onClick={() => setOpen(true)}>다시 열기</button><WorkspaceImportDialog open={open} onOpenChange={setOpen} gateway={gateway} onRegistered={() => {}} /></>;
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(await screen.findByRole("button", {name: managementSource.fullName}));
+    await user.click(screen.getByRole("button", {name: "취소"}));
+    gateway.previewImplementation = async () => ({...managementPreview, previewId: "new-preview"});
+    await user.click(screen.getByRole("button", {name: "다시 열기"}));
+    await user.click(await screen.findByRole("button", {name: managementSource.fullName}));
+    expect(await screen.findByRole("button", {name: "등록"})).toBeEnabled();
+    await act(async () => finishOld({...managementPreview, previewId: "old-preview"}));
+    expect(screen.getByRole("button", {name: "등록"})).toBeEnabled();
+    expect(gateway.calls).toContainEqual({action: "cancel", input: "old-preview"});
+  });
+  it("describes its purpose to assistive technology without adding visible instructions", async () => {
+    setup();
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveAccessibleDescription("저장소의 워크스페이스 연결 정보를 확인하고 등록합니다.");
+    expect(document.getElementById(dialog.getAttribute("aria-describedby")!)).toHaveClass("sr-only");
+  });
   it("returns keyboard focus to the opener after cancelling", async () => {
     const gateway = new FakeWorkspaceManagementGateway();
     function Harness() {
