@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { GithubRepositorySummary } from "@/features/workspace-connection/model/protocol";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Dialog, DialogBody, DialogCloseButton, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogBody, DialogCloseButton, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import "./workspace-management.css";
 import {useDialogReturnFocus} from "./useDialogReturnFocus";
 
@@ -149,7 +149,8 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
   const workspace = preview?.lookup.status === "found" ? preview.lookup.workspace : null;
   const filtered = repositories.filter(repository => repository.fullName.toLowerCase().includes(reference.toLowerCase()));
   return <Dialog open={open} onOpenChange={next => next ? onOpenChange(true) : close()}>
-    <DialogContent {...focus} size="wide" aria-describedby={undefined} className="workspace-import-dialog">
+    <DialogContent {...focus} size="wide" className="workspace-import-dialog">
+      <DialogDescription className="sr-only">{replacingWorkspaceId ? "워크스페이스 설정을 가져올 저장소를 확인하고 변경합니다." : preview?.lookup.status === "missing" && onSetup ? "선택한 저장소에 새 워크스페이스를 만듭니다." : "저장소의 워크스페이스 연결 정보를 확인하고 등록합니다."}</DialogDescription>
       <DialogHeader><DialogTitle>{replacingWorkspaceId ? "설정 저장소 변경" : preview?.lookup.status === "missing" && onSetup ? "워크스페이스 만들기" : "워크스페이스 가져오기"}</DialogTitle><DialogCloseButton label="닫기" /></DialogHeader>
       <DialogBody className="workspace-import-body">
         {!preview && <>

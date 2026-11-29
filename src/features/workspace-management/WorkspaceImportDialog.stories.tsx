@@ -5,11 +5,12 @@ import { Button } from "@/components/ui/button";
 import { FakeWorkspaceManagementGateway, managementPreview, managementSource } from "@/test/FakeWorkspaceManagementGateway";
 import { WorkspaceImportDialog } from "./WorkspaceImportDialog";
 
-function ImportPreview({ scenario = "default" }: { scenario?: "default" | "fork" | "failure" }) {
+function ImportPreview({ scenario = "default" }: { scenario?: "default" | "fork" | "failure" | "pending" }) {
   const gateway = useMemo(() => {
     const fake = new FakeWorkspaceManagementGateway();
     if (scenario === "fork") fake.preview = { ...managementPreview, requiresForkConfirmation: true };
     if (scenario === "failure") fake.confirmationFailure = { message: "저장하지 못했어요. 다시 시도해 주세요." };
+    if (scenario === "pending") fake.previewImplementation = () => new Promise(resolve => setTimeout(() => resolve(managementPreview), 5000));
     return fake;
   }, [scenario]);
   const [open, setOpen] = useState(true);
@@ -42,3 +43,4 @@ export const Default: Story = {
 };
 export const Fork: Story = { args: { scenario: "fork" } };
 export const SaveFailure: Story = { args: { scenario: "failure" } };
+export const PendingLookup: Story = { args: { scenario: "pending" } };

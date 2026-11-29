@@ -60,6 +60,19 @@ function AppShellContent({
   const openButtonRef = useRef<HTMLButtonElement>(null);
   const shouldMoveFocus = useRef(false);
 
+  useEffect(() => {
+    const media = window.matchMedia?.("(max-width: 1023px)");
+    if (!media) return;
+    const followViewport = () => {
+      shouldMoveFocus.current = Boolean(
+        document.activeElement?.closest(".app-sidebar, .app-shell__open-sidebar"),
+      );
+      setSidebarOpen(!media.matches);
+    };
+    media.addEventListener?.("change", followViewport);
+    return () => media.removeEventListener?.("change", followViewport);
+  }, []);
+
   const updateSidebar = (isOpen: boolean) => {
     shouldMoveFocus.current = true;
     setSidebarOpen(isOpen);
