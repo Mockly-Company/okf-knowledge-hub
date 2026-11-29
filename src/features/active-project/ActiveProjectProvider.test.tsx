@@ -57,6 +57,25 @@ describe("ActiveProjectProvider", () => {
   beforeEach(() => localStorage.clear());
   afterEach(cleanup);
 
+  it("waits for explicit registered selection and uses the confirmed workspace returned by the backend", async () => {
+    const user = userEvent.setup();
+    const id = "d5b90530-6041-47e3-a348-2bff3642d5fb";
+    const docs = new FakeDocsRepositoryGateway();
+    const listed = { id, title: "Listed name", project: null, docsRepository: { repositoryId: "R_DOCS", fullName: "team/docs" } };
+    docs.listWorkspaces = async () => ({ workspaces: [listed], activeWorkspaceId: null, activeDocsConnected: false, registeredWorkspaceIds: [id] });
+    const select = vi.spyOn(docs, "setActiveWorkspace").mockResolvedValue({ workspace: { ...listed, title: "Confirmed name" }, docsConnected: true });
+    function RegisteredProbe() {
+      const active = useActiveProject();
+      return <><p>available={active.workspaces.length}</p><p>selected={active.activeWorkspaceId ?? "none"} title={active.activeWorkspaceTitle}</p><button onClick={() => void active.selectWorkspace(id)}>Choose registered</button></>;
+    }
+    render(<TestQueryProvider><ActiveProjectProvider projectGateway={FakeProjectBoardGateway.empty()} docsRepositoryGateway={docs}><RegisteredProbe /></ActiveProjectProvider></TestQueryProvider>);
+    await screen.findByText("available=1");
+    expect(select).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Choose registered" }));
+    await screen.findByText(`selected=${id} title=Confirmed name`);
+    expect(localStorage.getItem(LAST_ACTIVE_PROJECT_KEY)).toBe(id);
+  });
+
   it("reports the docs repository returned by the backend", async () => {
     const projects = FakeProjectBoardGateway.empty();
     projects.linkedProjects = [project];

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
+pub use super::workspace_activation::OperationalWorkspaceList;
 use crate::error::{AppError, CommandResult, ErrorCode, RecoveryAction};
 use crate::project_board::ResolvedGithubProject;
 use crate::repository::managed::managed_clone_dir;
@@ -307,6 +308,25 @@ pub(crate) fn switch_current_to_hub_workspace(
     app_data: &Path,
     workspace: &HubWorkspace,
 ) -> CommandResult<bool> {
+    settings.require_legacy_workspace(&workspace.id)?;
+    let connected = switch_current_to_legacy_workspace(settings, app_data, workspace)?;
+    if settings
+        .workspace_registry()
+        .snapshot()?
+        .active_workspace_id
+        .is_some()
+    {
+        settings.workspace_registry().clear_selection()?;
+        settings.invalidate_registered_activation();
+    }
+    Ok(connected)
+}
+
+fn switch_current_to_legacy_workspace(
+    settings: &LocalSettingsService,
+    app_data: &Path,
+    workspace: &HubWorkspace,
+) -> CommandResult<bool> {
     let Some(ref repository) = workspace.docs_repository else {
         settings.clear_current()?;
         return Ok(false);
@@ -346,10 +366,29 @@ pub(crate) fn switch_current_to_hub_workspace(
 pub async fn list_hub_workspaces(
     app: AppHandle,
     state: State<'_, AppServices>,
-) -> CommandResult<HubWorkspaceList> {
+) -> CommandResult<OperationalWorkspaceList> {
     let app_data = app_data_dir(&app)?;
-    let settings = state.local_settings.clone();
-    run_blocking(move || list_hub_workspaces_inner(&settings, &app_data)).await
+    let snapshot = state.local_settings.workspace_registry().snapshot()?;
+    let _access = if snapshot.registrations.is_empty() {
+        None
+    } else {
+        Some(state.acquire_authenticated_command().await?)
+    };
+    let _transition = state.initialization_contexts.lock_mutation().await;
+    if _access.is_none()
+        && !state
+            .local_settings
+            .workspace_registry()
+            .snapshot()?
+            .registrations
+            .is_empty()
+    {
+        return Err(AppError::new(
+            ErrorCode::ReauthenticationRequired,
+            "연결 정보가 변경됐어요. 다시 시도해 주세요.",
+        ));
+    }
+    super::workspace_activation::list_operational_workspaces_inner(&state, &app_data).await
 }
 
 pub(crate) fn list_hub_workspaces_inner(
@@ -384,9 +423,38 @@ pub async fn set_active_hub_workspace(
     workspace_id: String,
 ) -> CommandResult<ActivatedHubWorkspace> {
     let app_data = app_data_dir(&app)?;
-    let settings = state.local_settings.clone();
-    run_blocking(move || set_active_hub_workspace_inner(&settings, &app_data, workspace_id.trim()))
-        .await
+    let _access = if matches!(
+        state
+            .local_settings
+            .workspace_registry()
+            .lookup_id(workspace_id.trim())?,
+        crate::settings::workspace_registry::RegistrationLookup::Registered(_)
+    ) {
+        Some(state.acquire_authenticated_command().await?)
+    } else {
+        None
+    };
+    let _transition = state.initialization_contexts.lock_mutation().await;
+    if _access.is_none()
+        && matches!(
+            state
+                .local_settings
+                .workspace_registry()
+                .lookup_id(workspace_id.trim())?,
+            crate::settings::workspace_registry::RegistrationLookup::Registered(_)
+        )
+    {
+        return Err(AppError::new(
+            ErrorCode::ReauthenticationRequired,
+            "연결 정보가 변경됐어요. 다시 시도해 주세요.",
+        ));
+    }
+    super::workspace_activation::activate_operational_workspace_inner(
+        &state,
+        &app_data,
+        workspace_id.trim(),
+    )
+    .await
 }
 
 pub(crate) fn set_active_hub_workspace_inner(

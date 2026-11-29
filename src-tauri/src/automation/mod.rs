@@ -8,6 +8,8 @@ mod mcp_document_tests;
 mod mcp_documents;
 mod mcp_paging;
 mod mcp_pr;
+#[cfg(test)]
+mod mcp_registered_tests;
 mod mcp_rules;
 mod mcp_sdk;
 mod mcp_sources;
@@ -33,8 +35,8 @@ use crate::automation::context_pack::{
     IssueContextPack, ReadyBoardItem,
 };
 use crate::automation::doc_validator::{
-    update_doc_impl_status, validate_workspace_docs, AutomationDocDetail, AutomationDocEntry,
-    DocImplStatusUpdateResult, DocValidationReport,
+    update_doc_impl_status, AutomationDocDetail, AutomationDocEntry, DocImplStatusUpdateResult,
+    DocValidationReport,
 };
 use crate::commands::code_repositories::resolve_code_repositories_for_workspace;
 use crate::error::{AppError, ErrorCode, RecoveryAction};
@@ -340,13 +342,79 @@ impl AutomationRuntime {
             || env_docs_repo.is_some()
             || env_project_url.is_some();
 
-        let all_hub_workspaces = settings.load_hub_workspaces().unwrap_or_default();
-        let active_hub_workspace_id = settings.load_active_hub_workspace_id().ok().flatten();
         let requested_workspace_id = overrides
             .workspace_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
+
+        use crate::settings::workspace_registry::RegistrationLookup;
+        let registry = settings.workspace_registry();
+        let registered_default = registry
+            .snapshot()?
+            .active_workspace_id
+            .map(|id| id.to_string());
+        let candidate = requested_workspace_id.or(if mcp_explicit_target {
+            None
+        } else {
+            registered_default.as_deref()
+        });
+        if let Some(id) = candidate {
+            match registry.lookup_id(id)? {
+                RegistrationLookup::Registered(entry) => {
+                    // Resolve actual targets per call. Never borrow the current clone,
+                    // legacy Project, or local YAML while bootstrapping a registration.
+                    return Ok(Self {
+                        mcp_workspace_id: entry.workspace_id.to_string(),
+                        mcp_target_fingerprint: String::new(),
+                        mcp_document_roots: None,
+                        mcp_document_scopes: None,
+                        mcp_remote_rules: None,
+                        mcp_projects: vec![],
+                        app_data_dir,
+                        workspace_dir: None,
+                        docs_root_rel: String::new(),
+                        active_project: None,
+                        ai_context: ActiveWorkspaceAiContext {
+                            workspace_title: None,
+                            docs_repository_full_name: None,
+                            project: None,
+                            code_repositories: vec![],
+                            current_user_login: None,
+                            assignees: None,
+                        },
+                        connected_workspaces: vec![],
+                        #[cfg(test)]
+                        test_github: None,
+                    });
+                }
+                RegistrationLookup::Removed => {
+                    return Err(AppError::new(
+                        ErrorCode::WorkspaceMissing,
+                        "해제된 워크스페이스입니다.",
+                    ))
+                }
+                RegistrationLookup::Unregistered => {}
+            }
+        }
+        let all_hub_workspaces = settings
+            // The shared registry above is authoritative and fail-closed.
+            // Malformed optional legacy records must not prevent explicit launches.
+            .load_hub_workspaces()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|workspace| {
+                registry
+                    .lookup_id(&workspace.id)
+                    .map(|lookup| (workspace, lookup))
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter_map(|(workspace, lookup)| {
+                matches!(lookup, RegistrationLookup::Unregistered).then_some(workspace)
+            })
+            .collect::<Vec<_>>();
+        let active_hub_workspace_id = settings.load_active_hub_workspace_id().ok().flatten();
 
         let selected_hub_workspace = if let Some(target_id) = requested_workspace_id {
             let matched = all_hub_workspaces
@@ -363,7 +431,10 @@ impl AutomationRuntime {
                 })?;
             Some(matched)
         } else {
-            settings.load_active_hub_workspace().ok().flatten()
+            all_hub_workspaces
+                .iter()
+                .find(|workspace| Some(&workspace.id) == active_hub_workspace_id.as_ref())
+                .cloned()
         };
 
         let connected_workspaces: Vec<AutomationConnectedWorkspaceSummary> = all_hub_workspaces
@@ -740,14 +811,22 @@ impl AutomationRuntime {
         } else if let Some(config_path) = config_path.filter(|p| p.exists()) {
             let source =
                 fs::read_to_string(config_path).map_err(|e| mcp_sdk::error(e.to_string()))?;
-            let config: WorkspaceConfigV1 =
-                serde_yaml_ng::from_str(&source).map_err(|e| mcp_sdk::error(e.to_string()))?;
+            let config = crate::workspace::model::WorkspaceDocument::parse(&source)?.config;
+            let source = crate::workspace::model::GithubRepositoryRef {
+                id: "local-source".into(),
+                full_name: self
+                    .ai_context
+                    .docs_repository_full_name
+                    .clone()
+                    .unwrap_or_else(|| "local/workspace".into()),
+                extra: Default::default(),
+            };
             config
                 .documents
-                .roots
-                .into_iter()
-                .map(|r| r.path)
-                .collect::<Vec<_>>()
+                .resolved_repositories(&source)
+                .first()
+                .map(|scope| scope.scope_policy().discovery_roots())
+                .unwrap_or_default()
         } else {
             vec![self.docs_root_rel.clone()]
         };
@@ -790,7 +869,8 @@ impl AutomationRuntime {
 
     pub fn validate_docs(&self) -> Result<DocValidationReport, AppError> {
         let root = self.require_workspace_dir()?;
-        validate_workspace_docs(root, &self.docs_root_rel)
+        let scope = self.document_scope(self.ai_context.docs_repository_full_name.as_deref())?;
+        doc_validator::validate_scoped_workspace_docs(root, &scope)
     }
 
     pub fn update_doc_impl_status(
@@ -1465,6 +1545,52 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_launch_survives_corrupt_legacy_settings_without_selecting_other_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonFileSettingsStore::new(dir.path().join("settings.json"));
+        store
+            .write(crate::settings::service::HUB_WORKSPACES_KEY, "broken")
+            .unwrap();
+        let before = fs::read(dir.path().join("settings.json")).unwrap();
+        let runtime = AutomationRuntime::load(&AutomationOverrides {
+            app_data_dir: Some(dir.path().into()),
+            docs_repo: Some("team/explicit".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            runtime.ai_context.docs_repository_full_name.as_deref(),
+            Some("team/explicit")
+        );
+        assert!(runtime.connected_workspaces.is_empty());
+        assert!(AutomationRuntime::load(&AutomationOverrides {
+            app_data_dir: Some(dir.path().into()),
+            workspace_id: Some("missing".into()),
+            ..Default::default()
+        })
+        .is_err());
+        assert_eq!(fs::read(dir.path().join("settings.json")).unwrap(), before);
+    }
+
+    #[test]
+    fn explicit_launch_still_rejects_a_corrupt_authoritative_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonFileSettingsStore::new(dir.path().join("settings.json"));
+        store
+            .write(
+                crate::settings::workspace_registry::WORKSPACE_REGISTRY_KEY,
+                "broken",
+            )
+            .unwrap();
+        assert!(AutomationRuntime::load(&AutomationOverrides {
+            app_data_dir: Some(dir.path().into()),
+            docs_repo: Some("team/explicit".into()),
+            ..Default::default()
+        })
+        .is_err());
+    }
 
     #[test]
     fn cwd_worktree_overrides_managed_clone() {

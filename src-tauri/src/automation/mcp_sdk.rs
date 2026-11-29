@@ -462,8 +462,8 @@ impl ServerHandler for OkHubMcp {
         let result = async {
             validate_tool_args(name, &args, self.advanced)?;
             let catalog=super::mcp_workspace::McpWorkspaceCatalog::new(&self.runtime);
-            if name=="okhub_workspace_list" {return Ok(json!({"items":catalog.list()?,"defaultWorkspaceId":self.runtime.mcp_workspace_id}));}
-            let target=catalog.resolve(args["workspaceId"].as_str(),None)?;
+            if name=="okhub_workspace_list" {return Ok(json!({"items":catalog.list_current().await?,"defaultWorkspaceId":self.runtime.mcp_workspace_id}));}
+            let target=catalog.resolve_current(args["workspaceId"].as_str()).await?;
             let mut runtime=self.runtime.for_mcp_target(&target)?;
             runtime.verify_mcp_repository(&target).await?;
             runtime.hydrate_mcp_remote_config(&target).await?;
@@ -483,6 +483,7 @@ impl ServerHandler for OkHubMcp {
                 if let Some(object)=value.as_object_mut() {
                     object.insert("workspaceId".into(),json!(target.workspace.id));
                     if name=="okhub_get_active_context" {
+                        if let Some(shared)=&target.shared { object.insert("sharedWorkspace".into(),json!(shared)); }
                         object.insert("projects".into(),json!(runtime.mcp_projects));
                         object.insert("defaultProjectId".into(),json!(default_project_id));
                         object.insert("selectedProjectId".into(),json!(runtime.active_project.as_ref().map(|p|&p.id)));
@@ -491,6 +492,7 @@ impl ServerHandler for OkHubMcp {
                 super::mcp_paging::decorate(name,&canonical_args,&mut value)?;
                 return Ok(value);
             }
+            if let Some(shared)=&target.shared { shared.require_writable()?; }
             let _guard = tokio::select! {
                 _ = context.ct.cancelled() => return Err(error("요청이 취소되었습니다.")),
                 guard = self.writes.lock() => guard,
@@ -513,7 +515,8 @@ impl ServerHandler for OkHubMcp {
             };
             if !confirmation_accepted(&response) { return Err(error("승인되지 않아 GitHub를 변경하지 않았습니다.")); }
             if context.ct.is_cancelled() { return Err(error("요청이 취소되었습니다.")); }
-            let fresh_target=catalog.resolve(Some(&target.workspace.id),None)?;
+            let fresh_target=catalog.resolve_current(Some(&target.workspace.id)).await?;
+            if let Some(shared)=&fresh_target.shared { shared.require_writable()?; }
             if fresh_target.fingerprint!=target.fingerprint {return Err(error("확인 후 workspace 연결이 달라졌습니다. 새 변경안을 확인하세요."));}
             let mut fresh_runtime=self.runtime.for_mcp_target(&fresh_target)?;
             fresh_runtime.verify_mcp_repository(&fresh_target).await?;
@@ -535,6 +538,90 @@ impl ServerHandler for OkHubMcp {
 mod tests {
     use super::*;
     use crate::github::automation_test_support::{fixture, Replies};
+
+    #[tokio::test]
+    async fn sdk_registered_context_and_catalog_share_app_registration_without_writes() {
+        use crate::automation::mcp_registered_tests::{replies, setup, yaml, ID};
+        let dir = tempfile::tempdir().unwrap();
+        setup(dir.path()).await;
+        let before = std::fs::read(dir.path().join("settings.json")).unwrap();
+        let mut responses = replies(&yaml());
+        responses.extend(replies(&yaml()));
+        responses.extend(replies(&yaml()));
+        let (github, requests) = fixture(responses);
+        let mut server = OkHubMcp::new(&AutomationOverrides {
+            app_data_dir: Some(dir.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        Arc::get_mut(&mut server.runtime).unwrap().test_github = Some(github);
+        let (server_io, client_io) = tokio::io::duplex(65536);
+        let task = tokio::spawn(async move {
+            server
+                .serve(server_io)
+                .await
+                .unwrap()
+                .waiting()
+                .await
+                .unwrap();
+        });
+        let client = ().serve(client_io).await.unwrap();
+        let catalog = client
+            .call_tool(
+                serde_json::from_value(json!({"name":"okhub_workspace_list","arguments":{}}))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(catalog.is_error, Some(true), "{catalog:?}");
+        let catalog = catalog.structured_content.unwrap();
+        assert_eq!(catalog["defaultWorkspaceId"], ID);
+        assert_eq!(catalog["items"][0]["id"], ID);
+        assert_eq!(
+            catalog["items"][0]["docsRepository"]["fullName"],
+            "team/docs"
+        );
+        for (arguments, selected) in [
+            (json!({"workspaceId":"old-project","projectId":"P1"}), "P1"),
+            (json!({}), "P2"),
+        ] {
+            let result = client
+                .call_tool(
+                    serde_json::from_value(
+                        json!({"name":"okhub_get_active_context","arguments":arguments}),
+                    )
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_ne!(result.is_error, Some(true), "{result:?}");
+            let result = result.structured_content.unwrap();
+            assert_eq!(result["workspaceId"], ID);
+            assert_eq!(result["selectedProjectId"], selected);
+            assert_eq!(
+                result["sharedWorkspace"]["workspace"]["sourceRepository"]["fullName"],
+                "team/source"
+            );
+            assert_eq!(
+                result["sharedWorkspace"]["workspace"]["provenance"]["commit"],
+                "a".repeat(40)
+            );
+        }
+        client.cancel().await.unwrap();
+        task.await.unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("settings.json")).unwrap(),
+            before
+        );
+        assert!(requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, body)| body.is_none()
+                || body.as_ref().is_some_and(|body| body["query"]
+                    .as_str()
+                    .is_some_and(|query| !query.contains("mutation")))));
+    }
 
     #[test]
     fn confirmation_keeps_actual_changes_but_not_internal_evidence() {

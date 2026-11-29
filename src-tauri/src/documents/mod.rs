@@ -16,3 +16,5 @@ pub mod drafts;
 
 #[cfg(test)]
 mod performance_tests;
+#[cfg(test)]
+mod policy_tests;

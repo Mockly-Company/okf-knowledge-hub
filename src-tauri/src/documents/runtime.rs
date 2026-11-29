@@ -13,7 +13,7 @@ pub use super::collection::DocumentRepositoryWorkspace;
 use super::contract::{
     DocumentCatalog, DocumentEvent, DocumentSessionSnapshot, IndexStatus, SearchResponse,
 };
-use super::discovery::discover_documents_with_exclusions;
+use super::discovery::discover_documents_with_policy;
 use super::indexer::BodyReadCoordinator;
 use super::reconcile::{ReconcileDecision, ReconcileGate};
 use super::watcher::{
@@ -22,12 +22,14 @@ use super::watcher::{
 
 #[derive(Debug, Clone)]
 pub struct DocumentWorkspace {
+    pub scope_policy: Option<crate::workspace::model::DocumentScopePolicy>,
     pub workspace_id: Uuid,
     pub repository_root: PathBuf,
     pub document_roots: Vec<String>,
     pub excluded_paths: Vec<String>,
     pub additional_repositories: Vec<DocumentRepositoryWorkspace>,
     pub source_config: Option<(PathBuf, String)>,
+    pub(crate) registered_guard: Option<crate::settings::service::RegisteredDocumentGuard>,
     pub cache_path: PathBuf,
 }
 
@@ -72,16 +74,18 @@ pub struct FileSystemDocumentSource;
 impl DocumentSource for FileSystemDocumentSource {
     fn discover(&self, workspace: &DocumentWorkspace) -> Result<DocumentCatalog, AppError> {
         workspace.ensure_current_configuration()?;
-        let mut catalog = discover_documents_with_exclusions(
+        let mut catalog = discover_documents_with_policy(
             &workspace.repository_root,
             &workspace.document_roots,
             &workspace.excluded_paths,
+            workspace.scope_policy.clone(),
         )?;
         for repository in &workspace.additional_repositories {
-            let mut additional = discover_documents_with_exclusions(
+            let mut additional = discover_documents_with_policy(
                 &repository.repository_root,
                 &repository.document_roots,
                 &repository.excluded_paths,
+                repository.scope_policy.clone(),
             )?;
             let prefix = format!("repo:{}/", repository.full_name);
             for summary in &mut additional.documents {
@@ -971,7 +975,10 @@ impl DocumentRuntime {
             .map_err(cache_error)?;
         let mut cached = cache.cached_summaries().map_err(cache_error)?;
         let warm_start = !cached.is_empty();
-        if !workspace.excluded_paths.is_empty() || !workspace.additional_repositories.is_empty() {
+        if workspace.scope_policy.is_some()
+            || !workspace.excluded_paths.is_empty()
+            || !workspace.additional_repositories.is_empty()
+        {
             cached.retain(|summary| workspace.allows_cached_path(&summary.path));
         }
         let catalog = if warm_start {
@@ -1242,6 +1249,7 @@ mod tests {
         workspace
             .additional_repositories
             .push(super::DocumentRepositoryWorkspace {
+                scope_policy: None,
                 full_name: "team/secondary".into(),
                 repository_root: secondary,
                 document_roots: vec!["docs".into()],
@@ -3715,12 +3723,14 @@ mod tests {
         let repository_root = temp.path().join("repository");
         std::fs::create_dir_all(repository_root.join("docs")).unwrap();
         DocumentWorkspace {
+            scope_policy: None,
             workspace_id: Uuid::parse_str("9f9e8ac7-cf5a-4f83-b716-0b52e69fb9d6").unwrap(),
             repository_root,
             document_roots: vec!["docs".to_owned()],
             excluded_paths: Vec::new(),
             additional_repositories: Vec::new(),
             source_config: None,
+            registered_guard: None,
             cache_path: temp.path().join("search.sqlite3"),
         }
     }

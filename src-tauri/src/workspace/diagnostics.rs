@@ -16,6 +16,9 @@ impl From<ValidationDiagnostic> for WorkspaceDiagnostic {
     fn from(item: ValidationDiagnostic) -> Self {
         Self {
             code: match item.code {
+                ValidationDiagnosticCode::DocumentRulesInvalid => {
+                    WorkspaceDiagnosticCode::WorkspaceStructureInvalid
+                }
                 ValidationDiagnosticCode::DocumentExclusionInvalid => {
                     WorkspaceDiagnosticCode::DocumentExclusionInvalid
                 }
@@ -77,6 +80,15 @@ impl From<&WorkspaceConfigV1> for WorkspaceSummary {
                 .roots
                 .iter()
                 .map(|root| root.path.clone())
+                .chain(
+                    config
+                        .documents
+                        .repositories
+                        .first()
+                        .filter(|_| config.documents.roots.is_empty())
+                        .into_iter()
+                        .flat_map(|scope| scope.scope_policy().discovery_roots()),
+                )
                 .collect(),
             repository_count: config.repositories.len(),
         }

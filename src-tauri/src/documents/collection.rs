@@ -9,6 +9,7 @@ use crate::error::{AppError, ErrorCode};
 
 #[derive(Debug, Clone)]
 pub struct DocumentRepositoryWorkspace {
+    pub scope_policy: Option<crate::workspace::model::DocumentScopePolicy>,
     pub full_name: String,
     pub repository_root: PathBuf,
     pub document_roots: Vec<String>,
@@ -17,6 +18,7 @@ pub struct DocumentRepositoryWorkspace {
 
 #[derive(Debug, Clone)]
 pub struct ResolvedDocumentPath {
+    pub scope_policy: Option<crate::workspace::model::DocumentScopePolicy>,
     pub repository_root: PathBuf,
     pub document_roots: Vec<String>,
     pub excluded_paths: Vec<String>,
@@ -26,6 +28,14 @@ pub struct ResolvedDocumentPath {
 
 impl ResolvedDocumentPath {
     pub fn excludes(&self, path: &str) -> bool {
+        if crate::workspace::model::document_scopes::credential_path(path) {
+            return true;
+        }
+        // v1 issued rename history may precede the current root; retain its
+        // exclusion-only guard. v2 uses its explicit complete rule policy.
+        if let Some(policy) = self.scope_policy.as_ref().filter(|policy| policy.is_v2()) {
+            return !policy.allows_path(path);
+        }
         use crate::workspace::model::document_scopes::{normalized_path, within};
         let Some(path) = normalized_path(path) else {
             return true;
@@ -36,10 +46,11 @@ impl ResolvedDocumentPath {
     }
 
     pub fn reader(&self) -> Result<DocumentReader, AppError> {
-        DocumentReader::with_exclusions(
+        DocumentReader::with_policy(
             &self.repository_root,
             &self.document_roots,
             &self.excluded_paths,
+            self.scope_policy.clone(),
         )
     }
 
@@ -54,6 +65,9 @@ impl ResolvedDocumentPath {
 
 impl DocumentWorkspace {
     pub fn ensure_current_configuration(&self) -> Result<(), AppError> {
+        if let Some(guard) = &self.registered_guard {
+            guard.ensure_current()?;
+        }
         if let Some((path, fingerprint)) = &self.source_config {
             let current = std::fs::read(path)
                 .ok()
@@ -71,11 +85,13 @@ impl DocumentWorkspace {
     pub(crate) fn scope_fingerprint(&self) -> String {
         use sha2::{Digest, Sha256};
         let definition = format!(
-            "{:?}|{:?}|{:?}|{:?}",
+            "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             self.repository_root,
             self.document_roots,
             self.excluded_paths,
-            self.additional_repositories
+            self.additional_repositories,
+            self.registered_guard,
+            self.scope_policy
         );
         format!("{:x}", Sha256::digest(definition.as_bytes()))
     }
@@ -86,6 +102,7 @@ impl DocumentWorkspace {
                 let prefix = format!("repo:{}/", repository.full_name);
                 if let Some(relative) = path.strip_prefix(&prefix) {
                     return Ok(ResolvedDocumentPath {
+                        scope_policy: repository.scope_policy.clone(),
                         repository_root: repository.repository_root.clone(),
                         document_roots: repository.document_roots.clone(),
                         excluded_paths: repository.excluded_paths.clone(),
@@ -100,6 +117,7 @@ impl DocumentWorkspace {
             ));
         }
         Ok(ResolvedDocumentPath {
+            scope_policy: self.scope_policy.clone(),
             repository_root: self.repository_root.clone(),
             document_roots: self.document_roots.clone(),
             excluded_paths: self.excluded_paths.clone(),

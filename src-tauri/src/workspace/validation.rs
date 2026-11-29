@@ -12,6 +12,7 @@ pub enum WorkspaceDiagnosticCode {
     DocumentRootEmpty,
     DocumentRootOutsideRepository,
     DocumentExclusionInvalid,
+    DocumentRulesInvalid,
     DocumentRepositoryInvalid,
     DuplicateDocumentRepository,
     DuplicateRepositoryKey,
@@ -31,6 +32,7 @@ pub struct WorkspaceDiagnostic {
 
 pub fn validate_workspace(config: &WorkspaceConfigV1) -> Vec<WorkspaceDiagnostic> {
     let mut diagnostics = Vec::new();
+    validate_folder_contract(config, &mut diagnostics);
 
     if config.workspace.id.get_version() != Some(Version::Random)
         || config.workspace.id.get_variant() != Variant::RFC4122
@@ -99,7 +101,7 @@ pub fn validate_workspace(config: &WorkspaceConfigV1) -> Vec<WorkspaceDiagnostic
                 "문서 저장소는 중복으로 연결할 수 없습니다.",
             ));
         }
-        if repository.roots.is_empty() {
+        if config.schema_version == 1 && repository.roots.is_empty() {
             diagnostics.push(diagnostic(
                 WorkspaceDiagnosticCode::DocumentRootsMissing,
                 format!("{base}.roots"),
@@ -184,6 +186,87 @@ pub fn validate_workspace(config: &WorkspaceConfigV1) -> Vec<WorkspaceDiagnostic
     }
 
     diagnostics
+}
+
+fn validate_folder_contract(
+    config: &WorkspaceConfigV1,
+    diagnostics: &mut Vec<WorkspaceDiagnostic>,
+) {
+    use crate::workspace::model::document_scopes::normalized_path;
+    use crate::workspace::model::FolderScopeAction;
+    let mut invalid = |path: String, message: &str| {
+        diagnostics.push(diagnostic(
+            WorkspaceDiagnosticCode::DocumentRulesInvalid,
+            path,
+            message,
+        ))
+    };
+    if !matches!(config.schema_version, 1 | 2) {
+        invalid(
+            "schema_version".into(),
+            "지원하지 않는 폴더 규칙 버전입니다.",
+        );
+    }
+    if config.documents.extra.contains_key("rules") {
+        invalid(
+            "documents.rules".into(),
+            "rules는 documents.repositories의 각 저장소 안에 지정해야 합니다.",
+        );
+    }
+    if config.schema_version == 2
+        && (config.documents.repository.is_some() || !config.documents.roots.is_empty())
+    {
+        invalid(
+            "documents".into(),
+            "v2는 documents.repositories[].rules만 사용하며 기존 roots 형식과 혼합할 수 없습니다.",
+        );
+    }
+    for (index, repository) in config.documents.repositories.iter().enumerate() {
+        let base = format!("documents.repositories[{index}]");
+        if config.schema_version == 1 {
+            if repository.rules.is_some() {
+                invalid(
+                    format!("{base}.rules"),
+                    "rules는 schema_version: 2에서만 사용할 수 있습니다.",
+                );
+            }
+            continue;
+        }
+        if !repository.roots.is_empty() {
+            invalid(
+                format!("{base}.roots"),
+                "v2에서는 roots와 rules를 혼합할 수 없습니다.",
+            );
+        }
+        let Some(rules) = &repository.rules else {
+            invalid(
+                format!("{base}.rules"),
+                "v2 문서 저장소에는 rules가 필요합니다.",
+            );
+            continue;
+        };
+        if !rules
+            .iter()
+            .any(|rule| rule.action == FolderScopeAction::Include)
+        {
+            invalid(
+                format!("{base}.rules"),
+                "하나 이상의 include 규칙이 필요합니다.",
+            );
+        }
+        let mut seen = HashSet::new();
+        for (rule_index, rule) in rules.iter().enumerate() {
+            let path = format!("{base}.rules[{rule_index}].path");
+            match normalized_path(&rule.path) {
+                None => invalid(path, "규칙 경로는 저장소 내부의 상대 경로여야 합니다."),
+                Some(normalized) => {
+                    if !seen.insert(normalized) {
+                        invalid(path, "같은 폴더에 중복되거나 충돌하는 규칙이 있습니다.");
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn validate_document_roots(

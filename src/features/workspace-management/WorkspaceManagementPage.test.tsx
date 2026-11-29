@@ -1,0 +1,75 @@
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FakeWorkspaceManagementGateway, managementDefinition, managementSource } from "@/test/FakeWorkspaceManagementGateway";
+import type { ManagedWorkspaceRead } from "./model";
+import { WorkspaceManagementPage } from "./WorkspaceManagementPage";
+
+afterEach(cleanup);
+describe("WorkspaceManagementPage", () => {
+  it("shows the real list and reads a selected workspace without repeated render requests", async () => {
+    const gateway = new FakeWorkspaceManagementGateway();
+    const user = userEvent.setup();
+    const ui = render(<WorkspaceManagementPage gateway={gateway} />);
+    await user.click(await screen.findByRole("button", { name: "Example workspace" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Example workspace" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "연결된 저장소" })).toBeVisible();
+    expect(screen.getByText("문서")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "저장소에서 가져오기" })).not.toBeInTheDocument();
+    ui.rerender(<WorkspaceManagementPage gateway={gateway} />);
+    expect(gateway.calls.filter(call => call.action === "read")).toHaveLength(1);
+    expect(gateway.calls.filter(call => call.action === "workspaces")).toHaveLength(1);
+  });
+
+  it("refreshes only the selected workspace and distinguishes stale information", async () => {
+    const gateway = new FakeWorkspaceManagementGateway();
+    const user = userEvent.setup();
+    render(<WorkspaceManagementPage gateway={gateway} />);
+    await user.click(await screen.findByRole("button", { name: "Example workspace" }));
+    await screen.findByRole("heading", { level: 1, name: "Example workspace" });
+    if (gateway.readResult.status !== "live") throw new Error("fixture must be live");
+    gateway.readResult = { status: "stale", detail: gateway.readResult.detail, error: { code: "github_network_error", message: "네트워크를 확인해 주세요.", recovery: "retry", details: {} } };
+    await user.click(screen.getByRole("button", { name: "새로고침" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("네트워크를 확인해 주세요.");
+    expect(screen.getByText("마지막 확인한 정보예요.")).toBeVisible();
+    expect(screen.getByRole("heading", { level: 1, name: "Example workspace" })).toBeVisible();
+    expect(gateway.calls.filter(call => call.action === "read")).toHaveLength(2);
+    expect(gateway.calls.filter(call => call.action === "workspaces")).toHaveLength(1);
+  });
+
+  it("does not turn a list failure into an empty workspace list", async () => {
+    const gateway = new FakeWorkspaceManagementGateway();
+    gateway.listWorkspaces = async () => { throw { message: "워크스페이스를 읽지 못했어요." }; };
+    render(<WorkspaceManagementPage gateway={gateway} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("워크스페이스를 읽지 못했어요.");
+    expect(screen.queryByText("등록된 워크스페이스가 없어요.")).not.toBeInTheDocument();
+  });
+
+  it("ignores a late detail response after returning to the list", async () => {
+    const gateway = new FakeWorkspaceManagementGateway();
+    let resolve!: (result: ManagedWorkspaceRead) => void;
+    gateway.readImplementation = () => new Promise(done => { resolve = done; });
+    const user = userEvent.setup();
+    render(<WorkspaceManagementPage gateway={gateway} />);
+    await user.click(await screen.findByRole("button", { name: "Example workspace" }));
+    await user.click(screen.getByRole("button", { name: "Workspaces" }));
+    await act(async () => resolve({ status: "unavailable", source: managementSource, error: { code: "github_permission_denied", message: "이전 요청의 오류", recovery: null, details: {} } }));
+    expect(screen.getByRole("heading", { level: 1, name: "Workspaces" })).toBeVisible();
+    expect(screen.queryByText("이전 요청의 오류")).not.toBeInTheDocument();
+  });
+
+  it("registers from the list then reloads it without changing the active work context", async () => {
+    const gateway = new FakeWorkspaceManagementGateway();
+    gateway.workspaces = { workspaces: [], legacyError: null };
+    const user = userEvent.setup();
+    const onRegistrationChange = vi.fn();
+    render(<WorkspaceManagementPage gateway={gateway} onRegistrationChange={onRegistrationChange} />);
+    await screen.findByText("등록된 워크스페이스가 없어요.");
+    await user.click(screen.getByRole("button", { name: "저장소에서 가져오기" }));
+    await user.click(await screen.findByRole("button", { name: managementSource.fullName }));
+    await user.click(await screen.findByRole("button", { name: "등록" }));
+    expect(await screen.findByRole("button", { name: managementDefinition.name })).toBeVisible();
+    await waitFor(() => expect(gateway.calls.filter(call => call.action === "workspaces")).toHaveLength(2));
+    expect(onRegistrationChange).toHaveBeenCalledTimes(1);
+  });
+});

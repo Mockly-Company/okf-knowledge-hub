@@ -62,7 +62,10 @@ pub struct ResolvedSharedWorkspace {
     /// Complete scopes for new consumers; singular fields above mirror the first scope.
     pub document_repositories: Vec<DocumentRepository>,
     pub code_repositories: Vec<LinkedRepository>,
+    pub assignees: Option<super::model::WorkspaceAssignees>,
     pub projects: Vec<GithubProjectRef>,
+    /// Live display metadata, deliberately excluded from connection fingerprints.
+    pub project_titles: std::collections::BTreeMap<String, String>,
     pub default_project_id: Option<String>,
     pub provenance: WorkspaceProvenance,
     pub config_fingerprint: String,

@@ -19,6 +19,7 @@ import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGa
 import { SettingsPage } from "./SettingsPage";
 import type { BuildInfoGateway } from "@/features/build-info/BuildInfoGateway";
 import { TestQueryProvider } from "@/test/queryTestUtils";
+import { FakeWorkspaceManagementGateway } from "@/test/FakeWorkspaceManagementGateway";
 
 // 이 파일의 모든 렌더는 QueryClient를 제공한다.
 function render(ui: ReactElement, options?: RenderOptions): RenderResult {
@@ -43,6 +44,18 @@ const buildInfoGateway: BuildInfoGateway = {
 afterEach(cleanup);
 
 describe("SettingsPage", () => {
+
+  it("opens Workspaces as its page title while preserving the other settings categories", async () => {
+    const user = userEvent.setup();
+    render(<PreferencesProvider repository={new FakePreferencesRepository()}><SettingsPage workspaceManagementGateway={new FakeWorkspaceManagementGateway()} /></PreferencesProvider>);
+    await user.click(screen.getByRole("button", { name: "Workspaces" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Workspaces" })).toBeVisible();
+    expect(screen.queryByRole("heading", { level: 1, name: "Settings" })).not.toBeInTheDocument();
+    for (const name of ["외부 연결", "작업 방식", "화면", "AI 연동", "앱 정보"]) expect(screen.getByRole("button", { name })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Example workspace" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "화면" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  });
 
   it("uses the approved page and section hierarchy", async () => {
     render(

@@ -65,18 +65,18 @@ pub(super) fn inspect(repository_path: &Path) -> Result<WorkspaceInspection, App
     };
 
     match schema_version(&value) {
-        Some(version) if version > 1 => {
+        Some(version) if version > 2 => {
             return Ok(WorkspaceInspection::UnsupportedVersion {
                 found_version: version,
             });
         }
-        Some(1) => {}
+        Some(1 | 2) => {}
         _ => {
             return Ok(WorkspaceInspection::Invalid {
                 diagnostics: vec![diagnostic(
                     WorkspaceDiagnosticCode::SchemaVersionInvalid,
                     "schema_version",
-                    "schema_version은 정수 1이어야 합니다.",
+                    "schema_version은 정수 1 또는 2여야 합니다.",
                 )],
             });
         }

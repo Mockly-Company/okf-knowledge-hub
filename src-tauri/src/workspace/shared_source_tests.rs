@@ -5,6 +5,66 @@ use serde_json::{json, Value};
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+#[tokio::test]
+async fn v2_rules_reach_shared_context_without_flattening() {
+    let text = "schema_version: 2\nworkspace: {id: d5b90530-6041-47e3-a348-2bff3642d5fb, name: Team}\ndocuments:\n  repositories:\n    - repository: {id: R_SOURCE, full_name: team/source}\n      rules:\n        - {path: docs, action: include}\n        - {path: docs/private, action: exclude}\n        - {path: docs/private/public, action: include}\n";
+    let (github, requests) = fixture(replies(text, SHA));
+    let workspace = found(
+        resolve_shared_workspace(&github, &source(), None)
+            .await
+            .unwrap(),
+    );
+    assert!(workspace.document_repositories[0].includes_path("docs/private/public/a.md"));
+    assert!(!workspace.document_repositories[0].includes_path("docs/private/a.md"));
+    assert_eq!(workspace.document_roots, ["docs", "docs/private/public"]);
+    let changed = text.replace("docs/private/public", "docs/private/other");
+    let (other, _) = fixture(replies(&changed, SHA));
+    let other = found(
+        resolve_shared_workspace(&other, &source(), None)
+            .await
+            .unwrap(),
+    );
+    assert_ne!(workspace.target_fingerprint, other.target_fingerprint);
+    assert!(requests
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(_, body)| body.is_none()));
+}
+
+#[tokio::test]
+async fn project_display_titles_are_verified_metadata_not_connection_changes() {
+    let text = yaml("Team")
+        + "github:\n  project: {id: P1, owner: team, number: 1, scope: organization}\n";
+    let lookup = |title: &str| {
+        let mut r = replies(&text, SHA);
+        r.push((
+            "/graphql",
+            json!({"data":{"organization":{"projectV2":{"id":"P1","title":title}}}}),
+        ));
+        fixture(r).0
+    };
+    let first = found(
+        resolve_shared_workspace(&lookup("Product board"), &source(), None)
+            .await
+            .unwrap(),
+    );
+    let renamed = found(
+        resolve_shared_workspace(&lookup("Renamed board"), &source(), None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        serde_json::to_value(&first).unwrap()["projectTitles"]["P1"],
+        "Product board"
+    );
+    assert_eq!(
+        serde_json::to_value(&renamed).unwrap()["projectTitles"]["P1"],
+        "Renamed board"
+    );
+    assert_eq!(first.target_fingerprint, renamed.target_fingerprint);
+    assert_eq!(first.config_fingerprint, renamed.config_fingerprint);
+}
 fn source() -> WorkspaceSourceRef {
     WorkspaceSourceRef {
         repository_id: "R_SOURCE".into(),

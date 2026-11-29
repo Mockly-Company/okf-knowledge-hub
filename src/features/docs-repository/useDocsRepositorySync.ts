@@ -15,7 +15,8 @@ export const docsPullKey = ["docsRepository", "pull"] as const;
 
 /** 시작할 때, 프로젝트를 바꿀 때, 그리고 5분마다 문서 저장소를 최신으로 받는다. */
 export function useDocsRepositorySync(gateway: DocsRepositoryGateway): void {
-  const activeProjectId = useOptionalActiveProject()?.activeProjectId ?? null;
+  const active = useOptionalActiveProject();
+  const workspaceKey = active?.activeWorkspaceId ?? active?.activeProjectId ?? null;
   const { refresh } = useDocuments();
   const queryClient = useQueryClient();
 
@@ -50,5 +51,5 @@ export function useDocsRepositorySync(gateway: DocsRepositoryGateway): void {
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [activeProjectId, gateway, queryClient, refresh]);
+  }, [workspaceKey, gateway, queryClient, refresh]);
 }

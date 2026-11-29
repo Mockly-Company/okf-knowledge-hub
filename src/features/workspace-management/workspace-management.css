@@ -1,0 +1,99 @@
+.workspace-import-dialog {
+  height: min(640px, calc(100dvh - 3rem));
+  gap: var(--space-5);
+}
+
+.workspace-import-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.workspace-import-workspace-name {
+  margin: 0;
+  font-size: var(--font-group-size);
+  line-height: var(--font-group-line);
+  font-weight: var(--font-weight-control);
+}
+
+.workspace-import-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: var(--space-4);
+  row-gap: var(--space-3);
+  margin: 0;
+}
+
+.workspace-management,
+.workspace-management-detail {
+  display: grid;
+  align-content: start;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.workspace-management-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+  color: var(--color-text-muted);
+}
+
+.workspace-management-breadcrumb button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--color-primary-text);
+  cursor: pointer;
+}
+
+.workspace-management-checked {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  color: var(--color-text-muted);
+}
+
+.workspace-management-rows {
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspace-management-row,
+.workspace-management-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: calc(var(--control-height) + var(--space-4) + 1px);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.workspace-management-row:last-child,
+.workspace-management-list-row:last-child {
+  border-bottom: 0;
+}
+
+.workspace-management-identity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-weight: var(--font-weight-body);
+}
+
+.workspace-management-identity > span:not(.truncate) {
+  flex-shrink: 0;
+}
+
+.workspace-management-list-button {
+  min-width: 0;
+  width: 100%;
+  justify-content: flex-start;
+  padding-inline: 0;
+  font-weight: var(--font-weight-body);
+}

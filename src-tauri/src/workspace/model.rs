@@ -350,13 +350,36 @@ pub struct DocumentRoot {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DocumentRepository {
     pub repository: GithubRepositoryRef,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roots: Vec<DocumentRoot>,
+    /// Version 2 only. None and an explicitly empty list are distinct for validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<FolderScopeRule>>,
     #[serde(flatten)]
     pub extra: IndexMap<String, Value>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderScopeAction {
+    Include,
+    Exclude,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FolderScopeRule {
+    pub path: String,
+    pub action: FolderScopeAction,
+    #[serde(flatten)]
+    pub extra: IndexMap<String, Value>,
+}
+
+#[path = "folder_contract.rs"]
+mod folder_contract;
+
 #[path = "document_scopes.rs"]
 pub(crate) mod document_scopes;
+pub use document_scopes::DocumentScopePolicy;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LinkedRepository {
@@ -516,6 +539,21 @@ pub struct WorkspaceDocument {
 
 impl WorkspaceDocument {
     pub fn parse(source: &str) -> Result<Self, AppError> {
+        Self::parse_supported(source, 2)
+    }
+
+    /// Explicit opt-in for schema editing, never an operational access decision.
+    pub fn parse_for_editing(source: &str) -> Result<Self, AppError> {
+        let document = Self::parse_supported(source, 2)?;
+        if let Some(error) =
+            crate::workspace::validation::validate_workspace(&document.config).first()
+        {
+            return Err(invalid_workspace_error(&error.message).with_detail("path", &error.path));
+        }
+        Ok(document)
+    }
+
+    fn parse_supported(source: &str, maximum_version: u64) -> Result<Self, AppError> {
         let probe: Value = serde_yaml_ng::from_str(source)
             .map_err(|error| invalid_workspace_error(error.to_string()))?;
         let schema_version = probe
@@ -523,7 +561,7 @@ impl WorkspaceDocument {
             .and_then(Value::as_u64)
             .ok_or_else(|| invalid_workspace_error("schema_version은 정수여야 합니다."))?;
 
-        if schema_version > 1 {
+        if schema_version > maximum_version {
             return Err(AppError::new(
                 ErrorCode::WorkspaceVersionUnsupported,
                 "이 OkHub 버전은 이 워크스페이스 스키마를 지원하지 않습니다.",
@@ -531,15 +569,26 @@ impl WorkspaceDocument {
             .with_detail("foundVersion", schema_version.to_string()));
         }
 
-        if schema_version != 1 {
+        if schema_version == 0 {
             return Err(invalid_workspace_error(format!(
                 "지원하지 않는 워크스페이스 스키마 버전입니다: {}",
                 schema_version
             )));
         }
 
-        let config = serde_yaml_ng::from_str(source)
+        folder_contract::validate_shape(&probe, schema_version)?;
+        let config: WorkspaceConfigV1 = serde_yaml_ng::from_str(source)
             .map_err(|error| invalid_workspace_error(error.to_string()))?;
+        // Reject version-incompatible rules even for readers which validate later.
+        if let Some(problem) = crate::workspace::validation::validate_workspace(&config)
+            .into_iter()
+            .find(|item| {
+                item.code
+                    == crate::workspace::validation::WorkspaceDiagnosticCode::DocumentRulesInvalid
+            })
+        {
+            return Err(invalid_workspace_error(problem.message).with_detail("path", problem.path));
+        }
         Ok(Self { config })
     }
 
@@ -663,10 +712,10 @@ mod tests {
 
     #[test]
     fn reports_a_newer_schema_without_deserializing_it_as_v1() {
-        let error = WorkspaceDocument::parse("schema_version: 2\n").unwrap_err();
+        let error = WorkspaceDocument::parse("schema_version: 3\n").unwrap_err();
 
         assert_eq!(error.code, ErrorCode::WorkspaceVersionUnsupported);
-        assert_eq!(error.details["foundVersion"], "2");
+        assert_eq!(error.details["foundVersion"], "3");
     }
 
     #[test]

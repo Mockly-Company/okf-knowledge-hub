@@ -29,6 +29,7 @@ export interface HubWorkspaceList {
   workspaces: HubWorkspace[];
   activeWorkspaceId: string | null;
   activeDocsConnected: boolean;
+  registeredWorkspaceIds?: string[];
 }
 
 export interface ActivatedHubWorkspace {

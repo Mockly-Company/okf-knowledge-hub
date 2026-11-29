@@ -315,11 +315,11 @@ fn partial_workspace_still_reports_feasible_document_reference_diagnostics() {
 
 #[test]
 fn newer_workspace_version_has_a_distinct_inspection_state() {
-    let directory = workspace_with("schema_version: 2\nworkspace: {}\n");
+    let directory = workspace_with("schema_version: 3\nworkspace: {}\n");
 
     assert_eq!(
         WorkspaceService::inspect(directory.path()).unwrap(),
-        WorkspaceInspection::UnsupportedVersion { found_version: 2 }
+        WorkspaceInspection::UnsupportedVersion { found_version: 3 }
     );
 }
 

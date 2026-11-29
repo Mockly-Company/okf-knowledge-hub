@@ -39,6 +39,7 @@ export const hubWorkspaceQueryKey = ["hubWorkspaces", "list"] as const;
 export interface ActiveProjectContextValue {
   /** 통합 워크스페이스 목록 (`Project + 문서 저장소` 및 `문서 저장소 단독` 모두 포함). */
   workspaces: HubWorkspace[];
+  registeredWorkspaceIds?: string[];
   activeWorkspace: HubWorkspace | null;
   activeWorkspaceId: string | null;
   activeWorkspaceTitle: string;
@@ -213,6 +214,8 @@ export function ActiveProjectProvider({
   const workspacesQuery = useQuery({
     queryKey: hubWorkspaceQueryKey,
     enabled: hasWorkspaceGateway,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     queryFn: async (): Promise<HubWorkspaceList> => {
       try {
         return await docsRepositoryGateway!.listWorkspaces!();
@@ -338,6 +341,7 @@ export function ActiveProjectProvider({
         workspaces: nextWorkspaces,
         activeWorkspaceId: nextActiveId,
         activeDocsConnected: nextActiveDocsConnected,
+        registeredWorkspaceIds: prev?.registeredWorkspaceIds,
       });
       void queryClient.invalidateQueries({ queryKey: hubWorkspaceQueryKey });
     },
@@ -369,6 +373,7 @@ export function ActiveProjectProvider({
       workspaceId: string;
       missing: boolean;
       docsRepository: DocsRepositoryRef | null;
+      workspace?: HubWorkspace;
     }> => {
       if (hasWorkspaceGateway && docsRepositoryGateway?.setActiveWorkspace) {
         const activated =
@@ -377,6 +382,7 @@ export function ActiveProjectProvider({
           workspaceId: activated.workspace.id,
           missing: !activated.docsConnected,
           docsRepository: activated.workspace.docsRepository,
+          workspace: activated.workspace,
         };
       }
       const standalone = legacyStandaloneWorkspaces.find(
@@ -396,7 +402,7 @@ export function ActiveProjectProvider({
         docsRepository: result.docsRepository,
       };
     },
-    onSuccess: ({ workspaceId, missing, docsRepository }) => {
+    onSuccess: ({ workspaceId, missing, docsRepository, workspace }) => {
       userClearedRef.current = false;
       activeWorkspaceIdRef.current = workspaceId;
       setActiveWorkspaceId(workspaceId);
@@ -415,6 +421,7 @@ export function ActiveProjectProvider({
             prev
               ? {
                   ...prev,
+                  workspaces: workspace ? prev.workspaces.map(item => item.id === workspace.id ? workspace : item) : prev.workspaces,
                   activeWorkspaceId: workspaceId,
                   activeDocsConnected: !missing,
                 }
@@ -936,7 +943,14 @@ export function ActiveProjectProvider({
       return;
     }
 
-    const fallbackId = snapshot.activeWorkspaceId ?? listed[0].id;
+    const fallbackId = snapshot.activeWorkspaceId ?? listed.find(item => !snapshot.registeredWorkspaceIds?.includes(item.id))?.id;
+    if (!fallbackId) {
+      activeWorkspaceIdRef.current = null;
+      setActiveWorkspaceId(null);
+      forgetLastActiveProjectId();
+      setDocsMissing(false);
+      return;
+    }
     if (snapshot.activeWorkspaceId === fallbackId) {
       setActiveWorkspaceId(fallbackId);
       rememberLastActiveProjectId(fallbackId);
@@ -1045,6 +1059,7 @@ export function ActiveProjectProvider({
   const value = useMemo<ActiveProjectContextValue>(
     () => ({
       workspaces,
+      registeredWorkspaceIds: workspacesQuery.data?.registeredWorkspaceIds,
       activeWorkspace,
       activeWorkspaceId: effectiveActiveWorkspaceId,
       activeWorkspaceTitle,
@@ -1072,6 +1087,7 @@ export function ActiveProjectProvider({
     }),
     [
       workspaces,
+      workspacesQuery.data?.registeredWorkspaceIds,
       activeWorkspace,
       effectiveActiveWorkspaceId,
       activeWorkspaceTitle,

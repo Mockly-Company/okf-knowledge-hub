@@ -16,8 +16,13 @@ import { AiSettingsPanel } from "@/features/ai/AiSettingsPanel";
 import type { AiGateway } from "@/features/ai/AiGateway";
 import { CodeRepositoriesPanel } from "@/features/code-repositories/CodeRepositoriesPanel";
 import type { CodeRepositoriesGateway } from "@/features/code-repositories/CodeRepositoriesGateway";
+import { WorkspaceManagementPage } from "@/features/workspace-management/WorkspaceManagementPage";
+import type { WorkspaceManagementGateway } from "@/features/workspace-management/WorkspaceManagementGateway";
+import { TauriWorkspaceManagementGateway } from "@/infrastructure/workspace-management/TauriWorkspaceManagementGateway";
+import { useOptionalActiveProject } from "@/features/active-project/ActiveProjectProvider";
 
 const settingsCategories = [
+  "Workspaces",
   "외부 연결",
   "작업 방식",
   "화면",
@@ -31,6 +36,7 @@ function resolveSettingsCategory(value: string | null): string {
     return "화면";
   }
   const key = value.trim().toLowerCase();
+  if (key === "workspaces") return "Workspaces";
   if (
     key === "external" ||
     key === "external-connection" ||
@@ -68,6 +74,8 @@ function resolveSettingsCategory(value: string | null): string {
 
 function categoryToParam(category: string): string {
   switch (category) {
+    case "Workspaces":
+      return "workspaces";
     case "외부 연결":
       return "external";
     case "작업 방식":
@@ -118,11 +126,13 @@ const options: Array<{
 ];
 
 const defaultBuildInfoGateway = createBuildInfoGateway();
+const defaultWorkspaceManagementGateway = new TauriWorkspaceManagementGateway();
 
 interface SettingsPageProps {
   buildInfoGateway?: BuildInfoGateway;
   aiGateway?: AiGateway;
   codeRepositoriesGateway?: CodeRepositoriesGateway;
+  workspaceManagementGateway?: WorkspaceManagementGateway;
 }
 
 export function SettingsPage(props: SettingsPageProps) {
@@ -185,6 +195,7 @@ function SettingsPageView({
   buildInfoGateway = defaultBuildInfoGateway,
   aiGateway,
   codeRepositoriesGateway,
+  workspaceManagementGateway = defaultWorkspaceManagementGateway,
   activeCategory,
   onSelectCategory,
 }: SettingsPageProps & {
@@ -192,18 +203,19 @@ function SettingsPageView({
   onSelectCategory: (category: string) => void;
 }) {
   const { displayDensity, isLoading, setDisplayDensity } = usePreferences();
+  const activeProject = useOptionalActiveProject();
 
   return (
     <section
       className="min-h-full bg-[var(--color-surface)] px-[var(--page-padding-inline)] pt-[var(--page-block-start)] pb-[var(--space-10)]"
       aria-labelledby="settings-title"
     >
-      <PageHeader
+      {activeCategory !== "Workspaces" && <PageHeader
         titleId="settings-title"
         title="Settings"
         description="워크스페이스와 앱 환경을 관리합니다."
-      />
-      <div className="mt-[var(--space-8)] grid max-w-[1120px] gap-[var(--space-8)] md:grid-cols-[180px_1fr]">
+      />}
+      <div className={cn("grid max-w-[1120px] gap-[var(--space-8)] md:grid-cols-[180px_1fr]", activeCategory !== "Workspaces" && "mt-[var(--space-8)]")}>
         <aside aria-labelledby="settings-categories-title">
           <h2 id="settings-categories-title" className="sr-only">
             설정 카테고리
@@ -228,7 +240,9 @@ function SettingsPageView({
             ))}
           </ul>
         </aside>
-        {activeCategory === "외부 연결" ? (
+        {activeCategory === "Workspaces" ? (
+          <WorkspaceManagementPage gateway={workspaceManagementGateway} titleId="settings-title" onRegistrationChange={() => activeProject?.listLinkedProjects()} />
+        ) : activeCategory === "외부 연결" ? (
           <GitHubAccountPanel />
         ) : activeCategory === "화면" ? (
         <div>

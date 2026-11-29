@@ -19,6 +19,8 @@ use super::frontmatter::parse_document;
 const MAX_ASSET_BYTES: u64 = 10 * 1024 * 1024;
 
 pub struct DocumentReader {
+    configured_repository_root: PathBuf,
+    scope_policy: Option<crate::workspace::model::DocumentScopePolicy>,
     repository_root: PathBuf,
     document_roots: Vec<PathBuf>,
     excluded_paths: Vec<PathBuf>,
@@ -34,6 +36,16 @@ impl DocumentReader {
         document_roots: &[String],
         exclusions: &[String],
     ) -> Result<Self, AppError> {
+        Self::with_policy(repository_root, document_roots, exclusions, None)
+    }
+
+    pub fn with_policy(
+        repository_root: &Path,
+        document_roots: &[String],
+        exclusions: &[String],
+        scope_policy: Option<crate::workspace::model::DocumentScopePolicy>,
+    ) -> Result<Self, AppError> {
+        let configured_repository_root = repository_root.to_path_buf();
         let repository_root = repository_root
             .canonicalize()
             .map_err(|error| path_error(repository_root, error.to_string()))?;
@@ -78,6 +90,8 @@ impl DocumentReader {
             }
         }
         Ok(Self {
+            configured_repository_root,
+            scope_policy,
             repository_root,
             document_roots: canonical_roots,
             excluded_paths,
@@ -98,6 +112,44 @@ impl DocumentReader {
         let Ok(repository_root) = self.repository_root.canonicalize() else {
             return false;
         };
+        if self.scope_policy.is_some()
+            && [path, canonical.as_path()].iter().any(|candidate| {
+                candidate
+                    .strip_prefix(&repository_root)
+                    .or_else(|_| candidate.strip_prefix(&self.configured_repository_root))
+                    .ok()
+                    .is_none_or(|relative| {
+                        crate::workspace::model::document_scopes::credential_path(
+                            &relative.to_string_lossy(),
+                        )
+                    })
+            })
+        {
+            return false;
+        }
+        if let Some(policy) = self.scope_policy.as_ref().filter(|policy| policy.is_v2()) {
+            let allowed = |candidate: &Path| {
+                candidate
+                    .strip_prefix(&repository_root)
+                    .or_else(|_| candidate.strip_prefix(&self.configured_repository_root))
+                    .ok()
+                    .is_some_and(|relative| {
+                        let relative = if relative.as_os_str().is_empty() {
+                            ".".into()
+                        } else {
+                            relative.to_string_lossy().replace('\\', "/")
+                        };
+                        if canonical.is_dir() {
+                            policy.may_traverse(&relative)
+                        } else {
+                            policy.allows_path(&relative)
+                        }
+                    })
+            };
+            if !allowed(path) || !allowed(&canonical) {
+                return false;
+            }
+        }
         canonical.starts_with(&repository_root)
             && !self
                 .excluded_paths
@@ -230,7 +282,9 @@ impl DocumentReader {
             return (None, HtmlSyncStatus::NotApplicable);
         }
         let Some((canonical, metadata)) =
-            resolve_companion_html(&canonical_root, &canonical_markdown)
+            resolve_companion_html_with_scope(&canonical_root, &canonical_markdown, |path| {
+                self.allows_path(path)
+            })
         else {
             return (None, HtmlSyncStatus::Missing);
         };
@@ -245,7 +299,10 @@ impl DocumentReader {
         };
         let html_modified_ms = modified_at_unix_ms(&metadata);
         let inlined_css = self.inline_local_stylesheets(&canonical_root, &canonical, &raw_html);
-        let html = inline_local_images(&canonical_root, &canonical, &inlined_css);
+        let html =
+            inline_local_images_with_scope(&canonical_root, &canonical, &inlined_css, |path| {
+                self.allows_path(path)
+            });
         // Allow 5s tolerance for git checkout/fast-forward mtime jitter.
         let sync_status = if html_modified_ms.saturating_add(5_000) >= markdown_modified_ms {
             HtmlSyncStatus::InSync
@@ -293,7 +350,12 @@ const MAX_INLINED_IMAGES: usize = 16;
 const MAX_TOTAL_INLINED_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_PREVIEW_SCAN_BYTES: usize = 16 * 1024;
 
-pub(crate) fn inline_local_images(canonical_root: &Path, html_path: &Path, html: &str) -> String {
+fn inline_local_images_with_scope(
+    canonical_root: &Path,
+    html_path: &Path,
+    html: &str,
+    allows: impl Fn(&Path) -> bool,
+) -> String {
     let Some(parent_dir) = html_path.parent() else {
         return html.to_owned();
     };
@@ -330,6 +392,8 @@ pub(crate) fn inline_local_images(canonical_root: &Path, html_path: &Path, html:
                         if let Ok(canonical_img) = candidate.canonicalize() {
                             if canonical_img.starts_with(canonical_root)
                                 && !is_git_path(canonical_root, &canonical_img)
+                                && allows(&candidate)
+                                && allows(&canonical_img)
                             {
                                 if let Ok(metadata) = fs::metadata(&canonical_img) {
                                     if metadata.is_file()
@@ -874,14 +938,28 @@ pub(crate) fn sort_companion_html_candidates(
     });
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_companion_html(
     repository_root: &Path,
     markdown_path: &Path,
 ) -> Option<(PathBuf, fs::Metadata)> {
+    resolve_companion_html_with_scope(repository_root, markdown_path, |_| true)
+}
+
+pub(crate) fn resolve_companion_html_with_scope(
+    repository_root: &Path,
+    markdown_path: &Path,
+    allows: impl Fn(&Path) -> bool,
+) -> Option<(PathBuf, fs::Metadata)> {
     let canonical_root = repository_root.canonicalize().ok()?;
-    if let Some(found) =
-        validate_companion_html_path(&canonical_root, &markdown_path.with_extension("html"))
-    {
+    let validate = |candidate: &Path| {
+        if !allows(candidate) {
+            return None;
+        }
+        validate_companion_html_path(&canonical_root, candidate)
+            .filter(|(canonical, _)| allows(canonical))
+    };
+    if let Some(found) = validate(&markdown_path.with_extension("html")) {
         return Some(found);
     }
     let parent = markdown_path.parent()?;
@@ -899,7 +977,7 @@ pub(crate) fn resolve_companion_html(
     sort_companion_html_candidates(&mut candidates, Some(stem));
     candidates
         .into_iter()
-        .find_map(|candidate| validate_companion_html_path(&canonical_root, &candidate))
+        .find_map(|candidate| validate(&candidate))
 }
 
 pub(crate) fn normalize_portable_doc_path(path: &str) -> String {
@@ -1633,6 +1711,8 @@ mod tests {
         );
 
         let uncanonical_reader = DocumentReader {
+            configured_repository_root: repo_alias.clone(),
+            scope_policy: None,
             repository_root: repo_alias.clone(),
             document_roots: vec![repo_real.join("docs")],
             excluded_paths: Vec::new(),

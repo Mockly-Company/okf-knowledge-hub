@@ -52,10 +52,25 @@ export function AppShell({
       !currentDocsQuery.isPending &&
       !currentDocsQuery.isError,
   );
-  const [isSidebarOpen, setSidebarOpen] = useState(true);
+  const [isSidebarOpen, setSidebarOpen] = useState(
+    () => !window.matchMedia?.("(max-width: 1023px)").matches,
+  );
   const collapseButtonRef = useRef<HTMLButtonElement>(null);
   const openButtonRef = useRef<HTMLButtonElement>(null);
   const shouldMoveFocus = useRef(false);
+
+  useEffect(() => {
+    const media = window.matchMedia?.("(max-width: 1023px)");
+    if (!media) return;
+    const followViewport = () => {
+      shouldMoveFocus.current = Boolean(
+        document.activeElement?.closest(".app-sidebar, .app-shell__open-sidebar, [data-sidebar-workspace-menu]"),
+      );
+      setSidebarOpen(!media.matches);
+    };
+    media.addEventListener?.("change", followViewport);
+    return () => media.removeEventListener?.("change", followViewport);
+  }, []);
 
   const updateSidebar = (isOpen: boolean) => {
     shouldMoveFocus.current = true;
@@ -83,15 +98,17 @@ export function AppShell({
 
   return (
     <div className="app-shell">
-      {isSidebarOpen ? (
+      <div style={{ display: isSidebarOpen ? "contents" : "none" }}>
         <AppSidebar
+          visible={isSidebarOpen}
           collapseButtonRef={collapseButtonRef}
           onCollapse={() => updateSidebar(false)}
           docsRepositoryGateway={docsRepositoryGateway}
           repositoryGateway={repositoryGateway}
           aiGateway={aiGateway}
         />
-      ) : (
+      </div>
+      {!isSidebarOpen && (
         <div className="app-shell__open-sidebar">
           <IconButton
             ref={openButtonRef}

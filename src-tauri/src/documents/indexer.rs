@@ -407,12 +407,14 @@ mod tests {
         });
         let temp = TempDir::new().unwrap();
         let workspace = DocumentWorkspace {
+            scope_policy: None,
             workspace_id: uuid::Uuid::new_v4(),
             repository_root: temp.path().join("repository"),
             document_roots: vec!["docs".to_owned()],
             excluded_paths: Vec::new(),
             additional_repositories: Vec::new(),
             source_config: None,
+            registered_guard: None,
             cache_path: temp.path().join("search.sqlite3"),
         };
         let documents = (0..6)
@@ -454,12 +456,14 @@ mod tests {
         });
         let temp = TempDir::new().unwrap();
         let workspace = DocumentWorkspace {
+            scope_policy: None,
             workspace_id: uuid::Uuid::new_v4(),
             repository_root: temp.path().join("repository"),
             document_roots: vec!["docs".to_owned()],
             excluded_paths: Vec::new(),
             additional_repositories: Vec::new(),
             source_config: None,
+            registered_guard: None,
             cache_path: temp.path().join("search.sqlite3"),
         };
         let first_documents = (0..8)
@@ -526,12 +530,14 @@ mod tests {
         });
         let temp = TempDir::new().unwrap();
         let workspace = DocumentWorkspace {
+            scope_policy: None,
             workspace_id: uuid::Uuid::new_v4(),
             repository_root: temp.path().join("repository"),
             document_roots: vec!["docs".to_owned()],
             excluded_paths: Vec::new(),
             additional_repositories: Vec::new(),
             source_config: None,
+            registered_guard: None,
             cache_path: temp.path().join("search.sqlite3"),
         };
         let documents = (0..100)
@@ -707,12 +713,14 @@ mod tests {
     fn workspace() -> DocumentWorkspace {
         let temp = TempDir::new().unwrap();
         DocumentWorkspace {
+            scope_policy: None,
             workspace_id: uuid::Uuid::new_v4(),
             repository_root: temp.path().join("repository"),
             document_roots: vec!["docs".to_owned()],
             excluded_paths: Vec::new(),
             additional_repositories: Vec::new(),
             source_config: None,
+            registered_guard: None,
             cache_path: temp.path().join("search.sqlite3"),
         }
     }

@@ -1,0 +1,24 @@
+schema_version: 2
+workspace:
+  id: d5b90530-6041-47e3-a348-2bff3642d5fb
+  name: Folder rules contract
+documents:
+  repositories:
+    - repository: {id: R_DOCS, full_name: team/docs}
+      rules:
+        - {path: docs, action: include, custom_rule: preserved}
+        - {path: docs/private, action: exclude}
+        - {path: docs/private/public, action: include}
+        - {path: docs/private/public/secret, action: exclude}
+      custom_repo: preserved
+    - repository: {id: R_API, full_name: team/api}
+      rules:
+        - {path: specs, action: include}
+repositories:
+  - key: app
+    label: App
+    github: {id: R_APP, full_name: team/app}
+    roles: [frontend, backend]
+assignees:
+  frontend: alice
+custom_workspace: {keep: true}
