@@ -3453,6 +3453,117 @@ mod tests {
         .unwrap();
     }
 
+    fn retained_operation_checkpoint(
+        name: &'static str,
+        reached: mpsc::UnboundedSender<&'static str>,
+        budget: Duration,
+    ) -> (impl FnOnce() + Send + 'static, std::sync::mpsc::Sender<()>) {
+        let (release, released) = std::sync::mpsc::channel();
+        let checkpoint = move || {
+            // Completion hooks are synchronous. Hand the worker back to Tokio
+            // before waiting, and never leave a test thread blocked indefinitely.
+            tokio::task::block_in_place(|| {
+                reached
+                    .send(name)
+                    .expect("retained-operation driver dropped");
+                released.recv_timeout(budget).unwrap_or_else(|error| {
+                    panic!("retained operation {name} was not released: {error}")
+                });
+            });
+        };
+        (checkpoint, release)
+    }
+
+    async fn wait_for_retained_operations(
+        reached: &mut mpsc::UnboundedReceiver<&'static str>,
+        expected: &[&'static str],
+        budget: Duration,
+    ) -> Result<(), String> {
+        let mut pending: std::collections::BTreeSet<_> = expected.iter().copied().collect();
+        let deadline = tokio::time::Instant::now() + budget;
+        while !pending.is_empty() {
+            match tokio::time::timeout_at(deadline, reached.recv()).await {
+                Ok(Some(name)) if pending.remove(name) => {}
+                Ok(Some(name)) => return Err(format!("unexpected retained operation: {name}")),
+                Ok(None) => {
+                    return Err(format!(
+                        "retained-operation channel closed; missing: {pending:?}"
+                    ))
+                }
+                Err(_) => {
+                    return Err(format!(
+                        "timed out waiting for retained operations: {pending:?}"
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn retained_operation_checkpoint_keeps_the_single_worker_available() {
+        let (reached, mut arrivals) = mpsc::unbounded_channel();
+        let (checkpoint, release) =
+            retained_operation_checkpoint("read", reached, Duration::from_secs(2));
+        let operation = tokio::spawn(async move {
+            checkpoint();
+        });
+        wait_for_retained_operations(&mut arrivals, &["read"], Duration::from_secs(1))
+            .await
+            .unwrap();
+        let other_task = tokio::spawn(async { 42 });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), other_task)
+                .await
+                .unwrap()
+                .unwrap(),
+            42
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), operation)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn retained_operation_wait_reports_the_missing_operation_instead_of_hanging() {
+        let (reached, mut arrivals) = mpsc::unbounded_channel();
+        reached.send("search").unwrap();
+        let error = wait_for_retained_operations(
+            &mut arrivals,
+            &["search", "read"],
+            Duration::from_millis(20),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("timed out"));
+        assert!(error.contains("read"));
+        assert!(!error.contains("search"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn retained_operation_checkpoint_reports_a_missing_release() {
+        let (reached, mut arrivals) = mpsc::unbounded_channel();
+        let (checkpoint, release) =
+            retained_operation_checkpoint("version", reached, Duration::from_millis(20));
+        let operation = tokio::spawn(async move {
+            checkpoint();
+        });
+        wait_for_retained_operations(&mut arrivals, &["version"], Duration::from_secs(1))
+            .await
+            .unwrap();
+        let failure = tokio::time::timeout(Duration::from_secs(1), operation)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(failure.is_panic());
+        let message = *failure.into_panic().downcast::<String>().unwrap();
+        assert!(message.contains("version"));
+        assert!(message.contains("not released"));
+        drop(release);
+    }
+
     fn read_request_id() -> String {
         Uuid::new_v4().to_string()
     }
@@ -4200,26 +4311,43 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn same_uuid_replacement_wins_over_every_retained_operation_error() {
         let fixture = DocumentServicesFixture::new();
         let session_id = Uuid::new_v4();
-        start_document_session_inner(&fixture.services, session_id)
-            .await
-            .unwrap();
-        fixture
-            .services
-            .document_runtime
-            .stop_session(session_id)
-            .await
-            .unwrap();
+        let budget = Duration::from_secs(10);
+        tokio::time::timeout(
+            budget,
+            start_document_session_inner(&fixture.services, session_id),
+        )
+        .await
+        .expect("initial document session startup timed out")
+        .unwrap();
+        tokio::time::timeout(
+            budget,
+            fixture.services.document_runtime.stop_session(session_id),
+        )
+        .await
+        .expect("initial runtime shutdown timed out")
+        .unwrap();
 
-        let reached = Arc::new(Barrier::new(6));
-        let release = Arc::new(Barrier::new(6));
+        // A checkpoint can arrive before the driver waits for the remaining
+        // arrivals, stops the stale session, and starts its replacement. Cover
+        // those three phase budgets plus scheduling margin, still bounded.
+        let release_budget = budget * 4;
+        let (reached, mut arrivals) = mpsc::unbounded_channel();
+        let (search_checkpoint, search_release) =
+            retained_operation_checkpoint("search", reached.clone(), release_budget);
+        let (read_checkpoint, read_release) =
+            retained_operation_checkpoint("read", reached.clone(), release_budget);
+        let (asset_checkpoint, asset_release) =
+            retained_operation_checkpoint("asset", reached.clone(), release_budget);
+        let (history_checkpoint, history_release) =
+            retained_operation_checkpoint("history", reached.clone(), release_budget);
+        let (version_checkpoint, version_release) =
+            retained_operation_checkpoint("version", reached, release_budget);
         let search = {
             let services = fixture.services.clone();
-            let reached = reached.clone();
-            let release = release.clone();
             tokio::spawn(async move {
                 search_documents_with_completion_hook(
                     &services,
@@ -4227,72 +4355,52 @@ mod tests {
                     Uuid::new_v4(),
                     "api".into(),
                     20,
-                    move || {
-                        reached.wait();
-                        release.wait();
-                    },
+                    search_checkpoint,
                 )
                 .await
             })
         };
         let read = {
             let services = fixture.services.clone();
-            let reached = reached.clone();
-            let release = release.clone();
             tokio::spawn(async move {
                 read_document_with_completion_hook(
                     &services,
                     session_id,
                     read_request_id(),
                     "docs/missing.md".into(),
-                    move || {
-                        reached.wait();
-                        release.wait();
-                    },
+                    read_checkpoint,
                 )
                 .await
             })
         };
         let asset = {
             let services = fixture.services.clone();
-            let reached = reached.clone();
-            let release = release.clone();
             tokio::spawn(async move {
                 read_document_asset_with_completion_hook(
                     &services,
                     session_id,
                     "docs/missing.md".into(),
                     "missing.png".into(),
-                    move || {
-                        reached.wait();
-                        release.wait();
-                    },
+                    asset_checkpoint,
                 )
                 .await
             })
         };
         let history = {
             let services = fixture.services.clone();
-            let reached = reached.clone();
-            let release = release.clone();
             tokio::spawn(async move {
                 list_document_history_with_completion_hook(
                     &services,
                     session_id,
                     "docs/missing.md".into(),
                     None,
-                    move || {
-                        reached.wait();
-                        release.wait();
-                    },
+                    history_checkpoint,
                 )
                 .await
             })
         };
         let version = {
             let services = fixture.services.clone();
-            let reached = reached.clone();
-            let release = release.clone();
             tokio::spawn(async move {
                 read_document_version_with_completion_hook(
                     &services,
@@ -4300,40 +4408,74 @@ mod tests {
                     read_request_id(),
                     "0000000000000000000000000000000000000000".into(),
                     "docs/missing.md".into(),
-                    move || {
-                        reached.wait();
-                        release.wait();
-                    },
+                    version_checkpoint,
                 )
                 .await
             })
         };
 
-        wait_at(reached).await;
+        wait_for_retained_operations(
+            &mut arrivals,
+            &["search", "read", "asset", "history", "version"],
+            budget,
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            stop_document_session_inner(&fixture.services, session_id)
-                .await
-                .unwrap_err()
-                .code,
+            tokio::time::timeout(
+                budget,
+                stop_document_session_inner(&fixture.services, session_id)
+            )
+            .await
+            .expect("stale session shutdown timed out")
+            .unwrap_err()
+            .code,
             ErrorCode::DocumentSessionStale
         );
-        start_document_session_inner(&fixture.services, session_id)
-            .await
-            .unwrap();
-        wait_at(release).await;
-
-        for error in [
-            search.await.unwrap().unwrap_err(),
-            read.await.unwrap().unwrap_err(),
-            asset.await.unwrap().unwrap_err(),
-            history.await.unwrap().unwrap_err(),
-            version.await.unwrap().unwrap_err(),
+        tokio::time::timeout(
+            budget,
+            start_document_session_inner(&fixture.services, session_id),
+        )
+        .await
+        .expect("replacement session startup timed out")
+        .unwrap();
+        for (name, release) in [
+            ("search", search_release),
+            ("read", read_release),
+            ("asset", asset_release),
+            ("history", history_release),
+            ("version", version_release),
         ] {
-            assert_eq!(error.code, ErrorCode::DocumentSessionStale);
+            release
+                .send(())
+                .unwrap_or_else(|_| panic!("retained operation {name} exited before release"));
         }
-        stop_document_session_inner(&fixture.services, session_id)
-            .await
-            .unwrap();
+
+        macro_rules! assert_stale {
+            ($name:literal, $operation:expr) => {
+                assert_eq!(
+                    tokio::time::timeout(budget, $operation)
+                        .await
+                        .expect(concat!($name, " completion timed out"))
+                        .unwrap()
+                        .unwrap_err()
+                        .code,
+                    ErrorCode::DocumentSessionStale
+                );
+            };
+        }
+        assert_stale!("search", search);
+        assert_stale!("read", read);
+        assert_stale!("asset", asset);
+        assert_stale!("history", history);
+        assert_stale!("version", version);
+        tokio::time::timeout(
+            budget,
+            stop_document_session_inner(&fixture.services, session_id),
+        )
+        .await
+        .expect("replacement session cleanup timed out")
+        .unwrap();
     }
 
     #[tokio::test]
