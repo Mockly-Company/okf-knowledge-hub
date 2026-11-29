@@ -37,6 +37,8 @@ describe("WorkspaceImportDialog", () => {
     await act(async () => finishOld({...managementPreview, previewId: "old-preview"}));
     expect(screen.getByRole("button", {name: "등록"})).toBeEnabled();
     expect(gateway.calls).toContainEqual({action: "cancel", input: "old-preview"});
+    await user.click(screen.getByRole("button", {name: "등록"}));
+    expect(gateway.calls.find(call => call.action === "confirm")?.input).toMatchObject({previewId: "new-preview"});
   });
   it("describes its purpose to assistive technology without adding visible instructions", async () => {
     setup();
