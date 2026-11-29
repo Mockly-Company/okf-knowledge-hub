@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeAiGateway } from "@/test/FakeAiGateway";
@@ -41,6 +41,24 @@ afterEach(() => {
 });
 
 describe("App", () => {
+  it("keeps routing alive and replaces the displayed account after signing in as another user", async () => {
+    const gateway = FakeWorkspaceConnectionGateway.connected();
+    const user = userEvent.setup();
+    render(<App workspaceGateway={gateway} documentsGateway={new FakeDocumentsGateway()} preferencesRepository={new FakePreferencesRepository()} />);
+    await user.click(await screen.findByRole("link", {name: "Settings"}));
+    await user.click(screen.getByRole("button", {name: "외부 연결"}));
+    await user.click(await screen.findByRole("button", {name: "로그아웃"}));
+    await user.click(screen.getByRole("button", {name: "GitHub에서 로그아웃"}));
+    await user.click(await screen.findByRole("button", {name: "GitHub 다시 로그인"}));
+    const requestId = gateway.calls.find(call => call.method === "beginGithubAuth")!.args[0] as string;
+    await act(async () => gateway.emitAuth({status: "authenticated", requestId, user: {id: 99, login: "second-user", avatarUrl: "https://example.test/second-avatar.png"}}));
+    expect((await screen.findAllByText("@second-user")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("@hyeeun")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("link", {name: "Documents"}));
+    expect(await screen.findByRole("heading", {name: "Documents"})).toBeVisible();
+    expect(await screen.findByRole("main", {name: "OkHub"})).toBeVisible();
+    expect(screen.getByText("@second-user")).toBeVisible();
+  });
   it("renders the OkHub application landmark", async () => {
     render(
       <App
