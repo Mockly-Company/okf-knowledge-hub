@@ -255,28 +255,52 @@ mod tests {
 
     #[test]
     fn mixed_formats_and_unknown_actions_are_rejected() {
-        for yaml in [
-            V2.replace("      rules:", "      roots: [{path: docs}]\n      rules:"),
-            V2.replace("documents:\n", "documents:\n  roots: [{path: docs}]\n"),
-            V2.replace("action: include", "action: allow"),
-            V2.replace("      rules:", "      rules: wrong\n      ignored:"),
+        for fixture in [
+            V2.replace("\r\n", "\n"),
+            V2.replace("\r\n", "\n").replace('\n', "\r\n"),
         ] {
-            assert!(
-                WorkspaceDocument::parse_for_editing(&yaml).is_err(),
-                "{yaml}"
-            );
+            for yaml in [
+                fixture.replace("      rules:", "      roots: [{path: docs}]\n      rules:"),
+                fixture.replace("documents:", "documents:\n  roots: [{path: docs}]"),
+                fixture.replace("action: include", "action: allow"),
+                fixture.replace("      rules:", "      rules: wrong\n      ignored:"),
+            ] {
+                assert!(
+                    WorkspaceDocument::parse_for_editing(&yaml).is_err(),
+                    "{yaml}"
+                );
+            }
         }
     }
 
     #[test]
     fn empty_legacy_fields_are_still_mixed_formats() {
-        for yaml in [
-            V2.replace("      rules:", "      roots: []\n      rules:"),
-            V2.replace("documents:\n", "documents:\n  roots: []\n"),
-            V2.replace("documents:\n", "documents:\n  repository: null\n"),
+        for fixture in [
+            V2.replace("\r\n", "\n"),
+            V2.replace("\r\n", "\n").replace('\n', "\r\n"),
         ] {
-            assert!(WorkspaceDocument::parse_for_editing(&yaml).is_err());
+            for yaml in [
+                fixture.replace("      rules:", "      roots: []\n      rules:"),
+                fixture.replace("documents:", "documents:\n  roots: []"),
+                fixture.replace("documents:", "documents:\n  repository: null"),
+            ] {
+                assert!(WorkspaceDocument::parse_for_editing(&yaml).is_err());
+            }
         }
+    }
+
+    #[test]
+    fn schema_contract_preserves_access_for_lf_and_crlf_documents() {
+        let unix = V2.replace("\r\n", "\n");
+        let windows = unix.replace('\n', "\r\n");
+        let expected = WorkspaceDocument::parse_for_editing(&unix).unwrap();
+        assert_eq!(
+            WorkspaceDocument::parse_for_editing(&windows).unwrap(),
+            expected
+        );
+        assert!(expected.config.documents.repositories[0]
+            .includes_path("docs/private/public/readme.md"));
+        assert!(!expected.config.documents.repositories[0].includes_path("docs/private/secret.md"));
     }
 
     #[test]
