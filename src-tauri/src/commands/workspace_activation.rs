@@ -445,7 +445,10 @@ pub(crate) mod tests {
             actual.canonicalize().unwrap()
         );
         std::fs::remove_file(&root).unwrap();
-        symlink(outside.path(), &root).unwrap();
+        clone_repo(outside.path(), "team/docs", "docs");
+        let outside_root =
+            crate::repository::managed::managed_clone_dir(outside.path(), "team/docs").unwrap();
+        symlink(&outside_root, &root).unwrap();
         assert!(
             activate_operational_workspace_inner(&services, temp.path(), ID)
                 .await
