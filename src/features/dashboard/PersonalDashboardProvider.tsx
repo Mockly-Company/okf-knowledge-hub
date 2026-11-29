@@ -74,7 +74,8 @@ export function PersonalDashboardProvider({
   const activeProject = useOptionalActiveProject();
   const connection = useOptionalWorkspaceConnection();
   const [assigneeFilter, setAssigneeFilter] = useState<string | null>(null);
-  const [isBackgroundSyncing, setIsBackgroundSyncing] = useState(false);
+  const [backgroundSyncCount, setBackgroundSyncCount] = useState(0);
+  const [completedLoginVersion, setCompletedLoginVersion] = useState(0);
   const pendingSyncByKeyRef = useRef<
     Map<
       string,
@@ -109,6 +110,7 @@ export function PersonalDashboardProvider({
       personalDashboardKeys.view(assigneeFilter, workspacesKey, viewerLogin),
     [assigneeFilter, viewerLogin, workspacesKey],
   );
+  const currentScopeKey = `${authSessionVersion}::${workspacesKey}::${viewerLogin ?? "__anon__"}`;
 
   const query = useQuery<PersonalDashboardResult>({
     queryKey,
@@ -141,40 +143,22 @@ export function PersonalDashboardProvider({
       const retryWorkspaceId = pending?.retryWorkspaceId ?? null;
       const rawFilter = typeof currentKey[2] === "string" ? currentKey[2] : "__me__";
       const resolvedFilter = rawFilter === "__me__" ? null : rawFilter;
-      const currentWorkspacesKey =
-        typeof currentKey[3] === "string" ? currentKey[3] : "";
-      const currentViewerLogin =
-        typeof currentKey[4] === "string" ? currentKey[4] : "__anon__";
-      const currentScopeKey = `${authSessionVersion}::${currentWorkspacesKey}::${currentViewerLogin}`;
-      const isFirstFetchForScope =
-        lastBoardInvalidatedScopeRef.current !== currentScopeKey;
 
-      if (forceSync) {
-        setIsBackgroundSyncing(true);
-      }
-      try {
-        const result = await gateway.getPersonalDashboard({
-          assigneeFilter: resolvedFilter,
-          forceSync,
-          retryWorkspaceId,
-        });
-        lastSyncedAtMsRef.current = Date.now();
-        // 백엔드가 보드 캐시를 갱신할 수 있는 조회(세션 첫 로드·전체 동기화·워크스페이스 재시도)
-        // 직후에는 Board 화면 쿼리도 무효화해 화면 간 불일치를 없앤다.
-        if (forceSync || retryWorkspaceId !== null || isFirstFetchForScope) {
-          lastBoardInvalidatedScopeRef.current = currentScopeKey;
-          void queryClient.invalidateQueries({
-            queryKey: projectBoardKeys.boards,
-          });
-        }
-        return result;
-      } finally {
-        if (forceSync) {
-          setIsBackgroundSyncing(false);
-        }
-      }
+      return gateway.getPersonalDashboard({
+        assigneeFilter: resolvedFilter,
+        forceSync,
+        retryWorkspaceId,
+      });
     },
   });
+
+  const isBackgroundSyncing =
+    backgroundSyncCount > 0 ||
+    (enabled &&
+      query.isFetching &&
+      authSessionOrigin === "login" &&
+      authSessionVersion > 0 &&
+      completedLoginVersion !== authSessionVersion);
 
   useEffect(() => {
     if (!enabled) {
@@ -183,6 +167,36 @@ export function PersonalDashboardProvider({
       lastBoardInvalidatedScopeRef.current = null;
     }
   }, [enabled]);
+
+  useEffect(() => {
+    if (!enabled || query.dataUpdatedAt === 0) {
+      return;
+    }
+    lastSyncedAtMsRef.current = query.dataUpdatedAt;
+    if (
+      authSessionOrigin === "login" &&
+      authSessionVersion > 0 &&
+      completedLoginVersion !== authSessionVersion
+    ) {
+      setCompletedLoginVersion(authSessionVersion);
+    }
+    // 백엔드가 보드 캐시를 갱신할 수 있는 조회(세션 첫 로드) 직후에는
+    // Board 화면 쿼리도 무효화해 화면 간 불일치를 없앤다.
+    if (lastBoardInvalidatedScopeRef.current !== currentScopeKey) {
+      lastBoardInvalidatedScopeRef.current = currentScopeKey;
+      void queryClient.invalidateQueries({
+        queryKey: projectBoardKeys.boards,
+      });
+    }
+  }, [
+    authSessionOrigin,
+    authSessionVersion,
+    completedLoginVersion,
+    currentScopeKey,
+    enabled,
+    query.dataUpdatedAt,
+    queryClient,
+  ]);
 
   const runSyncedRefetch = useCallback(
     async (options: { forceSync: boolean; retryWorkspaceId: string | null }) => {
@@ -197,15 +211,35 @@ export function PersonalDashboardProvider({
         queryKey: personalDashboardKeys.all,
         type: "inactive",
       });
+      const prevUpdateCount =
+        queryClient.getQueryState(queryKey)?.dataUpdateCount ?? 0;
+      if (options.forceSync) {
+        setBackgroundSyncCount((count) => count + 1);
+      }
       try {
         await queryClient.refetchQueries({ queryKey, exact: true });
+        const nextState = queryClient.getQueryState(queryKey);
+        const nextUpdateCount = nextState?.dataUpdateCount ?? 0;
+        if (
+          nextUpdateCount > prevUpdateCount &&
+          (options.forceSync || options.retryWorkspaceId !== null)
+        ) {
+          lastSyncedAtMsRef.current = nextState?.dataUpdatedAt || Date.now();
+          lastBoardInvalidatedScopeRef.current = currentScopeKey;
+          void queryClient.invalidateQueries({
+            queryKey: projectBoardKeys.boards,
+          });
+        }
       } finally {
         if (pendingSyncByKeyRef.current.get(serializedKey)?.token === token) {
           pendingSyncByKeyRef.current.delete(serializedKey);
         }
+        if (options.forceSync) {
+          setBackgroundSyncCount((count) => Math.max(0, count - 1));
+        }
       }
     },
-    [enabled, queryClient, queryKey],
+    [currentScopeKey, enabled, queryClient, queryKey],
   );
 
   // 대화형 신규 로그인 직후 이미 같은 키의 캐시가 남아 있는 경우에도 1회 강제 동기화를 보장한다.

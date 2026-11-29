@@ -563,6 +563,7 @@ export function ProjectPage({
       if (currentQueryProjectIdRef.current !== projectId) {
         return null;
       }
+      lastAutoSyncAttemptByProjectRef.current.set(projectId, Date.now());
       return gateway.syncProjectBoard();
     },
     onSuccess: (fresh, projectId) => {
@@ -612,7 +613,6 @@ export function ProjectPage({
     isSyncMutationPending || Boolean(personalDashboard?.isBackgroundSyncing);
   const retryLoad = () => {
     if (isSyncMutationError && board !== null && queryProjectId !== null) {
-      lastAutoSyncAttemptByProjectRef.current.set(queryProjectId, Date.now());
       mutateBoardSync(queryProjectId);
       return;
     }
@@ -625,7 +625,6 @@ export function ProjectPage({
       if (isSyncMutationPending) {
         return;
       }
-      lastAutoSyncAttemptByProjectRef.current.set(projectId, Date.now());
       mutateBoardSync(projectId);
     },
     [isSyncMutationPending, mutateBoardSync],
@@ -1255,10 +1254,6 @@ export function ProjectPage({
               variant="secondary"
               onClick={() => {
                 if (queryProjectId !== null) {
-                  lastAutoSyncAttemptByProjectRef.current.set(
-                    queryProjectId,
-                    Date.now(),
-                  );
                   mutateBoardSync(queryProjectId);
                 }
               }}

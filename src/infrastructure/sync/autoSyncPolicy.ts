@@ -79,10 +79,13 @@ export function useWindowFocusAndIntervalSync({
   onSync,
 }: UseWindowFocusAndIntervalSyncOptions): void {
   const getLastSyncRef = useRef(getLastSyncAtMs);
-  getLastSyncRef.current = getLastSyncAtMs;
   const onSyncRef = useRef(onSync);
-  onSyncRef.current = onSync;
   const lastDispatchedAtMsRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    getLastSyncRef.current = getLastSyncAtMs;
+    onSyncRef.current = onSync;
+  }, [getLastSyncAtMs, onSync]);
 
   useEffect(() => {
     if (!enabled) {
