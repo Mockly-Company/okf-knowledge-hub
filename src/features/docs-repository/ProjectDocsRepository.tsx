@@ -178,7 +178,7 @@ export function DocumentsFollowActiveProject() {
     activeProject?.activeWorkspaceId ?? activeProject?.activeProjectId ?? null;
   const repoKey = activeProject?.activeWorkspace?.docsRepository?.fullName ?? "";
   const identity = `${workspaceKey ?? "none"}::${repoKey}`;
-  const signature = `${identity}::${activeProject?.configurationRevision??""}`;
+  const signature = `${identity}::${activeProject?.configurationRevision??""}::${activeProject?.activationRevision??0}`;
   const { resetForWorkspaceSwitch, retrySession } = useDocuments();
   const previousIdentity=useRef(identity);
   const queryClient = useQueryClient();

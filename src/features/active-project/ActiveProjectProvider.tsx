@@ -38,6 +38,8 @@ export const hubWorkspaceQueryKey = ["hubWorkspaces", "list"] as const;
 
 export interface ActiveProjectContextValue {
   configurationRevision?: string;
+  /** Successful activation, including reconnecting the same workspace. */
+  activationRevision?: number;
   /** 통합 워크스페이스 목록 (`Project + 문서 저장소` 및 `문서 저장소 단독` 모두 포함). */
   workspaces: HubWorkspace[];
   registeredWorkspaceIds?: string[];
@@ -173,6 +175,7 @@ export function ActiveProjectProvider({
   );
   const activeWorkspaceIdRef = useRef(activeWorkspaceId);
   const [configurationRevision,setConfigurationRevision]=useState<string>();
+  const [activationRevision,setActivationRevision]=useState(0);
   useEffect(()=>{
     if(!docsRepositoryGateway?.onWorkspaceDefinitionChanged)return;
     let alive=true,unlisten:(()=>void)|undefined;
@@ -415,6 +418,7 @@ export function ActiveProjectProvider({
       };
     },
     onSuccess: ({ workspaceId, missing, docsRepository, workspace }) => {
+      setActivationRevision(revision=>revision+1);
       userClearedRef.current = false;
       activeWorkspaceIdRef.current = workspaceId;
       setActiveWorkspaceId(workspaceId);
@@ -1076,6 +1080,7 @@ export function ActiveProjectProvider({
     () => ({
       workspaces,
       configurationRevision,
+      activationRevision,
       registeredWorkspaceIds: workspacesQuery.data?.registeredWorkspaceIds,
       activeWorkspace,
       activeWorkspaceId: effectiveActiveWorkspaceId,
@@ -1105,6 +1110,7 @@ export function ActiveProjectProvider({
     [
       workspaces,
       configurationRevision,
+      activationRevision,
       workspacesQuery.data?.registeredWorkspaceIds,
       activeWorkspace,
       effectiveActiveWorkspaceId,

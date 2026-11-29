@@ -19,6 +19,57 @@ const SEARCH_TWO_ID = "54bf90af-b193-4387-8618-ae168b775407";
 const READ_API_ID = "7c9e6679-1234-4b5a-9c6d-abcdef123456";
 const READ_GUIDE_ID = "8d0f778a-2345-4c6b-8d7e-bcdef1234567";
 
+describe("document recovery after successful workspace reconnection", () => {
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+  });
+
+  it("restarts a failed document session when the same workspace is successfully reconnected", async () => {
+    const user = userEvent.setup();
+    const repos = new FakeDocsRepositoryGateway();
+    const documents = new FakeDocumentsGateway();
+    const id = "7e5b5e88-725c-4e79-a594-0a4b9ca89354";
+    repos.workspaces = [{
+      id, title: "Team", project: null,
+      docsRepository: { repositoryId: "R1", fullName: "team/docs" },
+    }];
+    repos.activeWorkspaceId = id;
+    documents.startError = {
+      code: "clone_failed", message: "Clone not ready", recovery: null, details: {},
+    };
+    documents.sessionSnapshot.lastOpenedPath = null;
+
+    function RecoveryProbe() {
+      const active = useActiveProject();
+      const docs = useDocuments();
+      return <>
+        <DocumentsFollowActiveProject />
+        <output data-testid="recovery-active">{active.activeWorkspaceId}</output>
+        <output data-testid="recovery-status">{docs.state.status}</output>
+        <output data-testid="recovery-docs">{docs.state.catalog.documents.map(doc => doc.title).join(",")}</output>
+        <button onClick={() => void active.selectWorkspace(id)}>Reconnect same workspace</button>
+      </>;
+    }
+
+    render(
+      <TestQueryProvider>
+        <ActiveProjectProvider projectGateway={FakeProjectBoardGateway.empty()} docsRepositoryGateway={repos}>
+          <DocumentsProvider gateway={documents}><RecoveryProbe /></DocumentsProvider>
+        </ActiveProjectProvider>
+      </TestQueryProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("recovery-active")).toHaveTextContent(id));
+    await waitFor(() => expect(screen.getByTestId("recovery-status")).toHaveTextContent("error"));
+
+    documents.startError = null;
+    await user.click(screen.getByRole("button", { name: "Reconnect same workspace" }));
+
+    await waitFor(() => expect(screen.getByTestId("recovery-status")).toHaveTextContent("ready"));
+    expect(screen.getByTestId("recovery-docs")).toHaveTextContent("Guide");
+  });
+});
+
 function Probe() {
   const {
     state,
