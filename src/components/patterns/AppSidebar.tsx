@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import {
   useCallback,
+  useEffect,
   useState,
   useSyncExternalStore,
   type RefObject,
@@ -60,6 +61,7 @@ const workspaceNavigationItems = [
 ] as const;
 
 interface AppSidebarProps {
+  visible?: boolean;
   collapseButtonRef: RefObject<HTMLButtonElement | null>;
   onCollapse(): void;
   docsRepositoryGateway?: DocsRepositoryGateway;
@@ -92,6 +94,7 @@ function describeDropdownWorkspaceMeta(workspace: HubWorkspace): string {
 }
 
 export function AppSidebar({
+  visible = true,
   collapseButtonRef,
   onCollapse,
   docsRepositoryGateway = sharedDocsRepositoryGateway,
@@ -117,6 +120,11 @@ export function AppSidebar({
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
   const [connectDialogOpen, setConnectDialogOpen] = useState(false);
   const [manageDialogOpen, setManageDialogOpen] = useState(false);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!visible) setWorkspaceMenuOpen(false);
+  }, [visible]);
 
   const accountUser =
     account.status === "authenticated" || account.status === "logging_out"
@@ -221,7 +229,7 @@ export function AppSidebar({
               선택된 Project
             </span>
             {currentWorkspace || workspaces.length > 0 ? (
-              <DropdownMenu>
+              <DropdownMenu open={visible && workspaceMenuOpen} onOpenChange={setWorkspaceMenuOpen}>
                 <DropdownMenuTrigger asChild>
                   <UnstyledButton
                     type="button"
@@ -258,6 +266,8 @@ export function AppSidebar({
                   </UnstyledButton>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
+                  data-sidebar-workspace-menu=""
+                  onCloseAutoFocus={event => { if (!visible) event.preventDefault(); }}
                   align="start"
                   className="w-64 max-w-[calc(100vw-var(--space-6))]"
                 >

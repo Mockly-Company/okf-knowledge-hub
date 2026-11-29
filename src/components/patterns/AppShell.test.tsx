@@ -34,6 +34,35 @@ function renderShell(
 }
 
 describe("AppShell", () => {
+  it.each(["viewport", "shortcut"])("closes the workspace menu on %s collapse and restores focus without reopening it", async (method) => {
+    const {ActiveProjectProvider} = await import("@/features/active-project/ActiveProjectProvider");
+    const {FakeDocsRepositoryGateway} = await import("@/test/FakeDocsRepositoryGateway");
+    const {FakeProjectBoardGateway} = await import("@/test/FakeProjectBoardGateway");
+    const media = new EventTarget() as EventTarget & {matches: boolean};
+    media.matches = false;
+    vi.stubGlobal("matchMedia", () => media);
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{id: "docs:test", title: "Test docs", project: null, docsRepository: {repositoryId: "R_DOCS", fullName: "team/docs"}}];
+    docs.activeWorkspaceId = "docs:test";
+    const gateway = FakeWorkspaceConnectionGateway.connected();
+    render(<TestQueryProvider><WorkspaceConnectionProvider gateway={gateway}><DocumentsProvider gateway={new FakeDocumentsGateway()}><ActiveProjectProvider projectGateway={new FakeProjectBoardGateway()} docsRepositoryGateway={docs}><MemoryRouter initialEntries={["/documents"]}><Routes><Route element={<AppShell docsRepositoryGateway={docs} repositoryGateway={gateway}/>}><Route path="documents" element={<h1>Documents</h1>}/></Route></Routes></MemoryRouter></ActiveProjectProvider></DocumentsProvider></WorkspaceConnectionProvider></TestQueryProvider>);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", {name: /^워크스페이스 전환/}));
+    screen.getByRole("menuitem", {name: "새 워크스페이스 추가"}).focus();
+    act(() => {
+      if (method === "viewport") {media.matches = true; media.dispatchEvent(new Event("change"));}
+      else fireEvent.keyDown(window, {key: "\\", ctrlKey: true});
+    });
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", {name: "사이드바 열기"})).toHaveFocus());
+    act(() => {
+      if (method === "viewport") {media.matches = false; media.dispatchEvent(new Event("change"));}
+      else fireEvent.keyDown(window, {key: "\\", ctrlKey: true});
+    });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", {name: /^워크스페이스 전환/}));
+    expect(await screen.findByRole("menu")).toBeVisible();
+  });
   it("preserves a sidebar-owned dialog and its input when the viewport narrows", async () => {
     const {ActiveProjectProvider} = await import("@/features/active-project/ActiveProjectProvider");
     const {FakeDocsRepositoryGateway} = await import("@/test/FakeDocsRepositoryGateway");
