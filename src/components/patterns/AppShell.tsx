@@ -65,7 +65,7 @@ function AppShellContent({
     if (!media) return;
     const followViewport = () => {
       shouldMoveFocus.current = Boolean(
-        document.activeElement?.closest(".app-sidebar, .app-shell__open-sidebar"),
+        document.activeElement?.closest(".app-sidebar, .app-shell__open-sidebar, [data-sidebar-workspace-menu]"),
       );
       setSidebarOpen(!media.matches);
     };
@@ -101,6 +101,7 @@ function AppShellContent({
     <div className="app-shell">
       <div style={{ display: isSidebarOpen ? "contents" : "none" }}>
         <AppSidebar
+          visible={isSidebarOpen}
           collapseButtonRef={collapseButtonRef}
           onCollapse={() => updateSidebar(false)}
           docsRepositoryGateway={docsRepositoryGateway}
