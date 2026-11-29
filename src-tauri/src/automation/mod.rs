@@ -398,7 +398,10 @@ impl AutomationRuntime {
             }
         }
         let all_hub_workspaces = settings
-            .load_hub_workspaces()?
+            // The shared registry above is authoritative and fail-closed.
+            // Malformed optional legacy records must not prevent explicit launches.
+            .load_hub_workspaces()
+            .unwrap_or_default()
             .into_iter()
             .map(|workspace| {
                 registry
@@ -411,7 +414,7 @@ impl AutomationRuntime {
                 matches!(lookup, RegistrationLookup::Unregistered).then_some(workspace)
             })
             .collect::<Vec<_>>();
-        let active_hub_workspace_id = settings.load_active_hub_workspace_id()?;
+        let active_hub_workspace_id = settings.load_active_hub_workspace_id().ok().flatten();
 
         let selected_hub_workspace = if let Some(target_id) = requested_workspace_id {
             let matched = all_hub_workspaces
@@ -1542,6 +1545,52 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_launch_survives_corrupt_legacy_settings_without_selecting_other_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonFileSettingsStore::new(dir.path().join("settings.json"));
+        store
+            .write(crate::settings::service::HUB_WORKSPACES_KEY, "broken")
+            .unwrap();
+        let before = fs::read(dir.path().join("settings.json")).unwrap();
+        let runtime = AutomationRuntime::load(&AutomationOverrides {
+            app_data_dir: Some(dir.path().into()),
+            docs_repo: Some("team/explicit".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            runtime.ai_context.docs_repository_full_name.as_deref(),
+            Some("team/explicit")
+        );
+        assert!(runtime.connected_workspaces.is_empty());
+        assert!(AutomationRuntime::load(&AutomationOverrides {
+            app_data_dir: Some(dir.path().into()),
+            workspace_id: Some("missing".into()),
+            ..Default::default()
+        })
+        .is_err());
+        assert_eq!(fs::read(dir.path().join("settings.json")).unwrap(), before);
+    }
+
+    #[test]
+    fn explicit_launch_still_rejects_a_corrupt_authoritative_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonFileSettingsStore::new(dir.path().join("settings.json"));
+        store
+            .write(
+                crate::settings::workspace_registry::WORKSPACE_REGISTRY_KEY,
+                "broken",
+            )
+            .unwrap();
+        assert!(AutomationRuntime::load(&AutomationOverrides {
+            app_data_dir: Some(dir.path().into()),
+            docs_repo: Some("team/explicit".into()),
+            ..Default::default()
+        })
+        .is_err());
+    }
 
     #[test]
     fn cwd_worktree_overrides_managed_clone() {

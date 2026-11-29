@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogBody, DialogCloseButton, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import "./workspace-management.css";
+import {useDialogReturnFocus} from "./useDialogReturnFocus";
 
 export interface WorkspaceImportDialogProps {
   open: boolean;
@@ -24,6 +25,7 @@ function code(error: unknown): string | null {
 }
 
 export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistered }: WorkspaceImportDialogProps) {
+  const focus = useDialogReturnFocus();
   const referenceId = useId();
   const [reference, setReference] = useState("");
   const [repositories, setRepositories] = useState<GithubRepositorySummary[]>([]);
@@ -127,7 +129,7 @@ export function WorkspaceImportDialog({ open, onOpenChange, gateway, onRegistere
   const workspace = preview?.lookup.status === "found" ? preview.lookup.workspace : null;
   const filtered = repositories.filter(repository => repository.fullName.toLowerCase().includes(reference.toLowerCase()));
   return <Dialog open={open} onOpenChange={next => next ? onOpenChange(true) : close()}>
-    <DialogContent size="wide" aria-describedby={undefined} className="workspace-import-dialog">
+    <DialogContent {...focus} size="wide" aria-describedby={undefined} className="workspace-import-dialog">
       <DialogHeader><DialogTitle>워크스페이스 가져오기</DialogTitle><DialogCloseButton label="닫기" /></DialogHeader>
       <DialogBody className="workspace-import-body">
         {!preview && <>
