@@ -98,7 +98,7 @@ export function AppShell({
 
   return (
     <div className="app-shell">
-      {isSidebarOpen ? (
+      <div style={{ display: isSidebarOpen ? "contents" : "none" }}>
         <AppSidebar
           collapseButtonRef={collapseButtonRef}
           onCollapse={() => updateSidebar(false)}
@@ -106,7 +106,8 @@ export function AppShell({
           repositoryGateway={repositoryGateway}
           aiGateway={aiGateway}
         />
-      ) : (
+      </div>
+      {!isSidebarOpen && (
         <div className="app-shell__open-sidebar">
           <IconButton
             ref={openButtonRef}

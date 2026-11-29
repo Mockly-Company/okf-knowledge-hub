@@ -1,8 +1,23 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useMemo } from "react";
 import { expect } from "storybook/test";
 import { Route, Routes } from "react-router-dom";
 import { AppShell } from "./AppShell";
 import { withAppProviders } from "@/stories/decorators/AppProviders";
+import { ActiveProjectProvider } from "@/features/active-project/ActiveProjectProvider";
+import { FakeDocsRepositoryGateway } from "@/test/FakeDocsRepositoryGateway";
+import { FakeProjectBoardGateway } from "@/test/FakeProjectBoardGateway";
+import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGateway";
+
+function SidebarDialogPreview() {
+  const gateways = useMemo(() => {
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{id: "docs:test", title: "Test docs", project: null, docsRepository: {repositoryId: "R_DOCS", fullName: "team/docs"}}];
+    docs.activeWorkspaceId = "docs:test";
+    return {docs, project: new FakeProjectBoardGateway(), repository: FakeWorkspaceConnectionGateway.connected()};
+  }, []);
+  return <ActiveProjectProvider projectGateway={gateways.project} docsRepositoryGateway={gateways.docs}><Routes><Route element={<AppShell docsRepositoryGateway={gateways.docs} repositoryGateway={gateways.repository}/>}><Route index element={<h1>Documents</h1>}/></Route></Routes></ActiveProjectProvider>;
+}
 
 function ShellPreview() {
   return (
@@ -35,6 +50,11 @@ const meta = {
 export default meta;
 
 type Story = StoryObj<typeof meta>;
+
+export const SidebarDialogResize: Story = {
+  decorators: [withAppProviders({router: {initialEntries: ["/"]}})],
+  render: () => <SidebarDialogPreview />,
+};
 
 export const Default: Story = {
   decorators: [withAppProviders({ router: { initialEntries: ["/"] } })],

@@ -34,6 +34,28 @@ function renderShell(
 }
 
 describe("AppShell", () => {
+  it("preserves a sidebar-owned dialog and its input when the viewport narrows", async () => {
+    const {ActiveProjectProvider} = await import("@/features/active-project/ActiveProjectProvider");
+    const {FakeDocsRepositoryGateway} = await import("@/test/FakeDocsRepositoryGateway");
+    const {FakeProjectBoardGateway} = await import("@/test/FakeProjectBoardGateway");
+    const media = new EventTarget() as EventTarget & {matches: boolean};
+    media.matches = false;
+    vi.stubGlobal("matchMedia", () => media);
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{id: "docs:test", title: "Test docs", project: null, docsRepository: {repositoryId: "R_DOCS", fullName: "team/docs"}}];
+    docs.activeWorkspaceId = "docs:test";
+    const gateway = FakeWorkspaceConnectionGateway.connected();
+    render(<TestQueryProvider><WorkspaceConnectionProvider gateway={gateway}><DocumentsProvider gateway={new FakeDocumentsGateway()}><ActiveProjectProvider projectGateway={new FakeProjectBoardGateway()} docsRepositoryGateway={docs}><MemoryRouter initialEntries={["/documents"]}><Routes><Route element={<AppShell docsRepositoryGateway={docs} repositoryGateway={gateway}/>}><Route path="documents" element={<h1>Documents</h1>}/></Route></Routes></MemoryRouter></ActiveProjectProvider></DocumentsProvider></WorkspaceConnectionProvider></TestQueryProvider>);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", {name: /^워크스페이스 전환/}));
+    await user.click(await screen.findByRole("menuitem", {name: "새 워크스페이스 추가"}));
+    const dialog = await screen.findByRole("dialog", {name: "새 워크스페이스 추가"});
+    const input = dialog.querySelector("input")!;
+    await user.type(input, "draft-name");
+    act(() => {media.matches = true; media.dispatchEvent(new Event("change"));});
+    expect(screen.getByRole("dialog", {name: "새 워크스페이스 추가"})).toBeVisible();
+    expect(input).toHaveValue("draft-name");
+  });
   beforeEach(() => {
     vi.stubGlobal(
       "ResizeObserver",
