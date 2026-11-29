@@ -177,22 +177,26 @@ export function DocumentsFollowActiveProject() {
   const workspaceKey =
     activeProject?.activeWorkspaceId ?? activeProject?.activeProjectId ?? null;
   const repoKey = activeProject?.activeWorkspace?.docsRepository?.fullName ?? "";
-  const signature = `${workspaceKey ?? "none"}::${repoKey}`;
-  const { resetForWorkspaceSwitch } = useDocuments();
+  const identity = `${workspaceKey ?? "none"}::${repoKey}`;
+  const signature = `${identity}::${activeProject?.configurationRevision??""}::${activeProject?.activationRevision??0}`;
+  const { resetForWorkspaceSwitch, retrySession } = useDocuments();
+  const previousIdentity=useRef(identity);
   const queryClient = useQueryClient();
   const previous = useRef<string | null>(isListing ? null : signature);
   useEffect(() => {
     if (isListing) return;
     if (previous.current === null) {
       previous.current = signature;
+      previousIdentity.current=identity;
       return;
     }
     if (previous.current === signature) return;
     previous.current = signature;
     void queryClient.invalidateQueries({ queryKey: currentDocsRepositoryKey });
     void queryClient.invalidateQueries({ queryKey: aiKeys.agentsMd });
-    resetForWorkspaceSwitch();
-  }, [isListing, signature, queryClient, resetForWorkspaceSwitch]);
+    if(previousIdentity.current===identity)retrySession();else resetForWorkspaceSwitch();
+    previousIdentity.current=identity;
+  }, [isListing, identity, signature, queryClient, resetForWorkspaceSwitch,retrySession]);
   return null;
 }
 

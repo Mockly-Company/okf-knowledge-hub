@@ -6,6 +6,95 @@ use serde_json::{json, Value};
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 #[tokio::test]
+async fn edit_baseline_uses_pinned_source_without_public_metadata_loss_or_writes() {
+    use crate::workspace::{
+        definition_edit::WorkspaceEditSessions, management::RegistrationAuthority,
+    };
+    let text = "# keep comment\nschema_version: 2\nworkspace: {id: d5b90530-6041-47e3-a348-2bff3642d5fb, name: Team}\ndocuments:\n  repositories:\n    - repository: {id: R_SOURCE, full_name: team/source}\n      custom: private-extension\n      rules: [{path: docs, action: include, custom: private-extension}]\n";
+    let mut responses = replies(text, SHA);
+    responses.extend(
+        replies(text, SHA)
+            .into_iter()
+            .filter(|(path, _)| !path.contains("/commits/")),
+    );
+    let (github, requests) = fixture(responses);
+    let workspace = found(
+        resolve_shared_workspace(&github, &source(), None)
+            .await
+            .unwrap(),
+    );
+    assert!(workspace.document_repositories[0].extra.is_empty());
+    let raw = read_edit_source_at(&github, &source(), &workspace.provenance.commit)
+        .await
+        .unwrap();
+    assert_eq!(raw, text);
+    let store = WorkspaceEditSessions::default();
+    let session = store
+        .begin_existing(
+            RegistrationAuthority {
+                account_id: 7,
+                auth_generation: 4,
+            },
+            &workspace,
+            raw,
+        )
+        .unwrap();
+    assert_eq!(session.base_commit, SHA);
+    assert!(!serde_json::to_string(&session)
+        .unwrap()
+        .contains("private-extension"));
+    let requests = requests.lock().unwrap();
+    assert!(requests.iter().all(|(_, body)| body.is_none()));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(url, _)| url.ends_with("/commits/main"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(url, _)| url.contains("/git/trees/"))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn sanitized_lookup_cannot_hide_unmappable_legacy_root_metadata_from_editor() {
+    use crate::workspace::{
+        definition_edit::WorkspaceEditSessions, management::RegistrationAuthority,
+    };
+    let text = yaml("Team").replace("path: docs", "path: docs, custom: private-extension");
+    let mut responses = replies(&text, SHA);
+    responses.extend(
+        replies(&text, SHA)
+            .into_iter()
+            .filter(|(path, _)| !path.contains("/commits/")),
+    );
+    let (github, _) = fixture(responses);
+    let workspace = found(
+        resolve_shared_workspace(&github, &source(), None)
+            .await
+            .unwrap(),
+    );
+    assert!(workspace.document_repositories[0].roots[0].extra.is_empty());
+    let raw = read_edit_source_at(&github, &source(), SHA).await.unwrap();
+    let error = WorkspaceEditSessions::default()
+        .begin_existing(
+            RegistrationAuthority {
+                account_id: 7,
+                auth_generation: 4,
+            },
+            &workspace,
+            raw,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::WorkspaceInvalid);
+}
+
+#[tokio::test]
 async fn v2_rules_reach_shared_context_without_flattening() {
     let text = "schema_version: 2\nworkspace: {id: d5b90530-6041-47e3-a348-2bff3642d5fb, name: Team}\ndocuments:\n  repositories:\n    - repository: {id: R_SOURCE, full_name: team/source}\n      rules:\n        - {path: docs, action: include}\n        - {path: docs/private, action: exclude}\n        - {path: docs/private/public, action: include}\n";
     let (github, requests) = fixture(replies(text, SHA));
@@ -884,6 +973,23 @@ async fn review_duplicate_project_entries_are_invalid_but_legacy_mirror_is_valid
     );
     assert_eq!(result.projects.len(), 1);
     assert_eq!(result.default_project_id.as_deref(), Some("P"));
+}
+
+#[tokio::test]
+async fn v2_does_not_infer_default_from_a_single_board() {
+    let text = "schema_version: 2\nworkspace: {id: d5b90530-6041-47e3-a348-2bff3642d5fb, name: Team}\ndocuments:\n  repositories:\n    - repository: {id: R_SOURCE, full_name: team/source}\n      rules: [{path: docs, action: include}]\ngithub:\n  projects: [{id: P, owner: team, number: 1}]\n";
+    let mut responses = replies(text, SHA);
+    responses.push((
+        "/graphql",
+        json!({"data":{"organization":{"projectV2":{"id":"P","title":"Board"}}}}),
+    ));
+    let (github, _) = fixture(responses);
+    let result = found(
+        resolve_shared_workspace(&github, &source(), None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(result.default_project_id, None);
 }
 
 #[tokio::test]

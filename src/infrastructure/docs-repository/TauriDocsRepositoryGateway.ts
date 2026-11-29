@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type {
   ActivatedHubWorkspace,
   ConnectedDocsRepository,
@@ -15,6 +16,7 @@ import type { DocsRepositoryRef } from "@/features/project-board/ProjectBoardGat
 type InvokeDesktop = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 export class TauriDocsRepositoryGateway implements DocsRepositoryGateway {
+  onWorkspaceDefinitionChanged(listener:(change:{workspaceId:string;commit:string})=>void):Promise<()=>void>{return listen<{workspaceId:string;commit:string}>("workspace-definition-changed",event=>listener(event.payload));}
   constructor(private readonly invokeCommand: InvokeDesktop = invoke) {}
 
   prepare(fullName: string): Promise<PreparedDocsRepository> {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { GuardedLink as Link, NavigationGuardProvider } from "@/features/navigation/NavigationGuard";
 import { PanelLeftOpen } from "lucide-react";
 import { AppErrorBoundary } from "@/app/AppErrorBoundary";
 import { Button, IconButton } from "@/components/ui/button";
@@ -19,7 +20,7 @@ import {
 } from "@/features/docs-repository/ProjectDocsRepository";
 import { AppSidebar } from "./AppSidebar";
 
-export function AppShell({
+function AppShellContent({
   docsRepositoryGateway,
   repositoryGateway,
   aiGateway,
@@ -172,3 +173,5 @@ export function AppShell({
     </div>
   );
 }
+
+export function AppShell(props: Parameters<typeof AppShellContent>[0]) { return <NavigationGuardProvider><AppShellContent {...props} /></NavigationGuardProvider>; }

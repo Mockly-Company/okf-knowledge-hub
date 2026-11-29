@@ -48,6 +48,15 @@ export interface WorkspaceRegistration {
 }
 export interface ManagedWorkspaceDetail { workspace: SharedWorkspaceDefinition; registration: WorkspaceRegistration }
 export type RepositoryPage = Page<GithubRepositorySummary>;
+export interface FolderRequest { repositoryId: string; parent: string; commit?: string | null; continuation?: string | null }
+export interface FolderNode { path: string; name: string }
+export interface FolderPage {
+  repository: SharedRepository; commit: string; parent: string; nodes: FolderNode[];
+  hasMore: boolean; continuation: string | null; truncated: boolean; recursiveFallback: boolean;
+}
+export interface ProjectCandidate { id: string; owner: string; number: number; title: string; scope: "organization" | "user" }
+export interface ProjectCandidatePage { items: ProjectCandidate[]; hasMore: boolean; continuation: string | null; truncated: boolean }
+export type ProjectCandidateRequest = { kind: "reference"; url: string } | { kind: "selected"; project: SharedWorkspaceDefinition["projects"][number] };
 
 export type ManagedWorkspaceRead =
   | { status: "live"; detail: ManagedWorkspaceDetail }

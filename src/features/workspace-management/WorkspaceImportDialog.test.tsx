@@ -18,6 +18,22 @@ function setup(gateway = new FakeWorkspaceManagementGateway()) {
 }
 
 describe("WorkspaceImportDialog", () => {
+  it("allows the new source after a target change and discards the previous pending lookup", async () => {
+    const gateway = new FakeWorkspaceManagementGateway();
+    let finishOld!: (preview: RegistrationPreview) => void;
+    gateway.previewImplementation = () => new Promise(done => { finishOld = done; });
+    const props = {open: true, onOpenChange: vi.fn(), gateway, onRegistered: vi.fn()};
+    const view = render(<WorkspaceImportDialog {...props} initialSource={managementSource} />);
+    await waitFor(() => expect(gateway.calls.filter(call => call.action === "preview")).toHaveLength(1));
+    gateway.previewImplementation = async () => ({...managementPreview, previewId: "new-target"});
+    view.rerender(<WorkspaceImportDialog {...props} initialSource={{repositoryId: "R_OTHER", fullName: "example-team/other"}} />);
+    expect(await screen.findByRole("button", {name: "등록"})).toBeEnabled();
+    await act(async () => finishOld({...managementPreview, previewId: "old-target"}));
+    expect(screen.getByRole("button", {name: "등록"})).toBeEnabled();
+    expect(gateway.calls).toContainEqual({action: "cancel", input: "old-target"});
+    await userEvent.click(screen.getByRole("button", {name: "등록"}));
+    expect(gateway.calls.find(call => call.action === "confirm")?.input).toMatchObject({previewId: "new-target"});
+  });
   it("can inspect again after closing during a pending lookup and ignores the old result", async () => {
     const gateway = new FakeWorkspaceManagementGateway();
     let finishOld!: (preview: RegistrationPreview) => void;

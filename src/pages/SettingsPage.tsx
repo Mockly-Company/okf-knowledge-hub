@@ -20,6 +20,7 @@ import { WorkspaceManagementPage } from "@/features/workspace-management/Workspa
 import type { WorkspaceManagementGateway } from "@/features/workspace-management/WorkspaceManagementGateway";
 import { TauriWorkspaceManagementGateway } from "@/infrastructure/workspace-management/TauriWorkspaceManagementGateway";
 import { useOptionalActiveProject } from "@/features/active-project/ActiveProjectProvider";
+import { NavigationGuardProvider, useNavigationGuard, useOptionalNavigationGuard } from "@/features/navigation/NavigationGuard";
 
 const settingsCategories = [
   "Workspaces",
@@ -136,6 +137,10 @@ interface SettingsPageProps {
 }
 
 export function SettingsPage(props: SettingsPageProps) {
+  const guard = useOptionalNavigationGuard();
+  return guard ? <SettingsPageContent {...props} /> : <NavigationGuardProvider><SettingsPageContent {...props} /></NavigationGuardProvider>;
+}
+function SettingsPageContent(props: SettingsPageProps) {
   const inRouterContext = useInRouterContext();
   return inRouterContext ? (
     <RouterSettingsPage {...props} />
@@ -203,6 +208,7 @@ function SettingsPageView({
   onSelectCategory: (category: string) => void;
 }) {
   const { displayDensity, isLoading, setDisplayDensity } = usePreferences();
+  const navigation = useNavigationGuard();
   const activeProject = useOptionalActiveProject();
 
   return (
@@ -226,7 +232,7 @@ function SettingsPageView({
                 <Button
                   type="button"
                   variant="ghost"
-                  onClick={() => onSelectCategory(item)}
+                  onClick={() => { if (item !== activeCategory) navigation.request(() => onSelectCategory(item)); }}
                   aria-current={item === activeCategory ? "page" : undefined}
                   className={cn(
                     "w-full justify-start",

@@ -102,7 +102,87 @@ impl WorkspaceRegistry {
             Ok(())
         })
     }
+    /// A completed remote write may finish locally only against its captured
+    /// registration. Return false when another explicit registration superseded it.
+    pub(crate) fn confirm_saved_registration(
+        &self,
+        expected: Option<&WorkspaceRegistration>,
+        mut next: WorkspaceRegistration,
+    ) -> Result<bool, AppError> {
+        let mut applied = false;
+        self.update(|snapshot| {
+            let current = snapshot
+                .registrations
+                .iter_mut()
+                .find(|entry| entry.workspace_id == next.workspace_id);
+            if let Some(current) = current {
+                if current.source == next.source
+                    && current.accepted_commit == next.accepted_commit
+                    && current.accepted_config_fingerprint == next.accepted_config_fingerprint
+                    && current.accepted_target_fingerprint == next.accepted_target_fingerprint
+                {
+                    applied = true;
+                    return Ok(());
+                }
+                if expected != Some(current) {
+                    return Ok(());
+                }
+                next.legacy_ids = current.legacy_ids.clone();
+                *current = next.clone();
+                applied = true;
+            } else if expected.is_none()
+                && !snapshot
+                    .removed_legacy_ids
+                    .contains(&next.workspace_id.to_string())
+            {
+                snapshot.registrations.push(next.clone());
+                applied = true;
+            }
+            Ok(())
+        })?;
+        Ok(applied)
+    }
 
+    pub(crate) fn replace_source(
+        &self,
+        expected: &WorkspaceRegistration,
+        mut next: WorkspaceRegistration,
+    ) -> Result<(), AppError> {
+        self.update(|snapshot| {
+            if next.workspace_id != expected.workspace_id {
+                return Err(registry_error("다른 워크스페이스는 별도로 가져와 주세요."));
+            }
+            let current = snapshot
+                .registrations
+                .iter_mut()
+                .find(|entry| entry.workspace_id == expected.workspace_id)
+                .filter(|entry| *entry == expected)
+                .ok_or_else(|| registry_error("연결 정보가 변경됐어요. 다시 확인해 주세요."))?;
+            next.legacy_ids = current.legacy_ids.clone();
+            *current = next.clone();
+            Ok(())
+        })
+    }
+    pub(crate) fn remove_if(&self, expected: &WorkspaceRegistration) -> Result<(), AppError> {
+        self.update(|snapshot| {
+            let index = snapshot
+                .registrations
+                .iter()
+                .position(|entry| entry == expected)
+                .ok_or_else(|| registry_error("연결 정보가 변경됐어요. 다시 확인해 주세요."))?;
+            let entry = snapshot.registrations.remove(index);
+            snapshot.removed_legacy_ids.extend(entry.legacy_ids);
+            snapshot
+                .removed_legacy_ids
+                .push(entry.workspace_id.to_string());
+            snapshot.removed_legacy_ids.sort();
+            snapshot.removed_legacy_ids.dedup();
+            if snapshot.active_workspace_id == Some(entry.workspace_id) {
+                snapshot.active_workspace_id = None;
+            }
+            Ok(())
+        })
+    }
     pub fn select(&self, id: Uuid) -> Result<(), AppError> {
         self.update(|snapshot| {
             if !snapshot
@@ -176,8 +256,12 @@ impl WorkspaceRegistry {
             .lock()
             .map_err(|_| registry_error("워크스페이스 등록을 다시 시도해 주세요."))?;
         let mut snapshot = self.snapshot()?;
+        let before = snapshot.clone();
         change(&mut snapshot)?;
         validate_snapshot(&snapshot)?;
+        if snapshot == before {
+            return Ok(());
+        }
         let raw = serde_json::to_string(&snapshot)
             .map_err(|_| registry_error("워크스페이스 등록 정보를 저장하지 못했어요."))?;
         // State, selection and tombstones commit together. No legacy keys,
@@ -336,6 +420,39 @@ mod tests {
     }
 
     #[test]
+    fn explicit_source_replacement_preserves_identity_aliases_and_selection_but_rejects_stale_state(
+    ) {
+        let registry = WorkspaceRegistry::new(Arc::new(MemoryStore::default()));
+        let id = Uuid::new_v4();
+        let old = registration(id, "R_old", "legacy");
+        registry.confirm_registration(old.clone()).unwrap();
+        registry.select(id).unwrap();
+        let mut next = old.clone();
+        next.source.repository_id = "R_new".into();
+        next.source.full_name = "acme/new".into();
+        next.legacy_ids.clear();
+        registry.replace_source(&old, next).unwrap();
+        let current = registry.snapshot().unwrap();
+        assert_eq!(current.active_workspace_id, Some(id));
+        assert_eq!(current.registrations[0].legacy_ids, ["legacy"]);
+        assert!(registry.replace_source(&old, old.clone()).is_err());
+        assert_eq!(registry.snapshot().unwrap(), current);
+        let mut different = current.registrations[0].clone();
+        different.workspace_id = Uuid::new_v4();
+        assert!(registry
+            .replace_source(&current.registrations[0], different)
+            .is_err());
+        registry.remove_if(&current.registrations[0]).unwrap();
+        assert!(matches!(
+            registry.lookup_id("legacy").unwrap(),
+            RegistrationLookup::Removed
+        ));
+        assert!(registry
+            .replace_source(&current.registrations[0], old)
+            .is_err());
+    }
+
+    #[test]
     fn conflicts_cannot_replace_identity_or_steal_an_alias() {
         let store = Arc::new(MemoryStore::default());
         let registry = WorkspaceRegistry::new(store);
@@ -481,6 +598,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn saved_registration_is_compare_and_swap_and_never_resurrects_removals() {
+        let registry = WorkspaceRegistry::new(Arc::new(MemoryStore::default()));
+        let id = Uuid::new_v4();
+        let base = registration(id, "R_docs", "PVT_old");
+        registry.confirm_registration(base.clone()).unwrap();
+        registry.select(id).unwrap();
+        let mut saved = base.clone();
+        saved.accepted_commit = "c".repeat(40);
+        assert!(registry
+            .confirm_saved_registration(Some(&base), saved.clone())
+            .unwrap());
+        assert!(registry
+            .confirm_saved_registration(Some(&base), saved.clone())
+            .unwrap());
+        let mut newer = saved.clone();
+        newer.accepted_commit = "d".repeat(40);
+        registry.confirm_registration(newer.clone()).unwrap();
+        assert!(!registry
+            .confirm_saved_registration(Some(&base), saved.clone())
+            .unwrap());
+        assert_eq!(registry.snapshot().unwrap().registrations, [newer]);
+        assert_eq!(registry.snapshot().unwrap().active_workspace_id, Some(id));
+        registry.remove(id).unwrap();
+        assert!(!registry.confirm_saved_registration(None, saved).unwrap());
+        assert!(registry.snapshot().unwrap().registrations.is_empty());
+    }
     #[test]
     fn explicit_removal_blocks_legacy_alias_resolution() {
         let store = Arc::new(MemoryStore::default());

@@ -11,6 +11,91 @@ use serde_json::json;
 
 pub(super) const ID: &str = "d5b90530-6041-47e3-a348-2bff3642d5fb";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+#[tokio::test]
+async fn saved_v2_definition_is_shared_by_app_and_an_already_loaded_mcp_without_switching_selection(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = setup(dir.path()).await;
+    let mut runtime = AutomationRuntime::load(&AutomationOverrides {
+        app_data_dir: Some(dir.path().into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let before = settings.workspace_registry().snapshot().unwrap();
+    let text=format!("schema_version: 2\nworkspace: {{id: {ID}, name: Updated team}}\ndocuments:\n  repositories:\n    - repository: {{id: R_DOCS, full_name: team/docs}}\n      rules: [{{path: docs, action: include}}, {{path: docs/private, action: exclude}}, {{path: docs/private/public, action: include}}]\n    - repository: {{id: R_NOTES, full_name: team/notes}}\n      rules: [{{path: notes, action: include}}]\nrepositories:\n  - {{key: app, label: App, github: {{id: R_APP, full_name: team/app}}, roles: [frontend, backend]}}\ngithub:\n  projects:\n    - {{id: P1, owner: team, number: 1, scope: organization}}\n    - {{id: P2, owner: team, number: 2, scope: organization}}\n  active_project_id: P2\n");
+    let responses = || {
+        let mut r = replies(&text);
+        r[1].1 = json!({"sha":"b".repeat(40)});
+        r[2].0 = "/repos/team/source/git/trees/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        r.insert(
+            7,
+            (
+                "/repos/team/notes",
+                json!({"node_id":"R_NOTES","full_name":"team/notes","default_branch":"main"}),
+            ),
+        );
+        r.insert(8, ("/repos/team/notes/commits/main", json!({"sha":SHA})));
+        r
+    };
+    let (github, _) = fixture(responses());
+    let SharedWorkspaceLookup::Found { workspace } =
+        crate::workspace::shared_read::read_shared_workspace(&github, &source(), None)
+            .await
+            .unwrap()
+    else {
+        panic!("v2")
+    };
+    let mut registration = before.registrations[0].clone();
+    registration.accepted_commit = workspace.provenance.commit.clone();
+    registration.accepted_config_fingerprint = workspace.config_fingerprint.clone();
+    registration.accepted_target_fingerprint = workspace.target_fingerprint.clone();
+    settings
+        .workspace_registry()
+        .confirm_registration(registration)
+        .unwrap();
+    let (app_github, _) = fixture(responses());
+    let ManagedWorkspaceRead::Live { detail } = WorkspaceManagementService::default()
+        .read_workspace(
+            &app_github,
+            &settings,
+            ID,
+            RegistrationAuthority {
+                account_id: 1,
+                auth_generation: 1,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("app")
+    };
+    let (mcp_github, _) = fixture(responses());
+    runtime.test_github = Some(mcp_github);
+    let target = McpWorkspaceCatalog::new(&runtime)
+        .resolve_current(None)
+        .await
+        .unwrap();
+    let mcp = &target.shared.as_ref().unwrap().workspace;
+    assert_eq!(detail.workspace.provenance.commit, "b".repeat(40));
+    assert_eq!(detail.workspace.provenance.commit, mcp.provenance.commit);
+    assert_eq!(detail.workspace.config_fingerprint, mcp.config_fingerprint);
+    assert_eq!(detail.workspace.target_fingerprint, mcp.target_fingerprint);
+    assert_eq!(
+        serde_json::to_value(&detail.workspace.document_repositories).unwrap(),
+        serde_json::to_value(&mcp.document_repositories).unwrap()
+    );
+    assert_eq!(mcp.document_repositories.len(), 2);
+    assert_eq!(mcp.code_repositories[0].roles.len(), 2);
+    assert_eq!(mcp.default_project_id.as_deref(), Some("P2"));
+    assert_eq!(
+        settings
+            .workspace_registry()
+            .snapshot()
+            .unwrap()
+            .active_workspace_id,
+        before.active_workspace_id
+    );
+}
 fn source() -> WorkspaceSourceRef {
     WorkspaceSourceRef {
         repository_id: "R_SOURCE".into(),

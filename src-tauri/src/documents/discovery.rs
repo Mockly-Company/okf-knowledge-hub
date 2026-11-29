@@ -98,11 +98,20 @@ pub fn discover_documents_with_policy(
         exclusions,
         policy,
     )?;
+    // An explicit symlink root can target a sibling of its lexical parent.
+    // Only canonical containment proves that the parent scan covers it.
+    let canonical_roots = visible_roots
+        .iter()
+        .map(|root| {
+            let path = portable_path(&repository_root, &resolve_root(&repository_root, root)?);
+            Ok(if path.is_empty() { ".".into() } else { path })
+        })
+        .collect::<Result<Vec<String>, AppError>>()?;
     let mut documents = Vec::new();
     let mut seen_documents = HashSet::new();
     let mut tree_roots = Vec::new();
 
-    for root in roots {
+    for root in &minimal_tree_roots(&canonical_roots) {
         let root_path = resolve_root(&repository_root, root)?;
         if contains_git_component(root) || !scope.allows_path(&root_path) {
             continue;
@@ -127,6 +136,28 @@ pub fn discover_documents_with_policy(
         documents,
         roots: tree_roots,
     })
+}
+
+/// Display a covered subtree once, without changing the complete access policy.
+/// Component boundaries distinguish `docs` from independent roots like `docs2`.
+pub(crate) fn minimal_tree_roots(roots: &[String]) -> Vec<String> {
+    use crate::workspace::model::document_scopes::{normalized_path, within};
+    let normalized: Vec<_> = roots
+        .iter()
+        .filter_map(|root| normalized_path(root))
+        .collect();
+    normalized
+        .iter()
+        .enumerate()
+        .filter(|(index, root)| {
+            !normalized.iter().enumerate().any(|(other_index, other)| {
+                (*index != other_index)
+                    && within(root, other)
+                    && (*root != other || other_index < *index)
+            })
+        })
+        .map(|(_, root)| root.clone())
+        .collect()
 }
 
 fn resolve_root(repository_root: &Path, configured_root: &str) -> Result<PathBuf, AppError> {
@@ -531,6 +562,34 @@ mod tests {
 
         assert!(catalog.documents.is_empty());
         assert!(catalog.roots.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_symlink_root_retains_documents_outside_its_lexical_parent() {
+        let repo = fixture_repo(&[("docs/a.md", "# A"), ("other/b.md", "# B")]);
+        std::os::unix::fs::symlink("../other", repo.path().join("docs/alias")).unwrap();
+        let catalog =
+            discover_documents(repo.path(), &["docs".into(), "docs/alias".into()]).unwrap();
+        assert_eq!(
+            catalog
+                .documents
+                .iter()
+                .map(|doc| doc.path.as_str())
+                .collect::<Vec<_>>(),
+            ["docs/a.md", "other/b.md"]
+        );
+        assert_eq!(
+            catalog
+                .roots
+                .iter()
+                .map(|root| match root {
+                    DocumentTreeEntry::Folder { path, .. } => path.as_str(),
+                    _ => panic!("expected folder root"),
+                })
+                .collect::<Vec<_>>(),
+            ["docs", "other"]
+        );
     }
 
     #[cfg(unix)]

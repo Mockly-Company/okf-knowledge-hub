@@ -17,7 +17,8 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
-import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
+import { GuardedLink as Link, GuardedNavLink as NavLink, useNavigationGuard } from "@/features/navigation/NavigationGuard";
 import { StatusBadge } from "@/components/patterns/StatusBadge";
 import { useOptionalPersonalDashboard } from "@/features/dashboard/PersonalDashboardProvider";
 import { Button, IconButton } from "@/components/ui/button";
@@ -103,6 +104,7 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const location = useLocation();
   const navigate = useNavigate();
+  const navigation = useNavigationGuard();
   const {
     state: documentsState,
     selectDocument,
@@ -274,7 +276,7 @@ export function AppSidebar({
                   <DropdownMenuRadioGroup
                     value={currentWorkspace?.id ?? ""}
                     onValueChange={(id) =>
-                      void activeProject.selectWorkspace(id).catch(() => undefined)
+                      navigation.request(() => { void activeProject.selectWorkspace(id).catch(() => undefined); })
                     }
                   >
                     {workspaces.map((workspace) => {
@@ -320,11 +322,11 @@ export function AppSidebar({
                     })}
                   </DropdownMenuRadioGroup>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => !currentWorkspace || activeProject.registeredWorkspaceIds?.includes(currentWorkspace.id) ? navigate("/settings?category=workspaces") : setConnectDialogOpen(true)}>
+                  <DropdownMenuItem onSelect={() => navigation.request(() => { if (!currentWorkspace || activeProject.registeredWorkspaceIds?.includes(currentWorkspace.id)) void navigate("/settings?category=workspaces"); else setConnectDialogOpen(true); })}>
                     <Plus aria-hidden="true" strokeWidth={1.75} />
                     <span>새 워크스페이스 추가</span>
                   </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => !currentWorkspace || activeProject.registeredWorkspaceIds?.includes(currentWorkspace.id) ? navigate("/settings?category=workspaces") : setManageDialogOpen(true)}>
+                  <DropdownMenuItem onSelect={() => navigation.request(() => { if (!currentWorkspace || activeProject.registeredWorkspaceIds?.includes(currentWorkspace.id)) void navigate("/settings?category=workspaces"); else setManageDialogOpen(true); })}>
                     <SlidersHorizontal aria-hidden="true" strokeWidth={1.75} />
                     <span>워크스페이스 설정</span>
                   </DropdownMenuItem>
@@ -391,7 +393,7 @@ export function AppSidebar({
               key={to}
               to={to}
               end={end}
-              onClick={to === "/documents" ? showDocumentsHome : undefined}
+              beforeNavigate={to === "/documents" ? showDocumentsHome : undefined}
               className={({ isActive }) =>
                 cn(
                   "app-sidebar__link",
