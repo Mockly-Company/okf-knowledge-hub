@@ -44,7 +44,7 @@ impl DocumentPreparationPort for PreparationPort {
                     &app_data,
                     &repository.full_name,
                 )?;
-                if target.try_exists().map_err(|_| cancelled())? {
+                if clone_target_exists(&target)? {
                     // Read/verify only: dirty clones are never pulled, reset or checked out.
                     service.inspect_existing(&target, &repository.id).await?;
                 } else {
@@ -165,6 +165,16 @@ pub async fn prepare_registered_workspace(
     let app_data = super::docs_repository::app_data_dir(&app)?;
     prepare_inner(&state, &app_data, &workspace_id, request_id).await
 }
+fn clone_target_exists(target: &Path) -> CommandResult<bool> {
+    target.try_exists().map_err(|error| {
+        AppError::new(
+            ErrorCode::CloneFailed,
+            "문서 저장소 경로를 확인하지 못했어요.",
+        )
+        .with_detail("reason", error.to_string())
+    })
+}
+
 fn unavailable() -> AppError {
     AppError::new(
         ErrorCode::WorkspaceInvalid,
@@ -177,6 +187,17 @@ fn cancelled() -> AppError {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn inaccessible_clone_target_is_not_reported_as_user_cancellation() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("loop");
+        std::os::unix::fs::symlink("loop", &target).unwrap();
+        let error = super::clone_target_exists(&target).unwrap_err();
+        assert_eq!(error.code, crate::error::ErrorCode::CloneFailed);
+        assert!(!error.message.contains("취소"));
+        assert!(error.details.contains_key("reason"));
+    }
     use super::*;
     use crate::{
         commands::workspace_activation::tests::{clone_repo, services},
