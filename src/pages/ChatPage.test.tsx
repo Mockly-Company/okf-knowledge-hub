@@ -107,4 +107,69 @@ describe("ChatPage", () => {
       ),
     ).toBe(true);
   });
+
+  it("displays the matching shared workspace alias in the chat page title", async () => {
+    const docsGateway = new FakeDocsRepositoryGateway();
+    docsGateway.workspaces = [
+      {
+        id: "PVT_101",
+        title: "OkHub Board",
+        project: {
+          id: "PVT_101",
+          owner: "Mockly-Company",
+          number: 5,
+          title: "OkHub Board",
+          scope: "organization",
+        },
+        docsRepository: {
+          repositoryId: "R_hub",
+          fullName: "Mockly-Company/hub-knowledge",
+        },
+      },
+    ];
+    docsGateway.activeWorkspaceId = "PVT_101";
+
+    const realtimeGateway = FakeRealtimeHubGateway.connected();
+    realtimeGateway.sharedWorkspaces = [
+      {
+        workspaceId: "preset-shared-1",
+        installationId: 1001,
+        baseRepositoryId: "R_hub",
+        baseRepositoryFullName: "Mockly-Company/hub-knowledge",
+        name: "OkHub 정식",
+        docsRepositoryId: "R_hub",
+        docsRepositoryFullName: "Mockly-Company/hub-knowledge",
+        projectId: "PVT_101",
+        projectOwner: "Mockly-Company",
+        projectNumber: 5,
+        projectTitle: "OkHub Board",
+        projectScope: "organization",
+        updatedByLogin: "alice",
+        updatedAt: "2026-11-30T11:00:00Z",
+      },
+    ];
+
+    render(
+      <TestQueryProvider>
+        <MemoryRouter>
+          <WorkspaceConnectionProvider
+            gateway={FakeWorkspaceConnectionGateway.connected()}
+          >
+            <ActiveProjectProvider
+              projectGateway={FakeProjectBoardGateway.empty()}
+              docsRepositoryGateway={docsGateway}
+            >
+              <RealtimeHubProvider gateway={realtimeGateway}>
+                <ChatPage />
+              </RealtimeHubProvider>
+            </ActiveProjectProvider>
+          </WorkspaceConnectionProvider>
+        </MemoryRouter>
+      </TestQueryProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "OkHub 정식 팀 채팅" }),
+    ).toBeVisible();
+  });
 });

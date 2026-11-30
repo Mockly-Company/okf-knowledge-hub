@@ -21,6 +21,7 @@ import { useWorkspacePreparation } from "./useWorkspacePreparation";
 import { useOptionalActiveProject } from "@/features/active-project/ActiveProjectProvider";
 import { SharedWorkspacesPanel } from "@/features/realtime/SharedWorkspacesPanel";
 import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider";
+import { resolveWorkspaceTitleById } from "@/features/realtime/workspaceAlias";
 import { canReviewEdit, summarizeEdit, sameEditContent, type WorkspaceEditDraft, type WorkspaceEditState } from "./workspace-edit";
 import { useOptionalWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
 import { useNavigationGuard } from "@/features/navigation/NavigationGuard";
@@ -176,16 +177,30 @@ export function WorkspaceManagementPage({ gateway, embedded = false, titleId = "
   const selectedSource=detail?.status==="live"||detail?.status==="stale"?detail.detail.workspace.sourceRepository:list?.workspaces.find(item=>item.id===selected)?.source;
   async function disconnect(){if(!selected||!selectedSource||disconnectBusy)return;setDisconnectBusy(true);try{await gateway.disconnectWorkspace(selected,selectedSource.repositoryId);setDisconnecting(false);back();void loadList();await onRegistrationChange?.();}catch(error){setDetailError(describe(error));}finally{setDisconnectBusy(false);}}
   const feedback = <><WorkspaceSaveFeedback outcome={editor.saveOutcome} busy={editor.busy} onResolve={() => void resolveSave(editor.saveOutcome?.requestId)} onClose={() => requestLeave(() => { setConfiguring(false); })} />{configuring && editor.saveOutcome?.status === "conflict" && editor.state && <Button variant="secondary" onClick={()=>{setInspectSource(editor.state!.session.source);setImporting(true);}}>기존 설정 확인</Button>}</>;
+  const resolveManagedTitle = (workspaceId: string, fallbackTitle: string) =>
+    resolveWorkspaceTitleById(
+      workspaceId,
+      fallbackTitle,
+      activeProject?.workspaces,
+      realtimeHub?.sharedWorkspaces,
+    );
+  const selectedItem = list?.workspaces.find((item) => item.id === selected);
+  const selectedDisplayTitle = selected
+    ? resolveManagedTitle(
+        selected,
+        selectedItem?.title ?? selectedItem?.source?.fullName ?? "워크스페이스",
+      )
+    : "워크스페이스";
   return <div className="workspace-management">
-    {configuring && editor.state ? <WorkspaceConfigurationFlow embedded={embedded} editor={editor} gateway={gateway} authorityKey={authorityKey} titleId={titleId} onCancel={() => requestLeave(() => {setConfiguring(false);back();})} onReview={() => void submitSave()} feedback={feedback} /> : selected ? <WorkspaceDetail embedded={embedded} result={detail} title={list?.workspaces.find(item => item.id === selected)?.title ?? "워크스페이스"} titleId={titleId} refreshing={refreshing} error={detailError} onBack={() => requestLeave(back)} onRefresh={() => void loadDetail(selected)} onOpen={openRepository} onChangeSource={selectedSource?()=>requestLeave(()=>{setReplacing(selected);setImporting(true);}):undefined} onDisconnect={selectedSource?()=>requestLeave(()=>setDisconnecting(true)):undefined} editor={editor.state ? { state: editor.state, dispatch: editor.dispatch } : undefined} editingBusy={editor.busy || editor.locked || preparation.state?.status==="preparing"} actions={detail?.status === "live" ? { onAddRepository: () => void openEditor("repositories"), onEditRepository: id => void openEditor("purposes", id), onEditBoards: () => void openEditor("boards"), onDefaultProject: id => void setDefault(id) } : undefined} /> : <>
+    {configuring && editor.state ? <WorkspaceConfigurationFlow embedded={embedded} editor={editor} gateway={gateway} authorityKey={authorityKey} titleId={titleId} onCancel={() => requestLeave(() => {setConfiguring(false);back();})} onReview={() => void submitSave()} feedback={feedback} /> : selected ? <WorkspaceDetail embedded={embedded} result={detail} title={selectedDisplayTitle} titleId={titleId} refreshing={refreshing} error={detailError} onBack={() => requestLeave(back)} onRefresh={() => void loadDetail(selected)} onOpen={openRepository} onChangeSource={selectedSource?()=>requestLeave(()=>{setReplacing(selected);setImporting(true);}):undefined} onDisconnect={selectedSource?()=>requestLeave(()=>setDisconnecting(true)):undefined} editor={editor.state ? { state: editor.state, dispatch: editor.dispatch } : undefined} editingBusy={editor.busy || editor.locked || preparation.state?.status==="preparing"} actions={detail?.status === "live" ? { onAddRepository: () => void openEditor("repositories"), onEditRepository: id => void openEditor("purposes", id), onEditBoards: () => void openEditor("boards"), onDefaultProject: id => void setDefault(id) } : undefined} /> : <>
       <PageHeader level={embedded ? 2 : 1} title="Workspaces" titleId={titleId} actions={<><IconButton label="새로고침" disabled={loading} onClick={() => void loadList()}><RefreshCw aria-hidden="true" /></IconButton><Button variant="ghost" onClick={() => setImporting(true)}>저장소에서 가져오기</Button></>} />
       {loading && <p role="status">워크스페이스를 불러오는 중…</p>}
       {listError && <p role="alert">{listError}</p>}
       {pendingError && !listError && list && <p role="alert">{pendingError}</p>}
-      {pendingSaves.items.length > 0 && <section aria-label="저장 결과 확인"><ul className="workspace-pending-saves" tabIndex={0} aria-label="저장 요청">{pendingSaves.items.map(item => <li key={item.requestId}><span className="truncate" title={item.source.fullName}>{list?.workspaces.find(workspace => workspace.id === item.workspaceId)?.title ?? item.source.fullName}</span><Button variant="secondary" disabled={editor.busy} onClick={() => void resolveSave(item.requestId)}>결과 확인</Button></li>)}</ul></section>}
+      {pendingSaves.items.length > 0 && <section aria-label="저장 결과 확인"><ul className="workspace-pending-saves" tabIndex={0} aria-label="저장 요청">{pendingSaves.items.map(item => <li key={item.requestId}><span className="truncate" title={item.source.fullName}>{resolveManagedTitle(item.workspaceId, list?.workspaces.find(workspace => workspace.id === item.workspaceId)?.title ?? item.source.fullName)}</span><Button variant="secondary" disabled={editor.busy} onClick={() => void resolveSave(item.requestId)}>결과 확인</Button></li>)}</ul></section>}
       {list?.legacyError && <p role="alert">{list.legacyError.message}</p>}
       {list && !listError && !list.legacyError && !list.workspaces.length && <p>등록된 워크스페이스가 없어요.</p>}
-      {!!list?.workspaces.length && <ul className="workspace-management-rows">{list.workspaces.map(item => <li key={item.id} className="workspace-management-list-row"><Button variant="ghost" className="workspace-management-list-button" onClick={() => choose(item.id)}><span className="truncate">{item.title ?? item.source?.fullName ?? "워크스페이스"}</span></Button>{item.error && <p role="alert">{item.error.message}</p>}</li>)}</ul>}
+      {!!list?.workspaces.length && <ul className="workspace-management-rows">{list.workspaces.map(item => <li key={item.id} className="workspace-management-list-row"><Button variant="ghost" className="workspace-management-list-button" onClick={() => choose(item.id)}><span className="truncate">{resolveManagedTitle(item.id, item.title ?? item.source?.fullName ?? "워크스페이스")}</span></Button>{item.error && <p role="alert">{item.error.message}</p>}</li>)}</ul>}
       <SharedWorkspacesPanel
         registeredWorkspaceIds={new Set((list?.workspaces ?? []).map((item) => item.id))}
         listRepositories={(cursor) => gateway.listRepositories(cursor)}

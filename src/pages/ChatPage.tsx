@@ -14,6 +14,7 @@ import { useOptionalActiveProject } from "@/features/active-project/ActiveProjec
 import type { ChatHistoryPage } from "@/features/realtime/model";
 import { realtimeKeys } from "@/features/realtime/queryKeys";
 import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider";
+import { resolveWorkspaceDisplayTitle } from "@/features/realtime/workspaceAlias";
 import { useOptionalWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
 
 function formatMessageTime(iso: string): string {
@@ -169,6 +170,10 @@ export function ChatPage() {
     sendMutation.mutate(trimmed);
   }
 
+  const workspaceDisplayTitle = workspace
+    ? resolveWorkspaceDisplayTitle(workspace, realtime?.sharedWorkspaces)
+    : null;
+
   return (
     <section
       className="flex h-full min-h-0 flex-col bg-[var(--color-surface)] px-[var(--page-padding-inline)] pt-[var(--page-block-start)] pb-[var(--space-6)]"
@@ -176,7 +181,7 @@ export function ChatPage() {
     >
       <PageHeader
         titleId="team-chat-title"
-        title={workspace ? `${workspace.title} 팀 채팅` : "팀 채팅"}
+        title={workspaceDisplayTitle ? `${workspaceDisplayTitle} 팀 채팅` : "팀 채팅"}
         actions={
           realtime ? (
             <StatusBadge

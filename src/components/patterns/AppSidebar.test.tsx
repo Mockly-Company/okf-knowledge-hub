@@ -8,6 +8,7 @@ import { WorkspaceConnectionProvider } from "@/features/workspace-connection/Wor
 import { DocumentsProvider } from "@/features/documents/DocumentsProvider";
 import { ActiveProjectProvider } from "@/features/active-project/ActiveProjectProvider";
 import { PersonalDashboardProvider } from "@/features/dashboard/PersonalDashboardProvider";
+import { RealtimeHubProvider } from "@/features/realtime/RealtimeHubProvider";
 import { terminalStoreFor } from "@/features/ai/TerminalSessionStore";
 import type { HubWorkspace } from "@/features/docs-repository/DocsRepositoryGateway";
 import { FakeAiGateway } from "@/test/FakeAiGateway";
@@ -15,6 +16,7 @@ import { FakeDocsRepositoryGateway } from "@/test/FakeDocsRepositoryGateway";
 import { FakeDocumentsGateway } from "@/test/FakeDocumentsGateway";
 import { FakePersonalDashboardGateway } from "@/test/FakePersonalDashboardGateway";
 import { FakeProjectBoardGateway } from "@/test/FakeProjectBoardGateway";
+import { FakeRealtimeHubGateway } from "@/test/FakeRealtimeHubGateway";
 import { FakeTerminalRenderer } from "@/test/FakeTerminalRenderer";
 import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGateway";
 import { TestQueryProvider } from "@/test/queryTestUtils";
@@ -698,5 +700,76 @@ describe("AppSidebar workspace switcher", () => {
       expect(within(dashboardLink).getByText("99+")).toBeVisible();
       expect(dashboardLink).toHaveAccessibleName("내 대시보드, 새 알림 99개 이상");
     });
+  });
+
+  it("displays matching shared workspace aliases in the sidebar switcher and dropdown", async () => {
+    const user = userEvent.setup();
+    const docsRepoGateway = new FakeDocsRepositoryGateway();
+    const otherWorkspace: HubWorkspace = {
+      id: "PVT_beta",
+      title: "Beta Board",
+      project: {
+        id: "PVT_beta",
+        owner: "Mockly-Company",
+        number: 2,
+        title: "Beta Board",
+        scope: "organization",
+      },
+      docsRepository: {
+        repositoryId: "repo-beta",
+        fullName: "Mockly-Company/beta-docs",
+      },
+    };
+    docsRepoGateway.workspaces = [projectWorkspace, otherWorkspace];
+    docsRepoGateway.activeWorkspaceId = projectWorkspace.id;
+
+    const realtimeGateway = FakeRealtimeHubGateway.connected();
+    realtimeGateway.sharedWorkspaces = [
+      {
+        workspaceId: "preset-uuid-1",
+        installationId: 1001,
+        baseRepositoryId: "repo-1",
+        baseRepositoryFullName: "Mockly-Company/Mockly",
+        name: "OkHub 정식",
+        docsRepositoryId: "repo-1",
+        docsRepositoryFullName: "Mockly-Company/Mockly",
+        projectId: projectWorkspace.project!.id,
+        projectOwner: projectWorkspace.project!.owner,
+        projectNumber: projectWorkspace.project!.number,
+        projectTitle: projectWorkspace.project!.title,
+        projectScope: projectWorkspace.project!.scope,
+        updatedByLogin: "alice",
+        updatedAt: "2026-11-30T10:00:00Z",
+      },
+    ];
+
+    render(
+      <TestQueryProvider>
+        <WorkspaceConnectionProvider gateway={FakeWorkspaceConnectionGateway.connected()}>
+          <ActiveProjectProvider
+            projectGateway={FakeProjectBoardGateway.empty()}
+            docsRepositoryGateway={docsRepoGateway}
+          >
+            <RealtimeHubProvider gateway={realtimeGateway}>
+              <DocumentsProvider gateway={new FakeDocumentsGateway()}>
+                <MemoryRouter initialEntries={["/documents"]}>
+                  <AppSidebar collapseButtonRef={createRef()} onCollapse={() => {}} />
+                </MemoryRouter>
+              </DocumentsProvider>
+            </RealtimeHubProvider>
+          </ActiveProjectProvider>
+        </WorkspaceConnectionProvider>
+      </TestQueryProvider>,
+    );
+
+    const switcher = await screen.findByRole("button", {
+      name: "워크스페이스 전환, 현재 OkHub 정식 (문서 · Mockly-Company/Mockly)",
+    });
+    expect(switcher).toHaveTextContent("OkHub 정식");
+
+    await user.click(switcher);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByText("OkHub 정식")).toBeVisible();
+    expect(within(menu).getByText("Beta Board")).toBeVisible();
   });
 });

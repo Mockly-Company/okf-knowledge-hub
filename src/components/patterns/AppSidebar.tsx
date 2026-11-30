@@ -53,6 +53,7 @@ import { DocumentTree } from "@/features/documents/components/DocumentTree";
 import { useDocuments } from "@/features/documents/DocumentsProvider";
 import { useWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
 import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider";
+import { resolveWorkspaceDisplayTitle } from "@/features/realtime/workspaceAlias";
 import { WorkspaceConnectDialog } from "@/features/workspace-setup/WorkspaceConnectDialog";
 import { WorkspaceManageDialog } from "@/features/workspace-setup/WorkspaceManageDialog";
 import { cn } from "@/lib/utils";
@@ -237,12 +238,17 @@ export function AppSidebar({
             <span className="px-[var(--space-1)] text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-muted)]">
               선택된 Project
             </span>
-            {currentWorkspace || workspaces.length > 0 ? (
+            {currentWorkspace || workspaces.length > 0 ? (() => {
+              const sharedWorkspaces = realtime?.sharedWorkspaces;
+              const currentDisplayTitle = currentWorkspace
+                ? resolveWorkspaceDisplayTitle(currentWorkspace, sharedWorkspaces)
+                : "워크스페이스 선택";
+              return (
               <DropdownMenu open={visible && workspaceMenuOpen} onOpenChange={setWorkspaceMenuOpen}>
                 <DropdownMenuTrigger asChild>
                   <UnstyledButton
                     type="button"
-                    aria-label={currentWorkspace ? `워크스페이스 전환, 현재 ${currentWorkspace.title} (${describeWorkspaceSubtitle(currentWorkspace)})` : "워크스페이스 선택"}
+                    aria-label={currentWorkspace ? `워크스페이스 전환, 현재 ${currentDisplayTitle} (${describeWorkspaceSubtitle(currentWorkspace)})` : "워크스페이스 선택"}
                     disabled={activeProject.isSelecting}
                     className="flex min-h-[var(--control-height)] w-full min-w-0 items-center gap-[var(--space-2)] rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-[var(--space-3)] py-[var(--space-2)] text-left hover:border-[var(--color-border-hover)] disabled:opacity-60"
                   >
@@ -261,7 +267,7 @@ export function AppSidebar({
                     )}
                     <span className="grid min-w-0 flex-1">
                       <span className="truncate font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-                        {currentWorkspace?.title ?? "워크스페이스 선택"}
+                        {currentDisplayTitle}
                       </span>
                       <span className="truncate text-[length:var(--font-meta-size)] leading-[var(--font-meta-line)] text-[var(--color-text-muted)]">
                         {currentWorkspace ? describeWorkspaceSubtitle(currentWorkspace) : null}
@@ -289,6 +295,10 @@ export function AppSidebar({
                     {workspaces.map((workspace) => {
                       const workspaceRunningCount =
                         runningCounts[workspace.id] ?? 0;
+                      const workspaceDisplayTitle = resolveWorkspaceDisplayTitle(
+                        workspace,
+                        sharedWorkspaces,
+                      );
                       return (
                         <DropdownMenuRadioItem
                           key={workspace.id}
@@ -312,7 +322,7 @@ export function AppSidebar({
                           <span className="grid min-w-0 flex-1">
                             <span className="flex items-center justify-between gap-[var(--space-2)]">
                               <span className="truncate font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-                                {workspace.title}
+                                {workspaceDisplayTitle}
                               </span>
                               {workspaceRunningCount > 0 ? (
                                 <StatusBadge tone="info">
@@ -339,7 +349,8 @@ export function AppSidebar({
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-            ) : activeProject.isListing ? (
+              );
+            })() : activeProject.isListing ? (
               <div
                 role="status"
                 className="flex min-h-[var(--control-height)] w-full items-center gap-[var(--space-2)] rounded-[var(--radius-md)] border border-dashed border-[var(--color-border)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]"

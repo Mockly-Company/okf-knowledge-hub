@@ -6,10 +6,12 @@ import {
   useActiveProject,
 } from "@/features/active-project/ActiveProjectProvider";
 import { DocumentsProvider } from "@/features/documents/DocumentsProvider";
+import { RealtimeHubProvider } from "@/features/realtime/RealtimeHubProvider";
 import { WorkspaceConnectionProvider } from "@/features/workspace-connection/WorkspaceConnectionProvider";
 import { FakeDocsRepositoryGateway } from "@/test/FakeDocsRepositoryGateway";
 import { FakeDocumentsGateway } from "@/test/FakeDocumentsGateway";
 import { FakeProjectBoardGateway } from "@/test/FakeProjectBoardGateway";
+import { FakeRealtimeHubGateway } from "@/test/FakeRealtimeHubGateway";
 import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGateway";
 import { TestQueryProvider } from "@/test/queryTestUtils";
 import { WorkspaceContextBar } from "./WorkspaceContextBar";
@@ -531,5 +533,90 @@ describe("WorkspaceSetupFlow & WorkspaceManageDialog", () => {
     await waitFor(() =>
       expect(screen.getByTestId("dialog-open")).toHaveTextContent("closed"),
     );
+  });
+
+  it("displays matching shared workspace alias in WorkspaceContextBar and WorkspaceManageDialog tabs", async () => {
+    const docsGateway = new FakeDocsRepositoryGateway();
+    docsGateway.workspaces = [
+      {
+        id: "PVT_101",
+        title: "OkHub Board",
+        project: {
+          id: "PVT_101",
+          owner: "Mockly-Company",
+          number: 5,
+          title: "OkHub Board",
+          scope: "organization",
+        },
+        docsRepository: {
+          repositoryId: "R_hub",
+          fullName: "Mockly-Company/hub-knowledge",
+        },
+      },
+    ];
+    docsGateway.activeWorkspaceId = "PVT_101";
+
+    const realtimeGateway = FakeRealtimeHubGateway.connected();
+    realtimeGateway.sharedWorkspaces = [
+      {
+        workspaceId: "preset-shared-1",
+        installationId: 1001,
+        baseRepositoryId: "R_hub",
+        baseRepositoryFullName: "Mockly-Company/hub-knowledge",
+        name: "OkHub 정식 (hub-knowledge)",
+        docsRepositoryId: "R_hub",
+        docsRepositoryFullName: "Mockly-Company/hub-knowledge",
+        projectId: "PVT_101",
+        projectOwner: "Mockly-Company",
+        projectNumber: 5,
+        projectTitle: "OkHub Board",
+        projectScope: "organization",
+        updatedByLogin: "alice",
+        updatedAt: "2026-11-30T11:00:00Z",
+      },
+    ];
+
+    const renderHarness = (dialogOpen: boolean) => (
+      <TestQueryProvider>
+        <WorkspaceConnectionProvider gateway={FakeWorkspaceConnectionGateway.connected()}>
+          <ActiveProjectProvider
+            projectGateway={FakeProjectBoardGateway.empty()}
+            docsRepositoryGateway={docsGateway}
+          >
+            <RealtimeHubProvider gateway={realtimeGateway}>
+              <DocumentsProvider gateway={new FakeDocumentsGateway()}>
+                <WorkspaceContextBar />
+                <WorkspaceManageDialog
+                  open={dialogOpen}
+                  onOpenChange={() => {}}
+                  docsRepositoryGateway={docsGateway}
+                />
+              </DocumentsProvider>
+            </RealtimeHubProvider>
+          </ActiveProjectProvider>
+        </WorkspaceConnectionProvider>
+      </TestQueryProvider>
+    );
+
+    const view = render(renderHarness(false));
+
+    const contextBar = await screen.findByRole("region", { name: "현재 작업 공간" });
+    await waitFor(() =>
+      expect(
+        within(contextBar).getByText("선택된 Project · OkHub 정식 (hub-knowledge)"),
+      ).toBeInTheDocument(),
+    );
+
+    view.rerender(renderHarness(true));
+
+    const dialog = await screen.findByRole("dialog", { name: "워크스페이스 설정" });
+    expect(
+      within(dialog).getByRole("tab", {
+        name: "OkHub 정식 (hub-knowledge) · 사용 중",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("공유 별칭 · OkHub 정식 (hub-knowledge)"),
+    ).toBeInTheDocument();
   });
 });

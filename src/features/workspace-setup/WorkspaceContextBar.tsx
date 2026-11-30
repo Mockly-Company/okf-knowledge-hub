@@ -4,6 +4,8 @@ import { StatusBadge } from "@/components/patterns/StatusBadge";
 import { useOptionalActiveProject } from "@/features/active-project/ActiveProjectProvider";
 import type { DocsRepositoryGateway } from "@/features/docs-repository/DocsRepositoryGateway";
 import type { ProjectRepositoryGateway } from "@/features/docs-repository/ProjectDocsRepository";
+import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider";
+import { resolveWorkspaceAlias } from "@/features/realtime/workspaceAlias";
 import { cn } from "@/lib/utils";
 
 export interface WorkspaceContextBarProps {
@@ -16,11 +18,18 @@ export function WorkspaceContextBar({
   className,
 }: WorkspaceContextBarProps): ReactElement | null {
   const activeProject = useOptionalActiveProject();
+  const realtime = useOptionalRealtimeHub();
   const workspace = activeProject?.activeWorkspace ?? null;
 
   if (!workspace) {
     return null;
   }
+
+  const matchedAlias = resolveWorkspaceAlias(
+    workspace,
+    realtime?.sharedWorkspaces,
+  );
+  const displayTitle = matchedAlias ?? workspace.title;
 
   return (
     <section
@@ -41,7 +50,7 @@ export function WorkspaceContextBar({
             {`${workspace.project.owner} #${workspace.project.number}`}
           </StatusBadge>
           <strong className="truncate font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-            {`선택된 Project · ${workspace.title}`}
+            {`선택된 Project · ${displayTitle}`}
           </strong>
           <span aria-hidden="true" className="text-[var(--color-text-muted)]">
             ·
@@ -71,9 +80,30 @@ export function WorkspaceContextBar({
             className="size-[var(--icon-size)] shrink-0 text-[var(--color-text-muted)]"
           />
           <StatusBadge tone="neutral">문서 전용</StatusBadge>
-          <strong className="truncate font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-            {`문서 저장소 · ${workspace.docsRepository?.fullName ?? workspace.title}`}
-          </strong>
+          {matchedAlias ? (
+            <>
+              <strong className="truncate font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
+                {displayTitle}
+              </strong>
+              {workspace.docsRepository ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="text-[var(--color-text-muted)]"
+                  >
+                    ·
+                  </span>
+                  <span className="truncate text-[length:var(--font-meta-size)] leading-[var(--font-meta-line)] text-[var(--color-text-muted)]">
+                    {`문서 저장소 · ${workspace.docsRepository.fullName}`}
+                  </span>
+                </>
+              ) : null}
+            </>
+          ) : (
+            <strong className="truncate font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
+              {`문서 저장소 · ${workspace.docsRepository?.fullName ?? workspace.title}`}
+            </strong>
+          )}
         </div>
       )}
     </section>
