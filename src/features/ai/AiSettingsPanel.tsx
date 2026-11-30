@@ -1,395 +1,207 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { isTauri } from "@tauri-apps/api/core";
+import { Check, ChevronDown, Copy, Pencil } from "lucide-react";
 import { SectionHeader } from "@/components/patterns/SectionHeader";
 import { StatusBadge } from "@/components/patterns/StatusBadge";
-import { Button } from "@/components/ui/button";
+import { Button, IconButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  StatusFeedback,
-  StatusFeedbackDescription,
-  StatusFeedbackTitle,
-} from "@/components/ui/status-feedback";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Tooltip } from "@/components/ui/tooltip";
+import { StatusFeedback } from "@/components/ui/status-feedback";
 import { useOptionalActiveProject } from "@/features/active-project/ActiveProjectProvider";
-import type { AiGateway } from "@/features/ai/AiGateway";
-import { aiKeys } from "@/features/ai/queryKeys";
-import { DEFAULT_WORKSPACE_SCOPE } from "@/features/ai/TerminalSessionStore";
+import type { AiGateway, TeamRules } from "./AiGateway";
+import { aiKeys } from "./queryKeys";
 import { TauriAiGateway } from "@/infrastructure/ai/TauriAiGateway";
+import { RuleDiff } from "./RuleDiff";
+import "./ai-settings.css";
 
 const sharedGateway = new TauriAiGateway();
-
-/** AGENTS.md 내용 앞 N줄 미리보기. */
-function previewLines(content: string, max = 20): string {
-  return content.split("\n").slice(0, max).join("\n");
-}
-
-function describeAiSettingsError(error: unknown): string | null {
-  if (error === null || error === undefined) {
-    return null;
-  }
-  return error instanceof Error ? error.message : "아직 지원되지 않습니다";
-}
-
-type McpClientId = "claude" | "codex" | "agy";
-
-const MCP_INSTALL_COMMAND = "cargo install --path src-tauri --bin okhub-cli";
-
-const MCP_CLIENT_CONFIGS: Array<{
-  id: McpClientId;
-  label: string;
-  fileHint: string;
-  snippet: string;
-}> = [
-  {
-    id: "claude",
-    label: "Claude Code",
-    fileHint: ".mcp.json 또는 claude mcp add",
-    snippet: `{
-  "mcpServers": {
-    "okhub": {
-      "command": "okhub-cli",
-      "args": ["mcp"]
-    }
-  }
-}`,
-  },
-  {
-    id: "codex",
-    label: "Codex",
-    fileHint: "~/.codex/config.toml (또는 앱 내 실행 시 자동 주입)",
-    snippet: `[mcp_servers.okhub]
-command = "okhub-cli"
-args = ["mcp"]`,
-  },
-  {
-    id: "agy",
-    label: "Antigravity / Cursor",
-    fileHint: "MCP 서버 설정 JSON",
-    snippet: `{
-  "mcpServers": {
-    "okhub": {
-      "command": "okhub-cli",
-      "args": ["mcp"]
-    }
-  }
-}`,
-  },
+const install = "cargo install --path src-tauri --bin okhub-cli";
+const jsonConfig = JSON.stringify({mcpServers:{okhub:{command:"okhub-cli",args:["mcp"]}}},null,2);
+const clients = [
+  {label:"Codex", path:"~/.codex/config.toml", config:'[mcp_servers.okhub]\ncommand = "okhub-cli"\nargs = ["mcp"]'},
+  {label:"Claude Code", path:".mcp.json", config:jsonConfig},
+  {label:"Antigravity / Cursor", path:"MCP 서버 설정 JSON", config:jsonConfig},
 ];
+const noWrite = "편집하려면 저장소 쓰기 권한이 필요합니다.";
 
-export function AiSettingsPanel({
-  gateway = sharedGateway,
-}: {
-  gateway?: AiGateway;
-}) {
-  const queryClient = useQueryClient();
-  const activeProject = useOptionalActiveProject();
-  const scopeKey =
-    activeProject?.activeWorkspaceId ??
-    activeProject?.activeWorkspace?.id ??
-    DEFAULT_WORKSPACE_SCOPE;
-  const [cliCommand, setCliCommand] = useState("");
-  const [mcpClient, setMcpClient] = useState<McpClientId>("claude");
-  const [mcpCopied, setMcpCopied] = useState(false);
-  const seededRef = useRef(false);
-
-  // AI 화면과 같은 스코프 키를 쓴다. 상위 prefix(aiKeys.agentsMd)로 invalidate하면 양쪽이 함께 갱신된다.
-  const configQuery = useQuery({
-    queryKey: aiKeys.config,
-    queryFn: () => gateway.getConfig(),
-  });
-  const agentsQuery = useQuery({
-    queryKey: aiKeys.agentsMdFor(scopeKey),
-    queryFn: () => gateway.resolveAgentsMd(),
-  });
-  const appAgentsQuery = useQuery({
-    queryKey: aiKeys.appAgentsMd,
-    queryFn: () => gateway.resolveAppAgentsMd(),
-  });
-
-  // 폼 초기값은 최초 1회만 심는다. 이후 백그라운드 재조회가 입력 중
-  // 내용을 덮어쓰면 안 된다.
-  useEffect(() => {
-    if (configQuery.data && !seededRef.current) {
-      seededRef.current = true;
-      setCliCommand(configQuery.data.cli_command);
-    }
-  }, [configQuery.data]);
-
-  useEffect(() => {
-    if (agentsQuery.isError && agentsQuery.error) {
-      console.error("[ai-settings] agents md load failed", agentsQuery.error);
-    }
-  }, [agentsQuery.isError, agentsQuery.error]);
-
-  useEffect(() => {
-    if (appAgentsQuery.isError && appAgentsQuery.error) {
-      console.error("[ai-settings] app agents md load failed", appAgentsQuery.error);
-    }
-  }, [appAgentsQuery.isError, appAgentsQuery.error]);
-
-  const saveMutation = useMutation({
-    mutationFn: () => gateway.setConfig(cliCommand),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: aiKeys.config });
-    },
-  });
-  const createMutation = useMutation({
-    mutationFn: () => gateway.createAgentsMd(),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: aiKeys.agentsMd });
-    },
-  });
-
-  const isLoading = configQuery.isPending || agentsQuery.isPending;
-  const loadError = describeAiSettingsError(configQuery.error);
-  const isSaving = saveMutation.isPending;
-  const saveError = saveMutation.isError
-    ? describeAiSettingsError(saveMutation.error)
-    : null;
-  const saved = saveMutation.isSuccess;
-  const agentsContent = agentsQuery.data?.content ?? null;
-  const appAgentsContent = appAgentsQuery.data?.content ?? null;
-  const isCreating = createMutation.isPending;
-  const createError = createMutation.isError
-    ? describeAiSettingsError(createMutation.error)
-    : null;
-
-  const save = () => saveMutation.mutate();
-  const createFromTemplate = () => createMutation.mutate();
-  const activeMcpConfig =
-    MCP_CLIENT_CONFIGS.find((entry) => entry.id === mcpClient) ??
-    MCP_CLIENT_CONFIGS[0];
-
-  const handleCopyMcpSnippet = async () => {
-    if (!navigator.clipboard?.writeText) {
-      setMcpCopied(false);
-      return;
-    }
+function CopyBlock({content, label, action}:{content:string;label:string;action:string}) {
+  const [status,setStatus] = useState<"copied"|"failed"|null>(null);
+  async function copy() {
     try {
-      await navigator.clipboard.writeText(activeMcpConfig.snippet);
-      setMcpCopied(true);
-    } catch {
-      setMcpCopied(false);
-    }
-  };
+      await (isTauri() ? writeText(content) : navigator.clipboard.writeText(content));
+      setStatus("copied");
+    } catch { setStatus("failed"); }
+  }
+  return <div className="ai-code-wrap">
+    <pre className="ai-code" aria-label={label} tabIndex={0}>{content}</pre>
+    <Tooltip content={status==="copied"?"복사됨":action}>
+      <IconButton type="button" className="ai-icon" label={status==="copied"?"복사됨":action} onClick={() => void copy()}>
+        {status==="copied"?<Check aria-hidden="true" strokeWidth={1.75}/>:<Copy aria-hidden="true" strokeWidth={1.75}/>}
+      </IconButton>
+    </Tooltip>
+    <span role="status" className={status==="failed"?"ai-help":"sr-only"}>{status==="copied"?"복사됨":status==="failed"?"복사하지 못했습니다.":""}</span>
+  </div>;
+}
 
-  return (
-    <div>
-      <SectionHeader
-        title="AI 연동"
-      />
-      {loadError ? (
-        <div className="mt-[var(--space-4)]">
-          <StatusFeedback variant="content" tone="error">
-            <StatusFeedbackTitle>AI 설정을 불러오지 못했습니다</StatusFeedbackTitle>
-            <StatusFeedbackDescription>{loadError}</StatusFeedbackDescription>
-          </StatusFeedback>
-        </div>
-      ) : null}
-      <div className="mt-[var(--space-6)] grid gap-[var(--space-3)]">
-        <label
-          className="font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]"
-          htmlFor="ai-cli-command"
-        >
-          터미널용 CLI 명령
-        </label>
-        <Input
-          id="ai-cli-command"
-          value={cliCommand}
-          onChange={(event) => {
-            setCliCommand(event.target.value);
-            saveMutation.reset();
-          }}
-          placeholder="my-ai-cli"
-          disabled={isLoading}
-          className="w-full font-mono text-[length:var(--font-meta-size)]"
-        />
-        <p className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-          다른 AI CLI를 사용할 때만 입력하세요. AI 화면의 ‘사용자 지정’으로 실행합니다.
-        </p>
-        <div>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => void save()}
-            disabled={isLoading || isSaving}
-            loading={isSaving}
-          >
-            저장
-          </Button>
-        </div>
-        {saveError ? (
-          <StatusFeedback variant="field" tone="error">
-            {saveError}
-          </StatusFeedback>
-        ) : null}
-        {saved ? (
-          <p role="status" className="m-0 text-[var(--color-text-muted)]">
-            저장했습니다.
-          </p>
-        ) : null}
+function StateBadge({configured}:{configured:boolean}) {
+  return <StatusBadge tone={configured?"success":"neutral"}>{configured?"적용 중":"미설정"}</StatusBadge>;
+}
+function DisclosureIcon() { return <ChevronDown className="ai-chevron" aria-hidden="true" strokeWidth={1.75}/>; }
+
+type Draft = {type:"team"|"app"; base:string; text:string; snapshot?:TeamRules; review:boolean; scope:string};
+function errorCode(error:unknown): string | undefined {
+  return typeof error==="object" && error!==null && "code" in error ? String(error.code) : undefined;
+}
+function message(error:unknown,fallback:string) {
+  return typeof error==="object" && error!==null && "message" in error && typeof error.message==="string" ? error.message : fallback;
+}
+
+export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
+  const active = useOptionalActiveProject();
+  const scope = active?.activeWorkspaceId ?? active?.activeWorkspace?.id ?? "default";
+  const cache = useQueryClient();
+  const inputId = useId();
+  const [client,setClient] = useState(0);
+  const [command,setCommand] = useState<string|null>(null);
+  const [draft,setDraft] = useState<Draft|null>(null);
+  const [notice,setNotice] = useState("");
+  const [reviewRequired,setReviewRequired] = useState(false);
+  const config = useQuery({queryKey:aiKeys.config,queryFn:()=>gateway.getConfig()});
+  const team = useQuery({queryKey:["ai","teamRules",scope],queryFn:async ():Promise<TeamRules>=>{
+    if(gateway.loadTeamRules) return gateway.loadTeamRules();
+    const local=await gateway.resolveAgentsMd();
+    return {content:local.content, repository:local.repository_full_name??"", repositoryId:"",head:"",template:"",canEdit:false};
+  },retry:false});
+  const common = useQuery({queryKey:aiKeys.appAgentsMd,queryFn:()=>gateway.resolveAppAgentsMd()});
+  const commandSave = useMutation({mutationFn:(value:string)=>gateway.setConfig(value),onSuccess:(_,value)=>{
+    cache.setQueryData(aiKeys.config,{cli_command:value});
+    setCommand(null);
+    void cache.invalidateQueries({queryKey:aiKeys.config});
+  }});
+  const ruleSave=useMutation({mutationFn:async (value:Draft)=>{
+    if(value.scope!==scope) throw new Error("워크스페이스가 변경됐습니다.");
+    if(value.type==="team" && value.snapshot && gateway.saveTeamRules) {
+      await gateway.saveTeamRules(value.snapshot.repositoryId,value.snapshot.head,value.text);
+    } else if(value.type==="app" && gateway.saveAppRules) {
+      await gateway.saveAppRules(value.base,value.text);
+    } else throw new Error("이 규칙을 저장할 수 없습니다.");
+  },onSuccess:(_,value)=>{
+    setDraft(null);
+    setNotice("규칙을 저장했습니다.");
+    if(value.type==="team"){
+      void cache.invalidateQueries({queryKey:["ai","teamRules",value.scope]});
+      void cache.invalidateQueries({queryKey:aiKeys.agentsMd});
+    } else void cache.invalidateQueries({queryKey:aiKeys.appAgentsMd});
+  },onError:()=>setReviewRequired(true)});
+  useEffect(()=>{setDraft(null);setNotice("");},[scope]);
+  const refreshReview = useMutation({mutationFn:async (value:Draft)=>{
+    if(value.type==="team"){
+      if(!gateway.loadTeamRules) throw new Error("최신 규칙을 불러오지 못했습니다.");
+      const latest=await gateway.loadTeamRules();
+      if(latest.repositoryId!==value.snapshot?.repositoryId) throw new Error("규칙 저장소가 변경됐습니다.");
+      return {...value,base:latest.content??"",snapshot:latest,review:true};
+    }
+    const latest=await gateway.resolveAppAgentsMd();
+    return {...value,base:latest.content,review:true};
+  },onSuccess:(value)=>{
+    if(value.scope!==scope)return;
+    setDraft(value);ruleSave.reset();setReviewRequired(false);
+  }});
+  function openDraft(type:Draft["type"], text:string) {
+    const base=(type==="team"?team.data?.content:common.data?.content)??"";
+    setNotice("");ruleSave.reset();refreshReview.reset();setReviewRequired(false);
+    setDraft({type,base,text,review:false,scope,snapshot:type==="team"?team.data:undefined});
+  }
+  function rulePanel(type:Draft["type"]) {
+    const isTeam=type==="team";
+    const query=isTeam?team:common;
+    const title=isTeam?"워크스페이스 규칙":"앱 공통 규칙";
+    const content=query.data?.content??"";
+    const configured=Boolean(content.trim());
+    const canEdit=isTeam?Boolean(team.data?.canEdit&&gateway.saveTeamRules):Boolean(gateway.saveAppRules);
+    return <details className="ai-disclosure">
+      <summary id={isTeam?"ai-team-disclosure":"ai-common-disclosure"}>{title}{query.isSuccess&&<StateBadge configured={configured}/>}<DisclosureIcon/></summary>
+      <div className="ai-disclosure-body" role="region" aria-label={title}>
+        {query.isPending?<p role="status">불러오는 중</p>:query.isError?<StatusFeedback variant="field" tone="error">{title}을 불러오지 못했습니다.</StatusFeedback>:<>
+          {configured?<div className="ai-code-wrap">
+            <pre className="ai-code" aria-label={title+" 미리보기"} tabIndex={0}>{content}</pre>
+            <Tooltip content={canEdit?"규칙 편집":noWrite}>
+              <IconButton type="button" className="ai-icon" label={title+" 편집"} aria-disabled={!canEdit||undefined} onClick={()=>{if(canEdit)openDraft(type,content);}}>
+                <Pencil aria-hidden="true" strokeWidth={1.75}/>
+              </IconButton>
+            </Tooltip>
+          </div>:<>
+            <p>{isTeam?"이 워크스페이스의 규칙이 없습니다.":"기본 규칙 파일의 내용이 비어 있습니다."}</p>
+            {canEdit&&<Button className="justify-self-start" type="button" onClick={()=>openDraft(type,isTeam?team.data?.template??"":(common.data?.template??""))}>{isTeam?"템플릿으로 만들기":"기본 규칙 사용"}</Button>}
+          </>}
+          <p className="ai-help">{isTeam?"이 워크스페이스에서 팀이 함께 사용하는 규칙입니다.":"이 기기의 모든 워크스페이스에서 사용하며, 변경 내용은 이 기기에만 저장됩니다."}</p>
+          {isTeam&&!canEdit&&team.data?.repository&&<div className="ai-help">
+            <p><strong>{team.data.repository}</strong> 관리자에게 쓰기 권한을 요청하세요.</p>
+            <p>관리자는 저장소의 <strong>Settings → Collaborators &amp; teams</strong>에서 내 계정 또는 소속 팀을 찾아 역할을 <strong>Write 이상</strong>으로 변경할 수 있습니다.</p>
+          </div>}
+        </>}
       </div>
-      <section
-        aria-label="저장소 공통 규칙"
-        className="mt-[var(--space-6)] grid gap-[var(--space-3)]"
-      >
-        <div className="flex flex-wrap items-center gap-[var(--space-2)]">
-          <h3 className="m-0 font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-            저장소 공통 규칙
-          </h3>
-          {!isLoading && !agentsQuery.isError ? (
-            <StatusBadge tone={agentsContent ? "success" : "neutral"}>
-              {agentsContent ? "적용 중" : "미설정"}
-            </StatusBadge>
-          ) : null}
+    </details>;
+  }
+  const currentCommand=command??config.data?.cli_command??"";
+  const busy=ruleSave.isPending||refreshReview.isPending;
+  const saveCode=errorCode(ruleSave.error);
+  const refreshNeeded=saveCode==="workspace_changed_since_preview"||saveCode==="github_unavailable"||saveCode==="github_network_error";
+  return <div className="ai-settings">
+    <SectionHeader title="AI 연동"/>
+    <section aria-label="외부 AI 앱 연결" className="ai-card">
+      <h3>외부 AI 앱 연결</h3>
+      <p className="ai-help">아래 명령으로 OkHub CLI를 설치한 뒤 연결 설정을 추가하세요.</p>
+      <CopyBlock content={install} label="okhub-cli 설치 명령" action="설치 명령 복사"/>
+      <div role="group" aria-label="연결할 AI 앱" className="flex flex-wrap gap-2">
+        {clients.map((item,index)=><Button key={item.label} type="button" variant="secondary" aria-pressed={client===index} className={client===index?"ai-client-selected":undefined} onClick={()=>setClient(index)}>{item.label}</Button>)}
+      </div>
+      <p className="ai-help">설정 위치: {clients[client].path}</p>
+      <CopyBlock key={client} content={clients[client].config} label="MCP 클라이언트 설정 예시" action="설정 복사"/>
+      <p className="ai-help">앱 안의 AI 터미널은 별도 연결 없이 사용할 수 있습니다.</p>
+    </section>
+    <section className="ai-card" aria-label="AI 작업 규칙">
+      <h3>AI 작업 규칙</h3>
+      <div>{rulePanel("team")}{rulePanel("app")}</div>
+      {notice&&<p role="status" className="ai-help">{notice}</p>}
+    </section>
+    <section className="ai-card">
+      <details className="ai-disclosure ai-custom">
+        <summary>사용자 지정 AI{config.isSuccess&&<StateBadge configured={Boolean(config.data.cli_command.trim())}/>}<DisclosureIcon/></summary>
+        <div className="ai-disclosure-body">
+          <label htmlFor={inputId}>실행 명령</label>
+          <form className="ai-command-row" onSubmit={event=>{event.preventDefault();if(config.isSuccess&&!commandSave.isPending) commandSave.mutate(currentCommand);}}>
+            <Input id={inputId} className="ai-command-input" value={currentCommand} placeholder="my-ai-cli" disabled={!config.isSuccess||commandSave.isPending} onChange={event=>{setCommand(event.target.value);commandSave.reset();}}/>
+            <Button type="submit" variant="secondary" disabled={!config.isSuccess||commandSave.isPending} loading={commandSave.isPending}>저장</Button>
+          </form>
+          <p className="ai-help">다른 AI CLI를 사용할 때만 입력하세요.</p>
+          {(config.isError||commandSave.isError)&&<StatusFeedback variant="field" tone="error">{message(config.error??commandSave.error,"AI 설정을 불러오거나 저장하지 못했습니다.")}</StatusFeedback>}
+          {commandSave.isSuccess&&<p role="status">저장했습니다.</p>}
         </div>
-        {isLoading ? (
-          <p role="status" className="m-0 text-[var(--color-text-muted)]">
-            불러오는 중
-          </p>
-        ) : agentsContent ? (
-          <pre
-            aria-label="저장소 공통 규칙 미리보기"
-            tabIndex={0}
-            className="max-h-64 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-[var(--space-3)] text-[length:var(--font-meta-size)]"
-          >
-            {previewLines(agentsContent)}
-          </pre>
-        ) : agentsQuery.isError ? (
-          <StatusFeedback variant="field" tone="error">
-            저장소 공통 규칙을 불러오지 못했습니다.
-          </StatusFeedback>
-        ) : (
-          <>
-            <p className="m-0 text-[var(--color-text-muted)]">
-              아직 저장소 공통 규칙이 없습니다. 기본 템플릿으로 만들면 이 저장소의 AI 작업 규칙으로 사용됩니다.
-            </p>
-            <div>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => void createFromTemplate()}
-                disabled={isLoading || isCreating}
-                loading={isCreating}
-              >
-                템플릿으로 만들기
-              </Button>
-            </div>
-            {createError ? (
-              <StatusFeedback variant="field" tone="error">
-                {createError}
-              </StatusFeedback>
-            ) : null}
-          </>
-        )}
-      </section>
-      <section
-        aria-label="허브 공통 규칙"
-        className="mt-[var(--space-6)] grid gap-[var(--space-3)]"
-      >
-        <div className="flex flex-wrap items-center gap-[var(--space-2)]">
-          <h3 className="m-0 font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-            허브 공통 규칙
-          </h3>
-          {!(isLoading || appAgentsQuery.isPending) && !appAgentsQuery.isError ? (
-            <StatusBadge tone={appAgentsContent ? "success" : "neutral"}>
-              {appAgentsContent ? "적용 중" : "미설정"}
-            </StatusBadge>
-          ) : null}
+      </details>
+    </section>
+    <Dialog open={draft!==null&&draft.scope===scope} onOpenChange={open=>{if(!open&&!busy)setDraft(null);}}>
+      {draft&&<DialogContent size={draft.review?"wide":"default"} aria-label={draft.review?"변경 내용 확인":"규칙 편집"} className={draft.review?"ai-settings-dialog ai-review":"ai-settings-dialog"} onCloseAutoFocus={event=>{if(document.activeElement instanceof HTMLElement&&document.activeElement.closest(".ai-settings"))return;event.preventDefault(); const el=document.getElementById(draft.type==="team"?"ai-team-disclosure":"ai-common-disclosure");el?.focus();}}>
+        <DialogTitle>{draft.review?"변경 내용 확인":draft.type==="team"?"워크스페이스 규칙 편집":"앱 공통 규칙 편집"}</DialogTitle>
+        <DialogDescription>{draft.type==="team"?"저장하면 팀 저장소의 규칙이 바로 변경됩니다.":"이 기기에만 저장합니다."}</DialogDescription>
+        <div className="ai-editor-content">
+          {draft.review?<RuleDiff before={draft.base} after={draft.text}/>:<>
+            <label htmlFor={inputId+"-rules"}>규칙 내용</label>
+            <textarea id={inputId+"-rules"} className="ai-rule-input" value={draft.text} onChange={event=>setDraft({...draft,text:event.target.value})}/>
+          </>}
+          {ruleSave.isError&&<StatusFeedback variant="content" tone={saveCode==="workspace_changed_since_preview"?"warning":"error"}>{message(ruleSave.error,"규칙을 저장하지 못했습니다.")}</StatusFeedback>}
+          {refreshReview.isError&&<StatusFeedback variant="field" tone="error">최신 규칙을 불러오지 못했습니다.</StatusFeedback>}
         </div>
-        {isLoading || appAgentsQuery.isPending ? (
-          <p role="status" className="m-0 text-[var(--color-text-muted)]">
-            불러오는 중
-          </p>
-        ) : appAgentsContent ? (
-          <pre
-            aria-label="허브 공통 규칙 미리보기"
-            tabIndex={0}
-            className="max-h-64 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-[var(--space-3)] text-[length:var(--font-meta-size)]"
-          >
-            {previewLines(appAgentsContent, 10)}
-          </pre>
-        ) : appAgentsQuery.isError ? (
-          <StatusFeedback variant="field" tone="error">
-            허브 공통 규칙을 불러오지 못했습니다.
-          </StatusFeedback>
-        ) : (
-          <p className="m-0 text-[var(--color-text-muted)]">
-            허브 공통 규칙이 아직 설정되지 않았습니다.
-          </p>
-        )}
-      </section>
-      <section
-        aria-label="MCP 서버 연결 (외부 AI 에이전트)"
-        className="mt-[var(--space-6)] grid gap-[var(--space-3)]"
-      >
-        <div className="flex flex-wrap items-center gap-[var(--space-2)]">
-          <h3 className="m-0 font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-            MCP 서버 연결 (외부 AI 에이전트)
-          </h3>
-          <StatusBadge tone="neutral">STDIO</StatusBadge>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="secondary" disabled={busy} onClick={()=>draft.review?setDraft({...draft,review:false}):setDraft(null)}>{draft.review?"이전":"취소"}</Button>
+          {!draft.review?<Button type="button" disabled={draft.text===draft.base} onClick={()=>setDraft({...draft,review:true})}>변경 내용 확인</Button>:
+            refreshNeeded?<Button type="button" loading={refreshReview.isPending} disabled={busy} onClick={()=>refreshReview.mutate(draft)}>최신 내용과 비교</Button>:
+            <Button type="button" disabled={busy||reviewRequired||draft.text===draft.base||(draft.type==="team"&&!draft.snapshot?.canEdit)} loading={ruleSave.isPending} onClick={()=>ruleSave.mutate(draft)}>저장</Button>}
         </div>
-        <p className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-          외부 AI 앱에서 OkHub를 사용하려면 아래 연결 설정을 추가하세요. 앱 안 터미널에는 자동으로 연결됩니다.
-        </p>
-        <div className="grid gap-[var(--space-2)]">
-          <p className="m-0 font-[number:var(--font-weight-control)] text-[length:var(--font-meta-size)] text-[var(--color-text-strong)]">
-            1. CLI 바이너리 준비
-          </p>
-          <pre
-            aria-label="okhub-cli 설치 명령"
-            tabIndex={0}
-            className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-[var(--space-3)] font-mono text-[length:var(--font-meta-size)]"
-          >
-            {MCP_INSTALL_COMMAND}
-          </pre>
-        </div>
-        <div className="grid gap-[var(--space-2)]">
-          <div className="flex flex-wrap items-center justify-between gap-[var(--space-2)]">
-            <div
-              role="group"
-              aria-label="MCP 클라이언트 선택"
-              className="flex min-w-0 flex-1 flex-wrap items-center gap-[var(--space-2)]"
-            >
-              {MCP_CLIENT_CONFIGS.map((entry) => {
-                const selected = entry.id === activeMcpConfig.id;
-                return (
-                  <Button
-                    key={entry.id}
-                    type="button"
-                    variant={selected ? "secondary" : "ghost"}
-                    aria-pressed={selected}
-                    onClick={() => {
-                      setMcpClient(entry.id);
-                      setMcpCopied(false);
-                    }}
-                  >
-                    {entry.label}
-                  </Button>
-                );
-              })}
-            </div>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => void handleCopyMcpSnippet()}
-            >
-              {mcpCopied ? "복사됨" : "설정 복사"}
-            </Button>
-          </div>
-          <div className="grid gap-[var(--space-2)]">
-            <p className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-              설정 위치: {activeMcpConfig.fileHint}
-            </p>
-            <pre
-              aria-label="MCP 클라이언트 설정 예시"
-              tabIndex={0}
-              className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-[var(--space-3)] font-mono text-[length:var(--font-meta-size)]"
-            >
-              {activeMcpConfig.snippet}
-            </pre>
-          </div>
-        </div>
-      </section>
-    </div>
-  );
+      </DialogContent>}
+    </Dialog>
+  </div>;
 }

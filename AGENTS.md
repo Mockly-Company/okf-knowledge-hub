@@ -1,5 +1,7 @@
 # AGENTS.md — OkHub (`okf-knowledge-hub`) 역할 경계 및 개발 작업 규칙
 
+앱 UI와 시안 작업은 [디자인 시스템](DESIGN.md)을 따른다. 기능 아이콘은 Lucide로 통일한다.
+
 > **적용 범위 구분 (필독)**
 > - **OkHub 앱을 사용해 연결된 외부 프로젝트·문서 워크스페이스(`.okf/AGENTS.md`)에서 동작할 때**: OkHub 워크스페이스 AI 워크플로우는 애플리케이션 코드를 직접 구현(코딩·빌드·구현 PR 생성)하지 않는다.
 > - **`okf-knowledge-hub` 앱 자체의 개발/유지보수 세션에서 사용자가 기능 구현·버그 수정·이슈 처리를 명시적으로 지시한 경우**: 본 저장소(`Mockly-Company/okf-knowledge-hub`)의 소스 코드 구현, 테스트 검증 및 구현 PR 생성이 허용된다.
