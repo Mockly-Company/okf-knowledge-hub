@@ -18,8 +18,13 @@ export interface SharedWorkspaceRecord {
   baseRepositoryId: string;
   baseRepositoryFullName: string;
   name: string;
+  docsRepositoryId?: string | null;
   docsRepositoryFullName: string | null;
+  projectId?: string | null;
+  projectOwner?: string | null;
+  projectNumber?: number | null;
   projectTitle: string | null;
+  projectScope?: "organization" | "user" | null;
   updatedByLogin: string;
   updatedAt: string;
 }
@@ -29,8 +34,13 @@ export interface PublishSharedWorkspaceInput {
   baseRepositoryId: string;
   baseRepositoryFullName: string;
   name: string;
+  docsRepositoryId?: string | null;
   docsRepositoryFullName: string | null;
+  projectId?: string | null;
+  projectOwner?: string | null;
+  projectNumber?: number | null;
   projectTitle: string | null;
+  projectScope?: "organization" | "user" | null;
 }
 
 export interface PrNotificationEvent {

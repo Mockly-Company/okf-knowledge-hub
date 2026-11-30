@@ -203,6 +203,7 @@ pub fn run() {
             commands::realtime::reconnect_realtime_hub,
             commands::realtime::list_shared_workspaces,
             commands::realtime::publish_shared_workspace,
+            commands::realtime::delete_shared_workspace,
             commands::realtime::list_realtime_notifications,
             commands::realtime::list_workspace_chat_messages,
             commands::realtime::send_workspace_chat_message,

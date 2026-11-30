@@ -70,6 +70,13 @@ export class TauriRealtimeHubGateway implements RealtimeHubGateway {
     return invoke<SharedWorkspaceRecord>("publish_shared_workspace", { input });
   }
 
+  async deleteSharedWorkspace(workspaceId: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
+    }
+    await invoke<void>("delete_shared_workspace", { workspaceId });
+  }
+
   async listNotifications(
     since?: string,
     limit?: number,

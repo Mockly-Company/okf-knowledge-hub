@@ -92,8 +92,13 @@ class InMemoryStatement {
         base_repository_id,
         base_repository_full_name,
         name,
+        docs_repository_id,
         docs_repository_full_name,
+        project_id,
+        project_owner,
+        project_number,
         project_title,
+        project_scope,
         updated_by_login,
         updated_at,
       ] = this.args;
@@ -103,8 +108,13 @@ class InMemoryStatement {
         base_repository_id,
         base_repository_full_name,
         name,
+        docs_repository_id,
         docs_repository_full_name,
+        project_id,
+        project_owner,
+        project_number,
         project_title,
+        project_scope,
         updated_by_login,
         updated_at,
       });
@@ -431,7 +441,7 @@ describe("Cloudflare Realtime Hub router", () => {
       env.SESSION_JWT_SECRET,
     );
 
-    // Alice publishes a workspace under installation 1001
+    // Alice publishes a workspace combo with custom alias under installation 1001
     const putRes = await handleRequest(
       new Request("https://hub.example/api/workspaces/ws-alpha", {
         method: "PUT",
@@ -443,23 +453,52 @@ describe("Cloudflare Realtime Hub router", () => {
           installationId: 1001,
           baseRepositoryId: "repo-1",
           baseRepositoryFullName: "Mockly-Company/alpha-docs",
-          name: "Alpha Workspace",
+          name: "OkHub 정식 기획 조합",
+          docsRepositoryId: "repo-1",
           docsRepositoryFullName: "Mockly-Company/alpha-docs",
+          projectId: "PVT_123",
+          projectOwner: "Mockly-Company",
+          projectNumber: 3,
           projectTitle: "Alpha Board",
+          projectScope: "organization",
         }),
       }),
       env,
     );
     expect(putRes.status).toBe(200);
 
-    // Bob sees it, Mallory does not
+    // Bob sees the full Project+Repo preset with custom alias, Mallory does not
     const bobList = await handleRequest(
       new Request("https://hub.example/api/workspaces", {
         headers: { Authorization: `Bearer ${userBToken}` },
       }),
       env,
     );
-    expect(((await bobList.json()) as { workspaces: unknown[] }).workspaces).toHaveLength(1);
+    const bobWorkspaces = (
+      (await bobList.json()) as {
+        workspaces: Array<{
+          name: string;
+          docsRepositoryId: string | null;
+          docsRepositoryFullName: string | null;
+          projectId: string | null;
+          projectOwner: string | null;
+          projectNumber: number | null;
+          projectTitle: string | null;
+          projectScope: string | null;
+        }>;
+      }
+    ).workspaces;
+    expect(bobWorkspaces).toHaveLength(1);
+    expect(bobWorkspaces[0]).toMatchObject({
+      name: "OkHub 정식 기획 조합",
+      docsRepositoryId: "repo-1",
+      docsRepositoryFullName: "Mockly-Company/alpha-docs",
+      projectId: "PVT_123",
+      projectOwner: "Mockly-Company",
+      projectNumber: 3,
+      projectTitle: "Alpha Board",
+      projectScope: "organization",
+    });
 
     const malloryList = await handleRequest(
       new Request("https://hub.example/api/workspaces", {
@@ -541,5 +580,32 @@ describe("Cloudflare Realtime Hub router", () => {
     expect((await bobUnread2.json()) as { unreadCounts: Record<string, number> }).toEqual({
       unreadCounts: {},
     });
+
+    // Mallory cannot delete installation 1001 preset; Alice can delete it
+    const forbiddenDel = await handleRequest(
+      new Request("https://hub.example/api/workspaces/ws-alpha", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+      }),
+      env,
+    );
+    expect(forbiddenDel.status).toBe(403);
+
+    const aliceDel = await handleRequest(
+      new Request("https://hub.example/api/workspaces/ws-alpha", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${userAToken}` },
+      }),
+      env,
+    );
+    expect(aliceDel.status).toBe(200);
+
+    const bobListAfterDel = await handleRequest(
+      new Request("https://hub.example/api/workspaces", {
+        headers: { Authorization: `Bearer ${userBToken}` },
+      }),
+      env,
+    );
+    expect(((await bobListAfterDel.json()) as { workspaces: unknown[] }).workspaces).toHaveLength(0);
   });
 });

@@ -45,6 +45,14 @@ pub async fn publish_shared_workspace(
 }
 
 #[tauri::command]
+pub async fn delete_shared_workspace(
+    state: State<'_, AppServices>,
+    workspace_id: String,
+) -> CommandResult<()> {
+    state.realtime.delete_shared_workspace(&workspace_id).await
+}
+
+#[tauri::command]
 pub async fn list_realtime_notifications(
     state: State<'_, AppServices>,
     since: Option<String>,

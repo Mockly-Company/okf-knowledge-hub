@@ -127,16 +127,24 @@ export function WorkspaceManagementPage({ gateway, embedded = false, titleId = "
       const read = await gateway.readWorkspace(workspaceId);
       if (read.status === "live" || read.status === "stale") {
         const ws = read.detail.workspace;
-        const defaultProjId = ws.defaultProjectId ?? ws.projects[0]?.id ?? null;
+        const defaultProj =
+          ws.projects.find((p) => p.id === ws.defaultProjectId) ??
+          ws.projects[0] ??
+          null;
         await realtimeHub.publishSharedWorkspace({
           workspaceId: ws.id,
           baseRepositoryId: ws.sourceRepository.repositoryId,
           baseRepositoryFullName: ws.sourceRepository.fullName,
           name: ws.name,
+          docsRepositoryId: ws.docsRepository?.id ?? null,
           docsRepositoryFullName: ws.docsRepository?.full_name ?? null,
+          projectId: defaultProj?.id ?? null,
+          projectOwner: defaultProj?.owner ?? null,
+          projectNumber: defaultProj?.number ?? null,
           projectTitle:
-            (defaultProjId ? ws.projectTitles?.[defaultProjId] : undefined) ??
+            (defaultProj ? ws.projectTitles?.[defaultProj.id] : undefined) ??
             null,
+          projectScope: defaultProj?.scope ?? null,
         });
       }
     } catch {
@@ -180,6 +188,11 @@ export function WorkspaceManagementPage({ gateway, embedded = false, titleId = "
       {!!list?.workspaces.length && <ul className="workspace-management-rows">{list.workspaces.map(item => <li key={item.id} className="workspace-management-list-row"><Button variant="ghost" className="workspace-management-list-button" onClick={() => choose(item.id)}><span className="truncate">{item.title ?? item.source?.fullName ?? "워크스페이스"}</span></Button>{item.error && <p role="alert">{item.error.message}</p>}</li>)}</ul>}
       <SharedWorkspacesPanel
         registeredWorkspaceIds={new Set((list?.workspaces ?? []).map((item) => item.id))}
+        listRepositories={(cursor) => gateway.listRepositories(cursor)}
+        onComboApplied={() => {
+          void loadList();
+          void onRegistrationChange?.();
+        }}
         onImport={(source) => {
           setInspectSource(source);
           setImporting(true);
@@ -204,6 +217,6 @@ export function WorkspaceManagementPage({ gateway, embedded = false, titleId = "
     <Dialog open={pendingLeave !== null} onOpenChange={open => { if (!open){pendingLeave?.cancel?.();setPendingLeave(null);} }}><DialogContent {...leaveFocus}><DialogHeader><DialogTitle>{editor.locked ? "저장 결과 확인을 나갈까요?" : "변경 내용을 버릴까요?"}</DialogTitle></DialogHeader>{editor.locked && <DialogBody>요청한 변경은 취소되지 않아요.</DialogBody>}<DialogFooter><Button variant="secondary" onClick={() => {pendingLeave?.cancel?.();setPendingLeave(null);}}>{editor.locked ? "계속 확인" : "계속 편집"}</Button><Button variant="destructive" onClick={() => { const action = pendingLeave; setPendingLeave(null);setPreviousIntent(null); void editor.cancel(); action?.proceed(); }}>{editor.locked ? "나가기" : "버리기"}</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={latestOpen} onOpenChange={open=>{if(!latestBusy)setLatestOpen(open);}}><DialogContent {...latestFocus} className="workspace-review-dialog"><DialogHeader><DialogTitle>최신 내용 확인</DialogTitle></DialogHeader><DialogBody>{latestBusy&&<p role="status">확인하는 중…</p>}{latestError&&<p role="alert">{latestError}</p>}{editor.error&&<p role="alert">{editor.error}</p>}{(editor.state??previousIntent)&&<section><p>내 변경</p><WorkspaceDraftSummary state={(editor.state??previousIntent)!}/></section>}{latestRead?.status==="live"?<section><p>현재 연결</p><WorkspaceConnections workspace={latestRead.detail.workspace} onOpen={openRepository}/></section>:latestRead&&<p role="alert">최신 연결을 확인하지 못했어요.</p>}</DialogBody><DialogFooter><Button variant="secondary" disabled={latestBusy} onClick={()=>setLatestOpen(false)}>취소</Button><Button loading={latestBusy} disabled={latestRead?.status!=="live"} onClick={()=>void editLatest()}>최신 내용으로 편집</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={disconnecting} onOpenChange={open=>{if(!disconnectBusy)setDisconnecting(open);}}><DialogContent {...disconnectFocus}><DialogHeader><DialogTitle>연결을 해제할까요?</DialogTitle></DialogHeader><DialogBody><p>GitHub와 저장소 파일은 삭제하지 않아요.</p>{detailError&&<p role="alert">{detailError}</p>}</DialogBody><DialogFooter><Button variant="secondary" disabled={disconnectBusy} onClick={()=>setDisconnecting(false)}>취소</Button><Button variant="destructive" loading={disconnectBusy} onClick={()=>void disconnect()}>연결 해제</Button></DialogFooter></DialogContent></Dialog>
-    <WorkspaceImportDialog fallbackFocusId={titleId} open={importing} initialSource={inspectSource} replacingWorkspaceId={replacing} onOpenChange={open=>{setImporting(open);if(!open){setInspectSource(null);setReplacing(null);}}} gateway={gateway} setupError={editor.error} onSetup={configuring||replacing ? undefined : async(source,name,signal)=>{ const state=await editor.begin({mode:"new",source,name});if(!state)return false;if(signal.aborted){await editor.cancel();return false;}setConfiguring(true);setImporting(false);return true; }} onRegistered={result => { setImporting(false);setInspectSource(null);if (realtimeHub && realtimeHub.status.state === "connected") { const defaultProjId = result.workspace.defaultProjectId ?? result.workspace.projects[0]?.id ?? null; void realtimeHub.publishSharedWorkspace({ workspaceId: result.workspace.id, baseRepositoryId: result.workspace.sourceRepository.repositoryId, baseRepositoryFullName: result.workspace.sourceRepository.fullName, name: result.workspace.name, docsRepositoryFullName: result.workspace.docsRepository?.full_name ?? null, projectTitle: (defaultProjId ? result.workspace.projectTitles?.[defaultProjId] : undefined) ?? null }).catch(() => undefined); } if(replacing){setReplacing(null);void loadDetail(result.workspace.id);void loadList();void Promise.resolve(onRegistrationChange?.()).catch(error=>setDetailError(describe(error)));return;}if(configuring){void editor.cancel();setConfiguring(false);choose(result.workspace.id);}void loadList(); void preparation.prepare(result.workspace.id); }} />
+    <WorkspaceImportDialog fallbackFocusId={titleId} open={importing} initialSource={inspectSource} replacingWorkspaceId={replacing} onOpenChange={open=>{setImporting(open);if(!open){setInspectSource(null);setReplacing(null);}}} gateway={gateway} setupError={editor.error} onSetup={configuring||replacing ? undefined : async(source,name,signal)=>{ const state=await editor.begin({mode:"new",source,name});if(!state)return false;if(signal.aborted){await editor.cancel();return false;}setConfiguring(true);setImporting(false);return true; }} onRegistered={result => { setImporting(false);setInspectSource(null);if (realtimeHub && realtimeHub.status.state === "connected") { const defaultProj = result.workspace.projects.find(p => p.id === result.workspace.defaultProjectId) ?? result.workspace.projects[0] ?? null; void realtimeHub.publishSharedWorkspace({ workspaceId: result.workspace.id, baseRepositoryId: result.workspace.sourceRepository.repositoryId, baseRepositoryFullName: result.workspace.sourceRepository.fullName, name: result.workspace.name, docsRepositoryId: result.workspace.docsRepository?.id ?? null, docsRepositoryFullName: result.workspace.docsRepository?.full_name ?? null, projectId: defaultProj?.id ?? null, projectOwner: defaultProj?.owner ?? null, projectNumber: defaultProj?.number ?? null, projectTitle: (defaultProj ? result.workspace.projectTitles?.[defaultProj.id] : undefined) ?? null, projectScope: defaultProj?.scope ?? null }).catch(() => undefined); } if(replacing){setReplacing(null);void loadDetail(result.workspace.id);void loadList();void Promise.resolve(onRegistrationChange?.()).catch(error=>setDetailError(describe(error)));return;}if(configuring){void editor.cancel();setConfiguring(false);choose(result.workspace.id);}void loadList(); void preparation.prepare(result.workspace.id); }} />
   </div>;
 }

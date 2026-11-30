@@ -151,7 +151,9 @@ export async function handleRequest(
       return Response.json({ workspaces: [] });
     }
     const sql = `SELECT workspace_id, installation_id, base_repository_id, base_repository_full_name,
-      name, docs_repository_full_name, project_title, updated_by_login, updated_at
+      name, docs_repository_id, docs_repository_full_name,
+      project_id, project_owner, project_number, project_title, project_scope,
+      updated_by_login, updated_at
       FROM workspace_registry
       WHERE installation_id IN (${placeholders(session.installationIds.length)})
       ORDER BY updated_at DESC`;
@@ -159,21 +161,44 @@ export async function handleRequest(
       .bind(...session.installationIds)
       .all<Record<string, unknown>>();
     const workspaces: SharedWorkspaceRecord[] = (result.results ?? []).map(
-      (row) => ({
-        workspaceId: String(row.workspace_id),
-        installationId: Number(row.installation_id),
-        baseRepositoryId: String(row.base_repository_id),
-        baseRepositoryFullName: String(row.base_repository_full_name),
-        name: String(row.name),
-        docsRepositoryFullName:
-          typeof row.docs_repository_full_name === "string"
-            ? row.docs_repository_full_name
-            : null,
-        projectTitle:
-          typeof row.project_title === "string" ? row.project_title : null,
-        updatedByLogin: String(row.updated_by_login),
-        updatedAt: String(row.updated_at),
-      }),
+      (row) => {
+        const rawScope =
+          typeof row.project_scope === "string" ? row.project_scope : null;
+        const projectScope =
+          rawScope === "organization" || rawScope === "user" ? rawScope : null;
+        const rawProjectNum = row.project_number;
+        const parsedProjectNum =
+          rawProjectNum !== null &&
+          rawProjectNum !== undefined &&
+          Number.isInteger(Number(rawProjectNum)) &&
+          Number(rawProjectNum) > 0
+            ? Number(rawProjectNum)
+            : null;
+        return {
+          workspaceId: String(row.workspace_id),
+          installationId: Number(row.installation_id),
+          baseRepositoryId: String(row.base_repository_id),
+          baseRepositoryFullName: String(row.base_repository_full_name),
+          name: String(row.name),
+          docsRepositoryId:
+            typeof row.docs_repository_id === "string"
+              ? row.docs_repository_id
+              : null,
+          docsRepositoryFullName:
+            typeof row.docs_repository_full_name === "string"
+              ? row.docs_repository_full_name
+              : null,
+          projectId: typeof row.project_id === "string" ? row.project_id : null,
+          projectOwner:
+            typeof row.project_owner === "string" ? row.project_owner : null,
+          projectNumber: parsedProjectNum,
+          projectTitle:
+            typeof row.project_title === "string" ? row.project_title : null,
+          projectScope,
+          updatedByLogin: String(row.updated_by_login),
+          updatedAt: String(row.updated_at),
+        };
+      },
     );
     return Response.json({ workspaces });
   }
@@ -186,8 +211,13 @@ export async function handleRequest(
       baseRepositoryId?: unknown;
       baseRepositoryFullName?: unknown;
       name?: unknown;
+      docsRepositoryId?: unknown;
       docsRepositoryFullName?: unknown;
+      projectId?: unknown;
+      projectOwner?: unknown;
+      projectNumber?: unknown;
       projectTitle?: unknown;
+      projectScope?: unknown;
     };
     try {
       body = (await request.json()) as typeof body;
@@ -222,28 +252,61 @@ export async function handleRequest(
       return jsonError(403, "Workspace belongs to another installation");
     }
 
+    const docsRepositoryId =
+      typeof body.docsRepositoryId === "string" && body.docsRepositoryId.trim()
+        ? body.docsRepositoryId.trim()
+        : null;
     const docsRepositoryFullName =
       typeof body.docsRepositoryFullName === "string" &&
       body.docsRepositoryFullName.trim()
         ? body.docsRepositoryFullName.trim()
         : null;
+    const projectId =
+      typeof body.projectId === "string" && body.projectId.trim()
+        ? body.projectId.trim()
+        : null;
+    const projectOwner =
+      typeof body.projectOwner === "string" && body.projectOwner.trim()
+        ? body.projectOwner.trim()
+        : null;
+    const rawProjectNumber =
+      body.projectNumber === null || body.projectNumber === undefined
+        ? null
+        : Number(body.projectNumber);
+    const projectNumber =
+      rawProjectNumber !== null &&
+      Number.isInteger(rawProjectNumber) &&
+      rawProjectNumber > 0
+        ? rawProjectNumber
+        : null;
     const projectTitle =
       typeof body.projectTitle === "string" && body.projectTitle.trim()
         ? body.projectTitle.trim()
+        : null;
+    const projectScope: "organization" | "user" | null =
+      body.projectScope === "organization" || body.projectScope === "user"
+        ? body.projectScope
         : null;
     const updatedAt = new Date().toISOString();
 
     await env.DB.prepare(
       `INSERT INTO workspace_registry (
         workspace_id, installation_id, base_repository_id, base_repository_full_name,
-        name, docs_repository_full_name, project_title, updated_by_login, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        name, docs_repository_id, docs_repository_full_name,
+        project_id, project_owner, project_number, project_title, project_scope,
+        updated_by_login, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(workspace_id) DO UPDATE SET
         base_repository_id = excluded.base_repository_id,
         base_repository_full_name = excluded.base_repository_full_name,
         name = excluded.name,
+        docs_repository_id = excluded.docs_repository_id,
         docs_repository_full_name = excluded.docs_repository_full_name,
+        project_id = excluded.project_id,
+        project_owner = excluded.project_owner,
+        project_number = excluded.project_number,
         project_title = excluded.project_title,
+        project_scope = excluded.project_scope,
         updated_by_login = excluded.updated_by_login,
         updated_at = excluded.updated_at`,
     )
@@ -253,8 +316,13 @@ export async function handleRequest(
         baseRepositoryId,
         baseRepositoryFullName,
         name,
+        docsRepositoryId,
         docsRepositoryFullName,
+        projectId,
+        projectOwner,
+        projectNumber,
         projectTitle,
+        projectScope,
         session.login,
         updatedAt,
       )
@@ -266,8 +334,13 @@ export async function handleRequest(
       baseRepositoryId,
       baseRepositoryFullName,
       name,
+      docsRepositoryId,
       docsRepositoryFullName,
+      projectId,
+      projectOwner,
+      projectNumber,
       projectTitle,
+      projectScope,
       updatedByLogin: session.login,
       updatedAt,
     };

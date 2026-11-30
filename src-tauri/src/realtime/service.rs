@@ -266,33 +266,34 @@ impl RealtimeHubService {
         input: PublishSharedWorkspaceInput,
     ) -> Result<SharedWorkspaceRecord, AppError> {
         let (hub_url, auth) = self.require_configured_and_authed()?;
+        let repo_hint = input
+            .docs_repository_full_name
+            .as_deref()
+            .or(Some(input.base_repository_full_name.as_str()));
         let installation_id = self
-            .resolve_installation_for_repo(
-                &hub_url,
-                &auth,
-                Some(&input.workspace_id),
-                Some(&input.base_repository_full_name),
-            )
+            .resolve_installation_for_repo(&hub_url, &auth, Some(&input.workspace_id), repo_hint)
             .await?;
         let record = self
             .client
-            .publish_workspace(
-                &hub_url,
-                &auth,
-                &input.workspace_id,
-                installation_id,
-                &input.base_repository_id,
-                &input.base_repository_full_name,
-                &input.name,
-                input.docs_repository_full_name.as_deref(),
-                input.project_title.as_deref(),
-            )
+            .publish_workspace(&hub_url, &auth, installation_id, &input)
             .await?;
         self.workspace_installations
             .lock()
             .await
             .insert(record.workspace_id.clone(), record.installation_id);
         Ok(record)
+    }
+
+    pub async fn delete_shared_workspace(&self, workspace_id: &str) -> Result<(), AppError> {
+        let (hub_url, auth) = self.require_configured_and_authed()?;
+        self.client
+            .delete_workspace(&hub_url, &auth, workspace_id)
+            .await?;
+        self.workspace_installations
+            .lock()
+            .await
+            .remove(workspace_id);
+        Ok(())
     }
 
     pub async fn list_notifications(

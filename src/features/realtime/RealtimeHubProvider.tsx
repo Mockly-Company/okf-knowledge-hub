@@ -45,6 +45,7 @@ export interface RealtimeHubContextValue {
   publishSharedWorkspace(
     input: PublishSharedWorkspaceInput,
   ): Promise<SharedWorkspaceRecord | null>;
+  deleteSharedWorkspace(workspaceId: string): Promise<void>;
   markWorkspaceChatRead(
     workspaceId: string,
     lastReadMessageId: string,
@@ -293,6 +294,24 @@ export function RealtimeHubProvider({
     [gateway, queryClient, status.state],
   );
 
+  const deleteSharedWorkspace = useCallback(
+    async (workspaceId: string) => {
+      if (status.state !== "connected") {
+        return;
+      }
+      await gateway.deleteSharedWorkspace(workspaceId);
+      queryClient.setQueryData<SharedWorkspaceRecord[] | undefined>(
+        realtimeKeys.sharedWorkspaces,
+        (current) =>
+          current?.filter((item) => item.workspaceId !== workspaceId),
+      );
+      void queryClient.invalidateQueries({
+        queryKey: realtimeKeys.sharedWorkspaces,
+      });
+    },
+    [gateway, queryClient, status.state],
+  );
+
   const markWorkspaceChatRead = useCallback(
     async (
       workspaceId: string,
@@ -330,11 +349,13 @@ export function RealtimeHubProvider({
       reconnect,
       refreshSharedWorkspaces,
       publishSharedWorkspace,
+      deleteSharedWorkspace,
       markWorkspaceChatRead,
       setActiveChatWorkspaceId,
     }),
     [
       activeToast,
+      deleteSharedWorkspace,
       dismissToast,
       gateway,
       markWorkspaceChatRead,

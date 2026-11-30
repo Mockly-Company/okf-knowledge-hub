@@ -53,8 +53,18 @@ pub struct SharedWorkspaceRecord {
     pub base_repository_id: String,
     pub base_repository_full_name: String,
     pub name: String,
+    #[serde(default)]
+    pub docs_repository_id: Option<String>,
     pub docs_repository_full_name: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_owner: Option<String>,
+    #[serde(default)]
+    pub project_number: Option<u64>,
     pub project_title: Option<String>,
+    #[serde(default)]
+    pub project_scope: Option<String>,
     pub updated_by_login: String,
     pub updated_at: String,
 }
@@ -66,8 +76,18 @@ pub struct PublishSharedWorkspaceInput {
     pub base_repository_id: String,
     pub base_repository_full_name: String,
     pub name: String,
+    #[serde(default)]
+    pub docs_repository_id: Option<String>,
     pub docs_repository_full_name: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_owner: Option<String>,
+    #[serde(default)]
+    pub project_number: Option<u64>,
     pub project_title: Option<String>,
+    #[serde(default)]
+    pub project_scope: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

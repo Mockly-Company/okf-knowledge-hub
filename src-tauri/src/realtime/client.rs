@@ -13,8 +13,8 @@ use crate::error::{AppError, ErrorCode, RecoveryAction};
 
 use super::model::{
     AuthExchangeResponse, ChatHistoryPage, ChatMessageRecord, ChatPostResponse,
-    NotificationsResponse, PrNotificationEvent, SharedWorkspaceRecord, UnreadCountsResponse,
-    WorkspacePutResponse, WorkspacesResponse,
+    NotificationsResponse, PrNotificationEvent, PublishSharedWorkspaceInput, SharedWorkspaceRecord,
+    UnreadCountsResponse, WorkspacePutResponse, WorkspacesResponse,
 };
 
 #[derive(Debug, Clone)]
@@ -135,24 +135,18 @@ impl CloudflareRealtimeClient {
         Ok(payload.workspaces)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn publish_workspace(
         &self,
         hub_url: &str,
         auth: &AuthService,
-        workspace_id: &str,
         installation_id: u64,
-        base_repository_id: &str,
-        base_repository_full_name: &str,
-        name: &str,
-        docs_repository_full_name: Option<&str>,
-        project_title: Option<&str>,
+        input: &PublishSharedWorkspaceInput,
     ) -> Result<SharedWorkspaceRecord, AppError> {
         let session = self.ensure_session(hub_url, auth).await?;
         let url = format!(
             "{}/api/workspaces/{}",
             hub_url.trim_end_matches('/'),
-            urlencoding_component(workspace_id)
+            urlencoding_component(&input.workspace_id)
         );
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -161,18 +155,28 @@ impl CloudflareRealtimeClient {
             base_repository_id: &'a str,
             base_repository_full_name: &'a str,
             name: &'a str,
+            docs_repository_id: Option<&'a str>,
             docs_repository_full_name: Option<&'a str>,
+            project_id: Option<&'a str>,
+            project_owner: Option<&'a str>,
+            project_number: Option<u64>,
             project_title: Option<&'a str>,
+            project_scope: Option<&'a str>,
         }
         let body = PutBody {
             installation_id,
-            base_repository_id,
-            base_repository_full_name,
-            name,
-            docs_repository_full_name,
-            project_title,
+            base_repository_id: &input.base_repository_id,
+            base_repository_full_name: &input.base_repository_full_name,
+            name: &input.name,
+            docs_repository_id: input.docs_repository_id.as_deref(),
+            docs_repository_full_name: input.docs_repository_full_name.as_deref(),
+            project_id: input.project_id.as_deref(),
+            project_owner: input.project_owner.as_deref(),
+            project_number: input.project_number,
+            project_title: input.project_title.as_deref(),
+            project_scope: input.project_scope.as_deref(),
         };
-        let res = self
+        let mut res = self
             .http
             .put(&url)
             .bearer_auth(&session.session_token)
@@ -180,8 +184,54 @@ impl CloudflareRealtimeClient {
             .send()
             .await
             .map_err(|e| realtime_network_error(&e.to_string()))?;
+        if res.status() == StatusCode::UNAUTHORIZED {
+            self.clear_session().await;
+            let refreshed = self.ensure_session(hub_url, auth).await?;
+            res = self
+                .http
+                .put(&url)
+                .bearer_auth(&refreshed.session_token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| realtime_network_error(&e.to_string()))?;
+        }
         let payload: WorkspacePutResponse = parse_json_response(res).await?;
         Ok(payload.workspace)
+    }
+
+    pub async fn delete_workspace(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+    ) -> Result<(), AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let url = format!(
+            "{}/api/workspaces/{}",
+            hub_url.trim_end_matches('/'),
+            urlencoding_component(workspace_id)
+        );
+        let mut res = self
+            .http
+            .delete(&url)
+            .bearer_auth(&session.session_token)
+            .send()
+            .await
+            .map_err(|e| realtime_network_error(&e.to_string()))?;
+        if res.status() == StatusCode::UNAUTHORIZED {
+            self.clear_session().await;
+            let refreshed = self.ensure_session(hub_url, auth).await?;
+            res = self
+                .http
+                .delete(&url)
+                .bearer_auth(&refreshed.session_token)
+                .send()
+                .await
+                .map_err(|e| realtime_network_error(&e.to_string()))?;
+        }
+        let _: serde_json::Value = parse_json_response(res).await?;
+        Ok(())
     }
 
     pub async fn list_notifications(

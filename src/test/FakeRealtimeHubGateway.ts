@@ -136,6 +136,13 @@ export class FakeRealtimeHubGateway implements RealtimeHubGateway {
     return record;
   }
 
+  async deleteSharedWorkspace(workspaceId: string): Promise<void> {
+    this.calls.push({ method: "deleteSharedWorkspace", args: workspaceId });
+    this.sharedWorkspaces = this.sharedWorkspaces.filter(
+      (item) => item.workspaceId !== workspaceId,
+    );
+  }
+
   async listNotifications(
     _since?: string,
     limit = 50,

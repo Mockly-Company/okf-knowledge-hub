@@ -17,6 +17,7 @@ export interface RealtimeHubGateway {
   publishSharedWorkspace(
     input: PublishSharedWorkspaceInput,
   ): Promise<SharedWorkspaceRecord>;
+  deleteSharedWorkspace(workspaceId: string): Promise<void>;
   listNotifications(since?: string, limit?: number): Promise<PrNotificationEvent[]>;
   listChatMessages(
     workspaceId: string,

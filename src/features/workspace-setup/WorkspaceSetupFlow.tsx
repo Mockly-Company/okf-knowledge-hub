@@ -29,6 +29,7 @@ import { useOptionalDocuments } from "@/features/documents/DocumentsProvider";
 import type { ResolvedGithubProject } from "@/features/project-board/model";
 import { DeviceCodeCopy } from "@/features/workspace-connection/components/DeviceCodeCopy";
 import { useWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
+import { SharedWorkspacesPanel } from "@/features/realtime/SharedWorkspacesPanel";
 import { ProjectPickerList } from "./ProjectPickerList";
 
 export type WorkspaceSetupMode = "project-with-docs" | "docs-only";
@@ -203,6 +204,14 @@ export function WorkspaceSetupFlow({
           GitHub Project와 소속 문서 저장소를 함께 묶어 시작하거나, Project 없이 문서 저장소만 단독으로 관리할 수 있습니다.
         </p>
       </div>
+
+      <SharedWorkspacesPanel
+        listRepositories={(cursor) => repositoryGateway.listRepositories(cursor)}
+        onComboApplied={() => {
+          setSelectedProject(null);
+          onComplete?.();
+        }}
+      />
 
       <TabsList
         aria-label="워크스페이스 시작 방식"
