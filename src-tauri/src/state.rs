@@ -23,6 +23,7 @@ pub struct AppServices {
     /// empty so they never initialize the developer's real credential store.
     pub auth: Option<Arc<AuthService>>,
     pub github: Option<Arc<GithubService>>,
+    pub realtime: Arc<crate::realtime::service::RealtimeHubService>,
     pub(crate) repository_git: Arc<dyn GitRepositoryPort>,
     pub initialization_previews: Arc<PreviewRegistry>,
     pub(crate) workspace_management: Arc<crate::workspace::management::WorkspaceManagementService>,
@@ -822,12 +823,16 @@ impl AppServices {
     }
 
     pub fn new(local_settings: LocalSettingsService) -> Self {
+        let realtime = Arc::new(crate::realtime::service::RealtimeHubService::without_auth(
+            local_settings.clone(),
+        ));
         Self {
             workspace_edits: Default::default(),
             workspace_repository_catalog: Default::default(),
             workspace_save_journal_path: None,
             auth: None,
             github: None,
+            realtime,
             repository_git: Arc::new(Git2RepositoryAdapter),
             initialization_previews: Arc::new(PreviewRegistry::default()),
             workspace_management: Arc::new(
@@ -861,12 +866,19 @@ impl AppServices {
             GithubService::production(auth.clone())
                 .expect("the static GitHub API base URL must be valid"),
         );
+        let realtime = Arc::new(crate::realtime::service::RealtimeHubService::new(
+            local_settings.clone(),
+            Some(auth.clone()),
+            Some(github.clone()),
+            Arc::new(crate::realtime::service::NoopRealtimeEventSink),
+        ));
         Self {
             auth: Some(auth),
             workspace_edits: Default::default(),
             workspace_repository_catalog: Default::default(),
             workspace_save_journal_path: None,
             github: Some(github),
+            realtime,
             repository_git: Arc::new(Git2RepositoryAdapter),
             initialization_previews: Arc::new(PreviewRegistry::default()),
             workspace_management: Arc::new(
@@ -908,6 +920,19 @@ impl AppServices {
         self.document_cache_root = cache_root;
         self.document_drafts = DraftManager::new(draft_root);
         self.document_sessions = DocumentCommandSessionRegistry::default();
+        self
+    }
+
+    pub(crate) fn with_realtime_sink(
+        mut self,
+        sink: Arc<dyn crate::realtime::service::RealtimeEventSink>,
+    ) -> Self {
+        self.realtime = Arc::new(crate::realtime::service::RealtimeHubService::new(
+            self.local_settings.clone(),
+            self.auth.clone(),
+            self.github.clone(),
+            sink,
+        ));
         self
     }
 

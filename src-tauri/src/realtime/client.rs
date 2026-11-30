@@ -1,0 +1,509 @@
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use reqwest::StatusCode;
+use serde::Serialize;
+use tokio::sync::Mutex;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::header::{HeaderValue, AUTHORIZATION};
+use tokio_tungstenite::tungstenite::http::Request;
+
+use crate::auth::service::AuthService;
+use crate::error::{AppError, ErrorCode, RecoveryAction};
+
+use super::model::{
+    AuthExchangeResponse, ChatHistoryPage, ChatMessageRecord, ChatPostResponse,
+    NotificationsResponse, PrNotificationEvent, SharedWorkspaceRecord, UnreadCountsResponse,
+    WorkspacePutResponse, WorkspacesResponse,
+};
+
+#[derive(Debug, Clone)]
+pub struct CachedRealtimeSession {
+    pub hub_url: String,
+    pub session_token: String,
+    pub installation_ids: Vec<u64>,
+    pub expires_at: Instant,
+}
+
+impl CachedRealtimeSession {
+    pub fn is_valid_for(&self, hub_url: &str, now: Instant) -> bool {
+        self.hub_url == hub_url && now + Duration::from_secs(60) < self.expires_at
+    }
+}
+
+pub struct CloudflareRealtimeClient {
+    http: reqwest::Client,
+    session: Mutex<Option<CachedRealtimeSession>>,
+}
+
+impl Default for CloudflareRealtimeClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CloudflareRealtimeClient {
+    pub fn new() -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            http,
+            session: Mutex::new(None),
+        }
+    }
+
+    pub async fn clear_session(&self) {
+        *self.session.lock().await = None;
+    }
+
+    pub async fn ensure_session(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+    ) -> Result<CachedRealtimeSession, AppError> {
+        let now = Instant::now();
+        {
+            let guard = self.session.lock().await;
+            if let Some(existing) = guard.as_ref() {
+                if existing.is_valid_for(hub_url, now) {
+                    return Ok(existing.clone());
+                }
+            }
+        }
+
+        let github_token = auth.valid_access_token().await?;
+        let url = format!("{}/api/auth/exchange", hub_url.trim_end_matches('/'));
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ExchangeBody<'a> {
+            github_access_token: &'a str,
+        }
+
+        let response = self
+            .http
+            .post(&url)
+            .json(&ExchangeBody {
+                github_access_token: github_token.expose_secret(),
+            })
+            .send()
+            .await
+            .map_err(|e| realtime_network_error(&e.to_string()))?;
+
+        let status = response.status();
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(AppError::new(
+                ErrorCode::ReauthenticationRequired,
+                "GitHub 인증을 다시 확인해 주세요.",
+            )
+            .with_recovery(RecoveryAction::RestartLogin));
+        }
+        if !status.is_success() {
+            return Err(realtime_unavailable_error(format!(
+                "실시간 허브 인증 교환에 실패했습니다 (HTTP {}).",
+                status.as_u16()
+            )));
+        }
+
+        let payload: AuthExchangeResponse = response.json().await.map_err(|_| {
+            realtime_unavailable_error("실시간 허브 인증 응답을 해석할 수 없습니다.")
+        })?;
+
+        let ttl = compute_session_ttl(&payload.expires_at);
+        let cached = CachedRealtimeSession {
+            hub_url: hub_url.to_owned(),
+            session_token: payload.session_token,
+            installation_ids: payload.installation_ids,
+            expires_at: Instant::now() + ttl,
+        };
+        *self.session.lock().await = Some(cached.clone());
+        Ok(cached)
+    }
+
+    pub async fn list_workspaces(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+    ) -> Result<Vec<SharedWorkspaceRecord>, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let url = format!("{}/api/workspaces", hub_url.trim_end_matches('/'));
+        let res = self
+            .send_authed_get(&url, &session.session_token, hub_url, auth)
+            .await?;
+        let payload: WorkspacesResponse = parse_json_response(res).await?;
+        Ok(payload.workspaces)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn publish_workspace(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        installation_id: u64,
+        base_repository_id: &str,
+        base_repository_full_name: &str,
+        name: &str,
+        docs_repository_full_name: Option<&str>,
+        project_title: Option<&str>,
+    ) -> Result<SharedWorkspaceRecord, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let url = format!(
+            "{}/api/workspaces/{}",
+            hub_url.trim_end_matches('/'),
+            urlencoding_component(workspace_id)
+        );
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PutBody<'a> {
+            installation_id: u64,
+            base_repository_id: &'a str,
+            base_repository_full_name: &'a str,
+            name: &'a str,
+            docs_repository_full_name: Option<&'a str>,
+            project_title: Option<&'a str>,
+        }
+        let body = PutBody {
+            installation_id,
+            base_repository_id,
+            base_repository_full_name,
+            name,
+            docs_repository_full_name,
+            project_title,
+        };
+        let res = self
+            .http
+            .put(&url)
+            .bearer_auth(&session.session_token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| realtime_network_error(&e.to_string()))?;
+        let payload: WorkspacePutResponse = parse_json_response(res).await?;
+        Ok(payload.workspace)
+    }
+
+    pub async fn list_notifications(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        since: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<PrNotificationEvent>, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let mut parsed = url::Url::parse(&format!(
+            "{}/api/notifications",
+            hub_url.trim_end_matches('/')
+        ))
+        .map_err(|_| realtime_unavailable_error("잘못된 실시간 허브 URL입니다."))?;
+        {
+            let mut qp = parsed.query_pairs_mut();
+            if let Some(since) = since.map(str::trim).filter(|s| !s.is_empty()) {
+                qp.append_pair("since", since);
+            }
+            if let Some(limit) = limit {
+                qp.append_pair("limit", &limit.to_string());
+            }
+        }
+        let res = self
+            .send_authed_get(parsed.as_str(), &session.session_token, hub_url, auth)
+            .await?;
+        let payload: NotificationsResponse = parse_json_response(res).await?;
+        Ok(payload.notifications)
+    }
+
+    pub async fn list_chat_messages(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        installation_id: u64,
+        before: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<ChatHistoryPage, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let mut parsed = url::Url::parse(&format!(
+            "{}/api/workspaces/{}/chat",
+            hub_url.trim_end_matches('/'),
+            urlencoding_component(workspace_id)
+        ))
+        .map_err(|_| realtime_unavailable_error("잘못된 실시간 허브 URL입니다."))?;
+        {
+            let mut qp = parsed.query_pairs_mut();
+            qp.append_pair("installationId", &installation_id.to_string());
+            if let Some(before) = before.map(str::trim).filter(|s| !s.is_empty()) {
+                qp.append_pair("before", before);
+            }
+            if let Some(limit) = limit {
+                qp.append_pair("limit", &limit.to_string());
+            }
+        }
+        let res = self
+            .send_authed_get(parsed.as_str(), &session.session_token, hub_url, auth)
+            .await?;
+        parse_json_response(res).await
+    }
+
+    pub async fn send_chat_message(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        installation_id: u64,
+        body: &str,
+    ) -> Result<ChatMessageRecord, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let url = format!(
+            "{}/api/workspaces/{}/chat",
+            hub_url.trim_end_matches('/'),
+            urlencoding_component(workspace_id)
+        );
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PostChat<'a> {
+            installation_id: u64,
+            body: &'a str,
+        }
+        let res = self
+            .http
+            .post(&url)
+            .bearer_auth(&session.session_token)
+            .json(&PostChat {
+                installation_id,
+                body,
+            })
+            .send()
+            .await
+            .map_err(|e| realtime_network_error(&e.to_string()))?;
+        let payload: ChatPostResponse = parse_json_response(res).await?;
+        Ok(payload.message)
+    }
+
+    pub async fn mark_chat_read(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        installation_id: u64,
+        last_read_message_id: &str,
+        last_read_at: Option<&str>,
+    ) -> Result<(), AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let url = format!(
+            "{}/api/workspaces/{}/chat/read",
+            hub_url.trim_end_matches('/'),
+            urlencoding_component(workspace_id)
+        );
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ReadBody<'a> {
+            installation_id: u64,
+            last_read_message_id: &'a str,
+            last_read_at: Option<&'a str>,
+        }
+        let res = self
+            .http
+            .put(&url)
+            .bearer_auth(&session.session_token)
+            .json(&ReadBody {
+                installation_id,
+                last_read_message_id,
+                last_read_at,
+            })
+            .send()
+            .await
+            .map_err(|e| realtime_network_error(&e.to_string()))?;
+        if !res.status().is_success() {
+            return Err(realtime_unavailable_error(format!(
+                "채팅 읽음 처리에 실패했습니다 (HTTP {}).",
+                res.status().as_u16()
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn list_unread_counts(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+    ) -> Result<HashMap<String, u64>, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let url = format!("{}/api/chat/unread", hub_url.trim_end_matches('/'));
+        let res = self
+            .send_authed_get(&url, &session.session_token, hub_url, auth)
+            .await?;
+        let payload: UnreadCountsResponse = parse_json_response(res).await?;
+        Ok(payload.unread_counts)
+    }
+
+    async fn send_authed_get(
+        &self,
+        url: &str,
+        initial_token: &str,
+        hub_url: &str,
+        auth: &AuthService,
+    ) -> Result<reqwest::Response, AppError> {
+        let res = self
+            .http
+            .get(url)
+            .bearer_auth(initial_token)
+            .send()
+            .await
+            .map_err(|e| realtime_network_error(&e.to_string()))?;
+        if res.status() == StatusCode::UNAUTHORIZED {
+            self.clear_session().await;
+            let refreshed = self.ensure_session(hub_url, auth).await?;
+            return self
+                .http
+                .get(url)
+                .bearer_auth(&refreshed.session_token)
+                .send()
+                .await
+                .map_err(|e| realtime_network_error(&e.to_string()));
+        }
+        Ok(res)
+    }
+}
+
+pub fn build_ws_request(
+    hub_url: &str,
+    installation_id: u64,
+    session_token: &str,
+) -> Result<Request<()>, AppError> {
+    let ws_url = to_websocket_url(hub_url, installation_id)?;
+    let mut request = ws_url
+        .into_client_request()
+        .map_err(|_| realtime_unavailable_error("WebSocket 요청을 생성할 수 없습니다."))?;
+    let auth_value = HeaderValue::from_str(&format!("Bearer {session_token}"))
+        .map_err(|_| realtime_unavailable_error("잘못된 세션 토큰 형식입니다."))?;
+    request.headers_mut().insert(AUTHORIZATION, auth_value);
+    Ok(request)
+}
+
+pub fn to_websocket_url(hub_url: &str, installation_id: u64) -> Result<String, AppError> {
+    let mut parsed = url::Url::parse(hub_url.trim_end_matches('/'))
+        .map_err(|_| realtime_unavailable_error("올바르지 않은 실시간 허브 URL입니다."))?;
+    match parsed.scheme() {
+        "https" => {
+            parsed
+                .set_scheme("wss")
+                .map_err(|_| realtime_unavailable_error("WebSocket URL 변환에 실패했습니다."))?;
+        }
+        "http" => {
+            parsed
+                .set_scheme("ws")
+                .map_err(|_| realtime_unavailable_error("WebSocket URL 변환에 실패했습니다."))?;
+        }
+        _ => {
+            return Err(realtime_unavailable_error(
+                "지원하지 않는 실시간 허브 URL 스킴입니다.",
+            ));
+        }
+    }
+    parsed.set_path("/api/realtime/ws");
+    parsed.set_query(Some(&format!("installationId={installation_id}")));
+    Ok(parsed.to_string())
+}
+
+fn urlencoding_component(raw: &str) -> String {
+    url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
+}
+
+fn compute_session_ttl(expires_at_iso: &str) -> Duration {
+    if let Ok(parsed) = time::OffsetDateTime::parse(
+        expires_at_iso,
+        &time::format_description::well_known::Rfc3339,
+    ) {
+        let diff = parsed - time::OffsetDateTime::now_utc();
+        if let Ok(std_dur) = diff.try_into() {
+            return std_dur;
+        }
+    }
+    Duration::from_secs(900)
+}
+
+async fn parse_json_response<T: serde::de::DeserializeOwned>(
+    res: reqwest::Response,
+) -> Result<T, AppError> {
+    let status = res.status();
+    if status == StatusCode::FORBIDDEN {
+        return Err(AppError::new(
+            ErrorCode::GithubPermissionDenied,
+            "해당 GitHub App 설치에 접근할 권한이 없습니다.",
+        ));
+    }
+    if status == StatusCode::BAD_REQUEST {
+        let text = res.text().await.unwrap_or_default();
+        return Err(AppError::new(
+            ErrorCode::WorkspaceInvalid,
+            if text.is_empty() {
+                "요청 형식이 올바르지 않습니다.".to_owned()
+            } else {
+                text
+            },
+        ));
+    }
+    if !status.is_success() {
+        return Err(realtime_unavailable_error(format!(
+            "실시간 허브 요청에 실패했습니다 (HTTP {}).",
+            status.as_u16()
+        )));
+    }
+    res.json::<T>()
+        .await
+        .map_err(|_| realtime_unavailable_error("실시간 허브 응답을 해석할 수 없습니다."))
+}
+
+fn realtime_network_error(detail: &str) -> AppError {
+    AppError::new(
+        ErrorCode::GithubNetworkError,
+        "Cloudflare 실시간 허브에 연결하지 못했습니다.",
+    )
+    .with_recovery(RecoveryAction::Retry)
+    .with_detail("reason", detail)
+}
+
+fn realtime_unavailable_error(message: impl Into<String>) -> AppError {
+    AppError::new(ErrorCode::GithubUnavailable, message).with_recovery(RecoveryAction::Retry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_http_and_https_to_ws_and_wss() {
+        assert_eq!(
+            to_websocket_url("https://hub.example.workers.dev/", 1234).unwrap(),
+            "wss://hub.example.workers.dev/api/realtime/ws?installationId=1234"
+        );
+        assert_eq!(
+            to_websocket_url("http://localhost:8787", 55).unwrap(),
+            "ws://localhost:8787/api/realtime/ws?installationId=55"
+        );
+    }
+
+    #[test]
+    fn builds_ws_request_with_bearer_header() {
+        let req = build_ws_request("https://hub.example.workers.dev", 99, "jwt-abc").unwrap();
+        assert_eq!(
+            req.headers().get(AUTHORIZATION).unwrap().to_str().unwrap(),
+            "Bearer jwt-abc"
+        );
+    }
+
+    #[test]
+    fn validates_session_cache_with_expiry_buffer() {
+        let now = Instant::now();
+        let session = CachedRealtimeSession {
+            hub_url: "https://hub.example".into(),
+            session_token: "tok".into(),
+            installation_ids: vec![1],
+            expires_at: now + Duration::from_secs(120),
+        };
+        assert!(session.is_valid_for("https://hub.example", now));
+        assert!(!session.is_valid_for("https://other.example", now));
+        assert!(!session.is_valid_for("https://hub.example", now + Duration::from_secs(65)));
+    }
+}

@@ -1,0 +1,17 @@
+name = "okhub-realtime-hub"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "okhub-realtime-hub"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "REALTIME_HUB"
+class_name = "WorkspaceRealtimeHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WorkspaceRealtimeHub"]

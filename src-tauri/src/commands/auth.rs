@@ -212,6 +212,7 @@ pub(crate) async fn logout_github_inner(services: &AppServices) -> CommandResult
     let _ =
         crate::commands::workspace::remove_pending_initialization_tombstone_locked(services).await;
     auth_result?;
+    services.realtime.disconnect_and_clear().await;
     if let Some(active) = services.document_sessions.clear_for_logout() {
         active.listener.cancel();
         let result = services

@@ -3258,6 +3258,48 @@ impl GithubHttpClient {
         Ok(installation_ids)
     }
 
+    pub(crate) async fn find_installation_for_repository(
+        &self,
+        repository_full_name: &str,
+    ) -> Result<Option<u64>, AppError> {
+        let target = repository_full_name.trim();
+        if target.is_empty() {
+            return Ok(None);
+        }
+        let installations = self.list_installations().await?;
+        for installation_id in installations {
+            let mut page = 1_u32;
+            loop {
+                let response: GithubRepositoryPageResponse = self
+                    .get_json(
+                        &[
+                            "user",
+                            "installations",
+                            &installation_id.to_string(),
+                            "repositories",
+                        ],
+                        &[("per_page", "100".to_owned()), ("page", page.to_string())],
+                        HttpFailureContext::Installation,
+                    )
+                    .await?;
+                if response
+                    .repositories
+                    .iter()
+                    .any(|repo| repo.full_name.eq_ignore_ascii_case(target))
+                {
+                    return Ok(Some(installation_id));
+                }
+                if u128::from(page) * 100 >= response.total_count as u128
+                    || response.repositories.is_empty()
+                {
+                    break;
+                }
+                page = page.checked_add(1).ok_or_else(github_unavailable_error)?;
+            }
+        }
+        Ok(None)
+    }
+
     async fn repository_is_empty(&self, owner: &str, name: &str) -> Result<bool, AppError> {
         let response = self
             .send(
