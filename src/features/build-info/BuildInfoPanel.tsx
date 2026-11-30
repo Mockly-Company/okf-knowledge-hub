@@ -23,7 +23,6 @@ export function BuildInfoPanel({ gateway }: { gateway: BuildInfoGateway }) {
     <div>
       <SectionHeader
         title="앱 정보"
-        description="현재 실행 중인 앱의 출처와 보안 저장소 구성을 확인합니다."
       />
       {buildInfo ? (
         <dl className="mt-[var(--space-6)] grid grid-cols-[max-content_1fr] gap-x-[var(--space-6)] gap-y-[var(--space-3)] rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-[var(--panel-padding)]">

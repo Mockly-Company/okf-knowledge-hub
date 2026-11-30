@@ -216,12 +216,11 @@ function SettingsPageView({
       className="min-h-full bg-[var(--color-surface)] px-[var(--page-padding-inline)] pt-[var(--page-block-start)] pb-[var(--space-10)]"
       aria-labelledby="settings-title"
     >
-      {activeCategory !== "Workspaces" && <PageHeader
+      <PageHeader
         titleId="settings-title"
         title="Settings"
-        description="워크스페이스와 앱 환경을 관리합니다."
-      />}
-      <div className={cn("grid max-w-[1120px] gap-[var(--space-8)] md:grid-cols-[180px_1fr]", activeCategory !== "Workspaces" && "mt-[var(--space-8)]")}>
+      />
+      <div className="mt-[var(--space-8)] grid max-w-[1120px] gap-[var(--space-8)] md:grid-cols-[180px_1fr]">
         <aside aria-labelledby="settings-categories-title">
           <h2 id="settings-categories-title" className="sr-only">
             설정 카테고리
@@ -247,14 +246,13 @@ function SettingsPageView({
           </ul>
         </aside>
         {activeCategory === "Workspaces" ? (
-          <WorkspaceManagementPage gateway={workspaceManagementGateway} titleId="settings-title" onRegistrationChange={() => activeProject?.listLinkedProjects()} />
+          <WorkspaceManagementPage embedded gateway={workspaceManagementGateway} titleId="workspace-settings-title" onRegistrationChange={() => activeProject?.listLinkedProjects()} />
         ) : activeCategory === "외부 연결" ? (
           <GitHubAccountPanel />
         ) : activeCategory === "화면" ? (
         <div>
           <SectionHeader
             title="화면"
-            description="이 기기의 화면 표시만 변경하며 Git으로 공유하지 않습니다."
           />
           <fieldset className="mt-[var(--space-6)] border-0 p-0" disabled={isLoading}>
             <legend className="mb-[var(--space-3)] font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">

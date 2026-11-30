@@ -176,7 +176,6 @@ export function AiSettingsPanel({
     <div>
       <SectionHeader
         title="AI 연동"
-        description="Claude Code, Codex, Antigravity는 설정 없이 AI 화면의 버튼으로 실행됩니다. 다른 CLI를 쓸 때만 아래 명령을 입력하세요."
       />
       {loadError ? (
         <div className="mt-[var(--space-4)]">
@@ -205,7 +204,7 @@ export function AiSettingsPanel({
           className="w-full font-mono text-[length:var(--font-meta-size)]"
         />
         <p className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-          AI 화면의 &apos;사용자 지정&apos; 버튼이 이 명령을 앱 안 터미널에서 실행합니다
+          다른 AI CLI를 사용할 때만 입력하세요. AI 화면의 ‘사용자 지정’으로 실행합니다.
         </p>
         <div>
           <Button
@@ -330,7 +329,7 @@ export function AiSettingsPanel({
           <StatusBadge tone="neutral">STDIO</StatusBadge>
         </div>
         <p className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-          OkHub 내장 터미널에서 Claude Code·Codex를 실행하면 현재 Project·워크스페이스 MCP 설정이 자동 주입됩니다. 외부 IDE나 독립 터미널에서도 <code>okhub-cli mcp</code>를 연결하면 기획·디자인 문서 검증, 백로그 트리 생성, PR 생성을 한 번에 실행할 수 있습니다.
+          외부 AI 앱에서 OkHub를 사용하려면 아래 연결 설정을 추가하세요. 앱 안 터미널에는 자동으로 연결됩니다.
         </p>
         <div className="grid gap-[var(--space-2)]">
           <p className="m-0 font-[number:var(--font-weight-control)] text-[length:var(--font-meta-size)] text-[var(--color-text-strong)]">

@@ -106,7 +106,7 @@ describe("AiSettingsPanel", () => {
     expect(await screen.findByText("opencode")).toBeInTheDocument();
   });
 
-  it("explains that presets need no setup and has no command template", async () => {
+  it("limits CLI setup guidance to custom commands and has no command template", async () => {
     const gateway = new FakeAiGateway();
     render(
       <TestQueryProvider>
@@ -115,7 +115,7 @@ describe("AiSettingsPanel", () => {
     );
 
     expect(
-      await screen.findByText(/Claude Code, Codex, Antigravity는 설정 없이/),
+      await screen.findByText(/다른 AI CLI를 사용할 때만 입력하세요/),
     ).toBeInTheDocument();
     expect(screen.queryByLabelText("명령 템플릿")).toBeNull();
   });

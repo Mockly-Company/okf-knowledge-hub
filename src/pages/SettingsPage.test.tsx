@@ -45,14 +45,17 @@ afterEach(cleanup);
 
 describe("SettingsPage", () => {
 
-  it("opens Workspaces as its page title while preserving the other settings categories", async () => {
+  it("preserves the Settings page heading while navigating workspace list and detail", async () => {
     const user = userEvent.setup();
     render(<PreferencesProvider repository={new FakePreferencesRepository()}><SettingsPage workspaceManagementGateway={new FakeWorkspaceManagementGateway()} /></PreferencesProvider>);
     await user.click(screen.getByRole("button", { name: "Workspaces" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Workspaces" })).toBeVisible();
-    expect(screen.queryByRole("heading", { level: 1, name: "Settings" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Workspaces" })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
     for (const name of ["외부 연결", "작업 방식", "화면", "AI 연동", "앱 정보"]) expect(screen.getByRole("button", { name })).toBeVisible();
     expect(await screen.findByRole("button", { name: "Example workspace" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Example workspace" }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Example workspace" })).toBeVisible();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "화면" }));
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
   });
