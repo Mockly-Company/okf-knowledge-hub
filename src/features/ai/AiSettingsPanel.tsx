@@ -26,6 +26,8 @@ const clients = [
   {label:"Antigravity / Cursor", path:"MCP 서버 설정 JSON", config:jsonConfig},
 ];
 const noWrite = "편집하려면 저장소 쓰기 권한이 필요합니다.";
+const rulesLimit = 200 * 1024;
+const rulesSizeMessage = "규칙은 200 KB 이하로 작성해 주세요.";
 
 function CopyBlock({content, label, action}:{content:string;label:string;action:string}) {
   const [status,setStatus] = useState<"copied"|"failed"|null>(null);
@@ -51,12 +53,30 @@ function StateBadge({configured}:{configured:boolean}) {
 }
 function DisclosureIcon() { return <ChevronDown className="ai-chevron" aria-hidden="true" strokeWidth={1.75}/>; }
 
-type Draft = {type:"team"|"app"; base:string; text:string; snapshot?:TeamRules; review:boolean; scope:string};
+type Draft = {type:"team"|"app"; base:string|null; text:string; snapshot?:TeamRules; review:boolean; scope:string};
 function errorCode(error:unknown): string | undefined {
   return typeof error==="object" && error!==null && "code" in error ? String(error.code) : undefined;
 }
 function message(error:unknown,fallback:string) {
   return typeof error==="object" && error!==null && "message" in error && typeof error.message==="string" ? error.message : fallback;
+}
+
+function saveRecovery(error: unknown): "compare"|"check"|"retry"|"edit"|"blocked" {
+  const outcome = typeof error==="object" && error!==null && "details" in error &&
+    typeof error.details==="object" && error.details!==null && "mutationOutcome" in error.details
+    ? error.details.mutationOutcome : undefined;
+  if(outcome==="unknown") return "check";
+  switch(errorCode(error)){
+    case "workspace_changed_since_preview": return "compare";
+    case "workspace_invalid": return "edit";
+    case "github_permission_denied":
+    case "authentication_denied":
+    case "authentication_expired":
+    case "reauthentication_required":
+    case "workspace_missing": return "blocked";
+    case "local_settings_unavailable": return "retry";
+    default: return outcome==="not_sent"?"retry":"check";
+  }
 }
 
 export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
@@ -68,7 +88,12 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
   const [command,setCommand] = useState<string|null>(null);
   const [draft,setDraft] = useState<Draft|null>(null);
   const [notice,setNotice] = useState("");
-  const [reviewRequired,setReviewRequired] = useState(false);
+  const [ruleToast,setRuleToast] = useState<{text:string}|null>(null);
+  useEffect(()=>{
+    if(!ruleToast)return;
+    const timeout=window.setTimeout(()=>setRuleToast(null),4000);
+    return ()=>window.clearTimeout(timeout);
+  },[ruleToast]);
   const config = useQuery({queryKey:aiKeys.config,queryFn:()=>gateway.getConfig()});
   const team = useQuery({queryKey:["ai","teamRules",scope],queryFn:async ():Promise<TeamRules>=>{
     if(gateway.loadTeamRules) return gateway.loadTeamRules();
@@ -81,38 +106,54 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
     setCommand(null);
     void cache.invalidateQueries({queryKey:aiKeys.config});
   }});
-  const ruleSave=useMutation({mutationFn:async (value:Draft)=>{
+  function finishRuleSave(value:Draft, text:string) {
+    if(value.scope===scope){
+      setDraft(null);
+      setNotice(text);
+    }
+    if(value.type==="team"){
+      void cache.invalidateQueries({queryKey:["ai","teamRules",value.scope]});
+      void cache.invalidateQueries({queryKey:aiKeys.agentsMd});
+    } else void cache.invalidateQueries({queryKey:aiKeys.appAgentsMd});
+  }
+  const ruleSave=useMutation({retry:false,mutationFn:async (value:Draft)=>{
     if(value.scope!==scope) throw new Error("워크스페이스가 변경됐습니다.");
     if(value.type==="team" && value.snapshot && gateway.saveTeamRules) {
       await gateway.saveTeamRules(value.snapshot.repositoryId,value.snapshot.head,value.text);
     } else if(value.type==="app" && gateway.saveAppRules) {
       await gateway.saveAppRules(value.base,value.text);
     } else throw new Error("이 규칙을 저장할 수 없습니다.");
-  },onSuccess:(_,value)=>{
-    setDraft(null);
-    setNotice("규칙을 저장했습니다.");
-    if(value.type==="team"){
-      void cache.invalidateQueries({queryKey:["ai","teamRules",value.scope]});
-      void cache.invalidateQueries({queryKey:aiKeys.agentsMd});
-    } else void cache.invalidateQueries({queryKey:aiKeys.appAgentsMd});
-  },onError:()=>setReviewRequired(true)});
-  useEffect(()=>{setDraft(null);setNotice("");},[scope]);
-  const refreshReview = useMutation({mutationFn:async (value:Draft)=>{
+  },onMutate:()=>setRuleToast(null),
+  onSuccess:(_,value)=>finishRuleSave(value,"규칙을 저장했습니다."),
+  onError:(error,value)=>{
+    const action=saveRecovery(error);
+    if(value.scope===scope&&(action==="retry"||action==="edit")){
+      setRuleToast({text:message(error,"규칙을 저장하지 못했습니다.")});
+    }
+  }});
+  useEffect(()=>{setDraft(null);setNotice("");setRuleToast(null);},[scope]);
+  const recovery = ruleSave.isError?saveRecovery(ruleSave.error):null;
+  const refreshReview = useMutation({mutationFn:async ({value,submitted}:{value:Draft;submitted?:string})=>{
+    let latestDraft:Draft;
     if(value.type==="team"){
       if(!gateway.loadTeamRules) throw new Error("최신 규칙을 불러오지 못했습니다.");
       const latest=await gateway.loadTeamRules();
       if(latest.repositoryId!==value.snapshot?.repositoryId) throw new Error("규칙 저장소가 변경됐습니다.");
-      return {...value,base:latest.content??"",snapshot:latest,review:true};
+      latestDraft={...value,base:latest.content,snapshot:latest,review:true};
+    } else {
+      const latest=await gateway.resolveAppAgentsMd();
+      latestDraft={...value,base:latest.content,review:true};
     }
-    const latest=await gateway.resolveAppAgentsMd();
-    return {...value,base:latest.content,review:true};
-  },onSuccess:(value)=>{
+    return {value:latestDraft,reflected:submitted!==undefined&&latestDraft.base===submitted&&value.text===submitted};
+  },onSuccess:({value,reflected})=>{
     if(value.scope!==scope)return;
-    setDraft(value);ruleSave.reset();setReviewRequired(false);
+    ruleSave.reset();
+    if(reflected)finishRuleSave(value,"규칙에 변경 내용이 반영되어 있습니다.");
+    else setDraft(value);
   }});
   function openDraft(type:Draft["type"], text:string) {
-    const base=(type==="team"?team.data?.content:common.data?.content)??"";
-    setNotice("");ruleSave.reset();refreshReview.reset();setReviewRequired(false);
+    const base=(type==="team"?team.data?.content:common.data?.content)??null;
+    setNotice("");setRuleToast(null);ruleSave.reset();refreshReview.reset();
     setDraft({type,base,text,review:false,scope,snapshot:type==="team"?team.data:undefined});
   }
   function rulePanel(type:Draft["type"]) {
@@ -126,7 +167,7 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
       <summary id={isTeam?"ai-team-disclosure":"ai-common-disclosure"}>{title}{query.isSuccess&&<StateBadge configured={configured}/>}<DisclosureIcon/></summary>
       <div className="ai-disclosure-body" role="region" aria-label={title}>
         {query.isPending?<p role="status">불러오는 중</p>:query.isError?<StatusFeedback variant="field" tone="error">{title}을 불러오지 못했습니다.</StatusFeedback>:<>
-          {configured?<div className="ai-code-wrap">
+          {configured?<div className="ai-code-wrap ai-rule-preview">
             <pre className="ai-code" aria-label={title+" 미리보기"} tabIndex={0}>{content}</pre>
             <Tooltip content={canEdit?"규칙 편집":noWrite}>
               <IconButton type="button" className="ai-icon" label={title+" 편집"} aria-disabled={!canEdit||undefined} onClick={()=>{if(canEdit)openDraft(type,content);}}>
@@ -134,7 +175,8 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
               </IconButton>
             </Tooltip>
           </div>:<>
-            <p>{isTeam?"이 워크스페이스의 규칙이 없습니다.":"기본 규칙 파일의 내용이 비어 있습니다."}</p>
+            <p>{isTeam?"이 워크스페이스의 규칙이 없습니다.":"저장된 앱 공통 규칙이 없습니다."}</p>
+            {!isTeam&&common.data?.template&&<pre className="ai-code" aria-label="기본 규칙 미리보기" tabIndex={0}>{common.data.template}</pre>}
             {canEdit&&<Button className="justify-self-start" type="button" onClick={()=>openDraft(type,isTeam?team.data?.template??"":(common.data?.template??""))}>{isTeam?"템플릿으로 만들기":"기본 규칙 사용"}</Button>}
           </>}
           <p className="ai-help">{isTeam?"이 워크스페이스에서 팀이 함께 사용하는 규칙입니다.":"이 기기의 모든 워크스페이스에서 사용하며, 변경 내용은 이 기기에만 저장됩니다."}</p>
@@ -148,8 +190,13 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
   }
   const currentCommand=command??config.data?.cli_command??"";
   const busy=ruleSave.isPending||refreshReview.isPending;
-  const saveCode=errorCode(ruleSave.error);
-  const refreshNeeded=saveCode==="workspace_changed_since_preview"||saveCode==="github_unavailable"||saveCode==="github_network_error";
+  const refreshNeeded=recovery==="compare"||recovery==="check";
+  const ruleGuidance=refreshReview.isError?"최신 규칙을 불러오지 못했습니다.":
+    recovery==="compare"?"다른 변경이 먼저 반영됐습니다.":recovery==="check"?"저장 결과를 확인하지 못했습니다.":
+    recovery==="blocked"?message(ruleSave.error,"지금은 규칙을 저장할 수 없습니다."):
+    draft?.type==="team"&&!draft.snapshot?.canEdit?noWrite:null;
+  const changed=draft!==null&&draft.text!==(draft.base??"");
+  const tooLarge=draft!==null&&new TextEncoder().encode(draft.text).length>rulesLimit;
   return <div className="ai-settings">
     <SectionHeader title="AI 연동"/>
     <section aria-label="외부 AI 앱 연결" className="ai-card">
@@ -188,19 +235,27 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
         <DialogTitle>{draft.review?"변경 내용 확인":draft.type==="team"?"워크스페이스 규칙 편집":"앱 공통 규칙 편집"}</DialogTitle>
         <DialogDescription>{draft.type==="team"?"저장하면 팀 저장소의 규칙이 바로 변경됩니다.":"이 기기에만 저장합니다."}</DialogDescription>
         <div className="ai-editor-content">
-          {draft.review?<RuleDiff before={draft.base} after={draft.text}/>:<>
+          {draft.review?<RuleDiff before={draft.base??""} after={draft.text}/>:<>
             <label htmlFor={inputId+"-rules"}>규칙 내용</label>
-            <textarea id={inputId+"-rules"} className="ai-rule-input" value={draft.text} onChange={event=>setDraft({...draft,text:event.target.value})}/>
+            <textarea id={inputId+"-rules"} className="ai-rule-input" value={draft.text} aria-describedby={inputId+"-rules-limit"} aria-invalid={tooLarge||undefined} onChange={event=>{
+              setDraft({...draft,text:event.target.value});
+              if(recovery==="edit")ruleSave.reset();
+            }}/>
+            <p id={inputId+"-rules-limit"} className="ai-help" role={tooLarge?"alert":undefined}>{tooLarge?rulesSizeMessage:"최대 200 KB"}</p>
           </>}
-          {ruleSave.isError&&<StatusFeedback variant="content" tone={saveCode==="workspace_changed_since_preview"?"warning":"error"}>{message(ruleSave.error,"규칙을 저장하지 못했습니다.")}</StatusFeedback>}
-          {refreshReview.isError&&<StatusFeedback variant="field" tone="error">최신 규칙을 불러오지 못했습니다.</StatusFeedback>}
         </div>
+        {ruleGuidance&&<StatusFeedback variant="field" tone="error" className="ai-rule-guidance">{ruleGuidance}</StatusFeedback>}
         <div className="flex flex-wrap justify-end gap-2">
           <Button type="button" variant="secondary" disabled={busy} onClick={()=>draft.review?setDraft({...draft,review:false}):setDraft(null)}>{draft.review?"이전":"취소"}</Button>
-          {!draft.review?<Button type="button" disabled={draft.text===draft.base} onClick={()=>setDraft({...draft,review:true})}>변경 내용 확인</Button>:
-            refreshNeeded?<Button type="button" loading={refreshReview.isPending} disabled={busy} onClick={()=>refreshReview.mutate(draft)}>최신 내용과 비교</Button>:
-            <Button type="button" disabled={busy||reviewRequired||draft.text===draft.base||(draft.type==="team"&&!draft.snapshot?.canEdit)} loading={ruleSave.isPending} onClick={()=>ruleSave.mutate(draft)}>저장</Button>}
+          {!draft.review?<Button type="button" disabled={!changed||tooLarge} onClick={()=>setDraft({...draft,review:true})}>변경 내용 확인</Button>:
+            refreshNeeded?<Button type="button" loading={refreshReview.isPending} disabled={busy} onClick={()=>refreshReview.mutate({value:draft,submitted:recovery==="check"?ruleSave.variables?.text:undefined})}>
+              {recovery==="check"?"저장 결과 확인":"최신 내용과 비교"}
+            </Button>:
+            <Button type="button" disabled={busy||tooLarge||!changed||recovery==="edit"||recovery==="blocked"||(draft.type==="team"&&!draft.snapshot?.canEdit)} loading={ruleSave.isPending} onClick={()=>ruleSave.mutate(draft)}>
+              저장
+            </Button>}
         </div>
+        {ruleToast&&<StatusFeedback variant="toast" tone="error" className="ai-rule-toast">{ruleToast.text}</StatusFeedback>}
       </DialogContent>}
     </Dialog>
   </div>;

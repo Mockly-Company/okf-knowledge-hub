@@ -688,7 +688,9 @@ fn load_ai_rules(
     active_context: Option<&ai_runner::ActiveWorkspaceAiContext>,
     task_pack: Option<&PreparedTaskPack>,
 ) -> CommandResult<String> {
-    let app_rules = resolve_app_agents_md_inner(app_data_dir)?.content;
+    let app_rules = resolve_app_agents_md_inner(app_data_dir)?
+        .content
+        .unwrap_or_else(|| AGENTS_MD_TEMPLATE.to_owned());
     let (_, project_rules) = read_agents_md(workspace_dir)?;
     let mut sections = Vec::new();
     if let Some(ctx) = active_context {
@@ -928,7 +930,7 @@ fn write_rules_file_with_context_and_task(
 #[serde(rename_all = "snake_case")]
 pub struct AppAgentsMdResolution {
     pub path: String,
-    pub content: String,
+    pub content: Option<String>,
     pub template: &'static str,
 }
 
@@ -939,42 +941,21 @@ pub fn resolve_app_agents_md(app: tauri::AppHandle) -> CommandResult<AppAgentsMd
 
 fn resolve_app_agents_md_inner(app_data_dir: &Path) -> CommandResult<AppAgentsMdResolution> {
     let target = app_data_dir.join("okhub").join("AGENTS.md");
-    if target.is_file() {
-        let bytes = std::fs::read(&target).map_err(|error| {
-            AppError::new(
+    let content = match std::fs::read(&target) {
+        Ok(bytes) => Some(truncate_bytes_to_string(bytes, AGENTS_MD_LIMIT_BYTES)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(AppError::new(
                 ErrorCode::DocumentPathInvalid,
                 "AGENTS.md를 읽을 수 없습니다.",
             )
             .with_recovery(RecoveryAction::Retry)
-            .with_detail("reason", error.to_string())
-        })?;
-        return Ok(AppAgentsMdResolution {
-            path: target.display().to_string(),
-            content: truncate_bytes_to_string(bytes, AGENTS_MD_LIMIT_BYTES),
-            template: AGENTS_MD_TEMPLATE,
-        });
-    }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            AppError::new(
-                ErrorCode::DocumentPathInvalid,
-                "AGENTS.md를 만들 수 없습니다.",
-            )
-            .with_recovery(RecoveryAction::Retry)
-            .with_detail("reason", error.to_string())
-        })?;
-    }
-    std::fs::write(&target, AGENTS_MD_TEMPLATE).map_err(|error| {
-        AppError::new(
-            ErrorCode::DocumentPathInvalid,
-            "AGENTS.md를 만들 수 없습니다.",
-        )
-        .with_recovery(RecoveryAction::Retry)
-        .with_detail("reason", error.to_string())
-    })?;
+            .with_detail("reason", error.to_string()));
+        }
+    };
     Ok(AppAgentsMdResolution {
         path: target.display().to_string(),
-        content: AGENTS_MD_TEMPLATE.to_owned(),
+        content,
         template: AGENTS_MD_TEMPLATE,
     })
 }
@@ -1309,7 +1290,6 @@ mod tests {
     fn terminal_rules_file_contains_hub_and_project_rules() {
         let workspace = tempfile::tempdir().unwrap();
         let app_data = tempfile::tempdir().unwrap();
-        resolve_app_agents_md_inner(app_data.path()).unwrap();
         std::fs::write(workspace.path().join("AGENTS.md"), "# 프로젝트 규칙 표식\n").unwrap();
 
         let worktrees = app_data.path().join("worktrees").join("o").join("docs");
@@ -1320,27 +1300,27 @@ mod tests {
         assert!(rules.contains("git worktree"), "{rules}");
         assert!(rules.contains(&worktrees.display().to_string()), "{rules}");
         assert!(rules.contains("OkHub 워크스페이스 작업 규칙"), "{rules}");
+        assert!(!app_data.path().join("okhub/AGENTS.md").exists());
     }
 
     #[test]
-    fn app_agents_md_is_seeded_once_then_read_back() {
+    fn reading_app_rules_does_not_create_a_file_or_folder() {
         let app_data_dir = tempfile::tempdir().unwrap();
 
         let resolved = resolve_app_agents_md_inner(app_data_dir.path()).unwrap();
         assert!(resolved.path.ends_with("AGENTS.md"));
-        assert_eq!(resolved.content, AGENTS_MD_TEMPLATE);
-        assert_eq!(
-            std::fs::read_to_string(app_data_dir.path().join("okhub").join("AGENTS.md")).unwrap(),
-            AGENTS_MD_TEMPLATE
-        );
+        assert_eq!(resolved.content, None);
+        assert_eq!(resolved.template, AGENTS_MD_TEMPLATE);
+        assert!(!app_data_dir.path().join("okhub").exists());
 
+        std::fs::create_dir(app_data_dir.path().join("okhub")).unwrap();
         std::fs::write(
             app_data_dir.path().join("okhub").join("AGENTS.md"),
             "# custom\n",
         )
         .unwrap();
         let resolved = resolve_app_agents_md_inner(app_data_dir.path()).unwrap();
-        assert_eq!(resolved.content, "# custom\n");
+        assert_eq!(resolved.content.as_deref(), Some("# custom\n"));
     }
 
     #[test]

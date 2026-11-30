@@ -62,7 +62,8 @@ fn valid_content(content: &str) -> CommandResult<()> {
         return Err(error(
             ErrorCode::WorkspaceInvalid,
             "규칙은 200 KB 이하로 작성해 주세요.",
-        ));
+        )
+        .with_detail("reason", "rules_too_large"));
     }
     Ok(())
 }
@@ -169,7 +170,16 @@ async fn commit_rules(
     content: &str,
     check_selection: impl FnOnce() -> CommandResult<()>,
 ) -> CommandResult<()> {
-    let current = snapshot(github, repo).await?;
+    let current = snapshot(github, repo).await.map_err(|err| {
+        if matches!(
+            err.code,
+            ErrorCode::GithubUnavailable | ErrorCode::GithubNetworkError
+        ) {
+            err.with_detail("mutationOutcome", "not_sent")
+        } else {
+            err
+        }
+    })?;
     if !current.rules.can_edit {
         return Err(error(
             ErrorCode::GithubPermissionDenied,
@@ -211,42 +221,102 @@ fn unknown_save() -> AppError {
 #[tauri::command]
 pub fn save_app_rules(
     app: tauri::AppHandle,
-    expected: String,
+    expected: Option<String>,
     content: String,
 ) -> CommandResult<()> {
     use std::sync::Mutex;
     static SAVE_LOCK: Mutex<()> = Mutex::new(());
-    let root = app.path().app_data_dir().map_err(|_| unavailable())?;
-    let _guard = SAVE_LOCK.lock().map_err(|_| unavailable())?;
-    save_local(&root.join("okhub/AGENTS.md"), &expected, &content)
+    let root = app.path().app_data_dir().map_err(|_| local_save_error())?;
+    let _guard = SAVE_LOCK.lock().map_err(|_| local_save_error())?;
+    save_local(&root.join("okhub/AGENTS.md"), expected.as_deref(), &content)
 }
 
-fn save_local(path: &std::path::Path, expected: &str, content: &str) -> CommandResult<()> {
+fn local_save_error() -> AppError {
+    error(
+        ErrorCode::LocalSettingsUnavailable,
+        "앱 공통 규칙을 저장하지 못했습니다.",
+    )
+}
+
+fn save_local(path: &std::path::Path, expected: Option<&str>, content: &str) -> CommandResult<()> {
     valid_content(content)?;
-    let local_error = || {
-        error(
-            ErrorCode::LocalSettingsUnavailable,
-            "앱 공통 규칙을 저장하지 못했습니다.",
-        )
+    let current = match std::fs::read_to_string(path) {
+        Ok(content) => Some(content),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err(local_save_error()),
     };
-    let current = std::fs::read_to_string(path).map_err(|_| local_error())?;
-    if current != expected {
+    if current.as_deref() != expected {
         return Err(conflict());
     }
     use std::io::Write;
-    let mut staged = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(local_error)?)
-        .map_err(|_| local_error())?;
+    let parent = path.parent().ok_or_else(local_save_error)?;
+    if expected.is_none() {
+        std::fs::create_dir_all(parent).map_err(|_| local_save_error())?;
+    }
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|_| local_save_error())?;
     staged
         .write_all(content.as_bytes())
-        .map_err(|_| local_error())?;
-    staged.persist(path).map_err(|_| local_error())?;
+        .map_err(|_| local_save_error())?;
+    if expected.is_none() {
+        staged.persist_noclobber(path).map_err(|err| {
+            if err.error.kind() == std::io::ErrorKind::AlreadyExists {
+                conflict()
+            } else {
+                local_save_error()
+            }
+        })?;
+    } else {
+        staged.persist(path).map_err(|_| local_save_error())?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::automation_test_support::fixture;
+    use crate::github::automation_test_support::{fixture, fixture_http};
+
+    #[tokio::test]
+    async fn save_distinguishes_an_unsent_commit_from_an_unknown_commit_outcome() {
+        let repo = KnowledgeRepository {
+            id: "R_docs".into(),
+            full_name: "team/docs".into(),
+        };
+        let head = "a".repeat(40);
+        let metadata = json!({"data":{"repository":{"id":repo.id,"viewerPermission":"WRITE","defaultBranchRef":{"id":"REF_main","target":{"oid":head}}}}});
+        let rules = json!({"data":{"node":{"primary":null,"fallback":null}}});
+        for (replies, expected, writes) in [
+            (vec![("/graphql", 503, json!({}))], "not_sent", 0),
+            (
+                vec![
+                    ("/graphql", 200, metadata),
+                    ("/graphql", 200, rules),
+                    ("/graphql", 503, json!({})),
+                ],
+                "unknown",
+                1,
+            ),
+        ] {
+            let (github, requests) = fixture_http(replies);
+            let error = commit_rules(&github, &repo, &head, "draft", || Ok(()))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.details.get("mutationOutcome").map(String::as_str),
+                Some(expected)
+            );
+            let requests = requests.lock().unwrap();
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|(_, body)| body.as_ref().is_some_and(
+                        |body| body["query"] == GithubService::WORKSPACE_COMMIT_MUTATION
+                    ))
+                    .count(),
+                writes
+            );
+        }
+    }
 
     #[tokio::test]
     async fn read_only_or_changed_head_never_sends_a_commit() {
@@ -306,11 +376,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rules = dir.path().join("AGENTS.md");
         std::fs::write(&rules, "original").unwrap();
-        save_local(&rules, "original", "new").unwrap();
+        save_local(&rules, Some("original"), "new").unwrap();
         assert_eq!(
-            save_local(&rules, "original", "lost").unwrap_err().code,
+            save_local(&rules, Some("original"), "lost")
+                .unwrap_err()
+                .code,
             ErrorCode::WorkspaceChangedSincePreview
         );
         assert_eq!(std::fs::read_to_string(rules).unwrap(), "new");
+    }
+
+    #[test]
+    fn first_local_save_creates_the_file_but_never_overwrites_a_newly_created_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = dir.path().join("okhub/AGENTS.md");
+        assert!(!rules.exists());
+        save_local(&rules, None, "first").unwrap();
+        assert_eq!(std::fs::read_to_string(&rules).unwrap(), "first");
+        assert_eq!(
+            save_local(&rules, None, "second").unwrap_err().code,
+            ErrorCode::WorkspaceChangedSincePreview
+        );
+        assert_eq!(std::fs::read_to_string(rules).unwrap(), "first");
     }
 }

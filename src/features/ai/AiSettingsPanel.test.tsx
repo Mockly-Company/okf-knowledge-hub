@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useQuery } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,6 +28,17 @@ function expand(title:string) {
   const summary=screen.getByText(title,{selector:"summary",exact:false});
   summary.parentElement?.setAttribute("open","");
 }
+
+async function openTeamRuleDraft(gateway: AiGateway) {
+  const user = userEvent.setup();
+  renderPanel(gateway);
+  expand("워크스페이스 규칙");
+  await user.click(await screen.findByRole("button",{name:"워크스페이스 규칙 편집"}));
+  const input = screen.getByRole("textbox",{name:"규칙 내용"});
+  fireEvent.change(input,{target:{value:"내 초안"}});
+  return {user,input};
+}
+
 describe("AiSettingsPanel", () => {
   it("shows the external connection first and offers separate copy controls", async () => {
     render(<TestQueryProvider><AiSettingsPanel gateway={new FakeAiGateway()} /></TestQueryProvider>);
@@ -52,6 +63,29 @@ describe("AiSettingsPanel", () => {
     expect(save).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button",{name:"저장"}));
     await waitFor(()=>expect(save).toHaveBeenCalledWith("R_docs","A","# 기본 규칙"));
+  });
+
+  it("previews unsaved app rules and only creates them after explicit confirmation", async () => {
+    const template = "# 앱 기본 규칙";
+    const save = vi.fn().mockResolvedValue(undefined);
+    const gateway = Object.assign(new FakeAiGateway(), {
+      resolveAppAgentsMd: async () => ({path:"/app/AGENTS.md",content:null,template}),
+      saveAppRules: save,
+    });
+    const user = userEvent.setup();
+    renderPanel(gateway);
+    expand("앱 공통 규칙");
+    expect(await screen.findByLabelText("기본 규칙 미리보기")).toHaveTextContent(template);
+    const useDefault = screen.getByRole("button",{name:"기본 규칙 사용"});
+    await user.click(useDefault);
+    expect(screen.getByRole("textbox",{name:"규칙 내용"})).toHaveValue(template);
+    await user.click(screen.getByRole("button",{name:"취소"}));
+    expect(save).not.toHaveBeenCalled();
+    await user.click(useDefault);
+    await user.click(screen.getByRole("button",{name:"변경 내용 확인"}));
+    expect(save).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button",{name:"저장"}));
+    await waitFor(()=>expect(save).toHaveBeenCalledExactlyOnceWith(null,template));
   });
 
   it("keeps a focusable edit icon but prevents editing without write permission", async () => {
@@ -90,6 +124,83 @@ describe("AiSettingsPanel", () => {
     expect(save).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole("button",{name:"저장"}));
     await waitFor(()=>expect(save).toHaveBeenLastCalledWith("R_docs","B","내 초안"));
+  });
+
+  it("retries in the comparison dialog after a confirmed unsent request", async () => {
+    const save = vi.fn().mockRejectedValueOnce({
+      code:"github_unavailable",details:{mutationOutcome:"not_sent"},message:"GitHub에 연결하지 못했습니다.",
+    }).mockResolvedValue(undefined);
+    const {user} = await openTeamRuleDraft(Object.assign(new FakeAiGateway(),{loadTeamRules:async()=>teamRules,saveTeamRules:save}));
+    await user.click(screen.getByRole("button",{name:"변경 내용 확인"}));
+    await user.click(screen.getByRole("button",{name:"저장"}));
+    const toast=await screen.findByText("GitHub에 연결하지 못했습니다.");
+    expect(toast.closest("[data-feedback-variant]")).toHaveAttribute("data-feedback-variant","toast");
+    expect(screen.getByLabelText("변경 후 규칙")).toHaveTextContent("내 초안");
+    expect(screen.getByRole("button",{name:"저장"})).toBeEnabled();
+    await waitFor(()=>expect(toast).not.toBeInTheDocument(),{timeout:6500});
+    await user.click(screen.getByRole("button",{name:"저장"}));
+    await waitFor(()=>expect(save).toHaveBeenCalledTimes(2));
+    expect(save).toHaveBeenLastCalledWith("R_docs","A","내 초안");
+  });
+
+  it.each([true,false])("checks an uncertain save without sending another write (already reflected: %s)", async (reflected) => {
+    let latest=teamRules;
+    const save = vi.fn().mockRejectedValueOnce({
+      code:"github_unavailable",details:{mutationOutcome:"unknown"},message:"저장 결과를 확인하지 못했습니다.",
+    }).mockResolvedValue(undefined);
+    const {user} = await openTeamRuleDraft(Object.assign(new FakeAiGateway(),{loadTeamRules:async()=>latest,saveTeamRules:save}));
+    await user.click(screen.getByRole("button",{name:"변경 내용 확인"}));
+    await user.click(screen.getByRole("button",{name:"저장"}));
+    const guidance=await screen.findByText("저장 결과를 확인하지 못했습니다.");
+    expect(guidance).toHaveAttribute("role","alert");
+    expect(guidance.closest("[data-feedback-variant]")).toBeNull();
+    expect(screen.queryByRole("button",{name:"다시 시도"})).toBeNull();
+    latest={...teamRules,head:"B",content:reflected?"내 초안":"다른 변경"};
+    await user.click(screen.getByRole("button",{name:"저장 결과 확인"}));
+    if(reflected){
+      expect(await screen.findByText("규칙에 변경 내용이 반영되어 있습니다.")).toBeVisible();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } else {
+      await waitFor(()=>expect(screen.getByLabelText("변경 전 규칙")).toHaveTextContent("다른 변경"));
+      expect(screen.getByLabelText("변경 후 규칙")).toHaveTextContent("내 초안");
+      expect(screen.getByRole("button",{name:"저장"})).toBeEnabled();
+    }
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks over-limit UTF-8 content and allows editing again after an input rejection", async () => {
+    const save=vi.fn().mockRejectedValueOnce({
+      code:"workspace_invalid",details:{reason:"rules_too_large"},message:"규칙은 200 KB 이하로 작성해 주세요.",
+    }).mockResolvedValue(undefined);
+    const {user,input}=await openTeamRuleDraft(Object.assign(new FakeAiGateway(),{loadTeamRules:async()=>teamRules,saveTeamRules:save}));
+    fireEvent.change(input,{target:{value:"가".repeat(68_267)}});
+    expect(screen.getByRole("button",{name:"변경 내용 확인"})).toBeDisabled();
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.change(input,{target:{value:"내 초안"}});
+    await user.click(screen.getByRole("button",{name:"변경 내용 확인"}));
+    await user.click(screen.getByRole("button",{name:"저장"}));
+    expect(await screen.findByText("규칙은 200 KB 이하로 작성해 주세요.")).toBeVisible();
+    expect(screen.getByRole("button",{name:"저장"})).toBeDisabled();
+    await user.click(screen.getByRole("button",{name:"이전"}));
+    fireEvent.change(screen.getByRole("textbox",{name:"규칙 내용"}),{target:{value:"줄인 초안"}});
+    await user.click(screen.getByRole("button",{name:"변경 내용 확인"}));
+    await user.click(screen.getByRole("button",{name:"저장"}));
+    await waitFor(()=>expect(save).toHaveBeenLastCalledWith("R_docs","A","줄인 초안"));
+  });
+
+  it("keeps the draft and prevents another save when write permission is denied", async () => {
+    const save=vi.fn().mockRejectedValue({code:"github_permission_denied",message:"저장소 쓰기 권한이 필요합니다."});
+    const {user}=await openTeamRuleDraft(Object.assign(new FakeAiGateway(),{loadTeamRules:async()=>teamRules,saveTeamRules:save}));
+    await user.click(screen.getByRole("button",{name:"변경 내용 확인"}));
+    await user.click(screen.getByRole("button",{name:"저장"}));
+    expect(await screen.findByText("저장소 쓰기 권한이 필요합니다.")).toHaveAttribute("role","alert");
+    await user.click(screen.getByRole("button",{name:"이전"}));
+    const input=screen.getByRole("textbox",{name:"규칙 내용"});
+    expect(input).toHaveValue("내 초안");
+    fireEvent.change(input,{target:{value:"수정한 초안"}});
+    await user.click(screen.getByRole("button",{name:"변경 내용 확인"}));
+    expect(screen.getByRole("button",{name:"저장"})).toBeDisabled();
+    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it("aligns identical lines after insertions with independent line numbers",()=>{

@@ -64,7 +64,7 @@ export class TauriAiGateway implements AiGateway {
     return this.invokeCommand("save_team_rules", { repositoryId, head, content });
   }
 
-  saveAppRules(expected: string, content: string): Promise<void> {
+  saveAppRules(expected: string | null, content: string): Promise<void> {
     return this.invokeCommand("save_app_rules", { expected, content });
   }
 

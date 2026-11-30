@@ -36,6 +36,26 @@ function aiStory(canEdit:boolean): Story {
 }
 export const AiIntegration = aiStory(true);
 export const AiIntegrationReadOnly = aiStory(false);
+export const AiIntegrationRulesScrollbar: Story = {
+  ...aiStory(true),
+  play: async (context) => {
+    await AiIntegration.play?.(context);
+    const { canvas, userEvent } = context;
+    await userEvent.click(await canvas.findByText("워크스페이스 규칙", { selector: "summary", exact: false }));
+    const preview = await canvas.findByLabelText("워크스페이스 규칙 미리보기");
+    const edit = canvas.getByRole("button", { name: "워크스페이스 규칙 편집" });
+    await expect(preview.scrollHeight).toBeGreaterThan(preview.clientHeight);
+    const before = edit.getBoundingClientRect();
+    const previewBox = preview.getBoundingClientRect();
+    const scrollbarWidth = preview.offsetWidth - preview.clientWidth;
+    await expect(previewBox.right - scrollbarWidth - before.right).toBeGreaterThanOrEqual(8);
+    await expect(Math.abs(before.top - preview.getBoundingClientRect().top)).toBeLessThan(before.height);
+    preview.scrollTop = preview.scrollHeight;
+    await expect(preview.scrollTop).toBeGreaterThan(0);
+    await expect(edit.getBoundingClientRect().top).toBe(before.top);
+    await expect(edit.getBoundingClientRect().left).toBe(before.left);
+  },
+};
 export const AiIntegrationKeyboardFocus: Story = {
   ...aiStory(true),
   play: async (context) => {
