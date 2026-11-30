@@ -604,13 +604,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_unconfigured_then_disconnected_when_hub_url_changes_without_auth() {
+    async fn reports_default_official_url_then_unconfigured_when_cleared_without_auth() {
         let settings = LocalSettingsService::new(MemoryStore::default());
         let service = RealtimeHubService::without_auth(settings);
 
         let initial = service.status().await;
-        assert_eq!(initial.state, RealtimeConnectionState::Unconfigured);
-        assert!(initial.hub_url.is_none());
+        assert_eq!(initial.state, RealtimeConnectionState::Disconnected);
+        assert_eq!(
+            initial.hub_url.as_deref(),
+            Some(crate::settings::service::OFFICIAL_REALTIME_HUB_URL)
+        );
 
         let saved = service
             .set_hub_url(Some("https://okhub-hub.example.workers.dev/"))
@@ -625,5 +628,9 @@ mod tests {
         let cleared = service.set_hub_url(None).await.unwrap();
         assert_eq!(cleared.state, RealtimeConnectionState::Unconfigured);
         assert!(cleared.hub_url.is_none());
+
+        let reloaded = service.status().await;
+        assert_eq!(reloaded.state, RealtimeConnectionState::Unconfigured);
+        assert!(reloaded.hub_url.is_none());
     }
 }

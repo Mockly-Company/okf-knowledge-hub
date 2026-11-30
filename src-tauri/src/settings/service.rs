@@ -30,6 +30,8 @@ pub const ACTIVE_HUB_WORKSPACE_KEY: &str = "active-hub-workspace-id";
 pub const CODE_REPOSITORY_PATHS_KEY: &str = "code-repository-paths";
 pub const TEAM_MEMBERS_CACHE_KEY: &str = "okhub.team_members_cache";
 pub const REALTIME_HUB_URL_KEY: &str = "realtime-hub-url";
+pub const OFFICIAL_REALTIME_HUB_URL: &str = "https://okhub-realtime-hub.ehdrmsdl9999.workers.dev";
+const DISABLED_REALTIME_HUB_SENTINEL: &str = "__disabled__";
 const INVALIDATED_PENDING_INITIALIZATION: &str = r#"{"state":"invalidated"}"#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1075,8 +1077,11 @@ impl LocalSettingsService {
     pub fn get_realtime_hub_url(&self) -> Result<Option<String>, AppError> {
         if let Some(raw) = self.store.read(REALTIME_HUB_URL_KEY)? {
             let trimmed = raw.trim();
+            if trimmed == DISABLED_REALTIME_HUB_SENTINEL {
+                return Ok(None);
+            }
             if !trimmed.is_empty() {
-                return Ok(Some(trimmed.trim_end_matches('/').to_owned()));
+                return normalize_realtime_hub_url(trimmed).map(Some);
             }
         }
         let runtime = std::env::var("OKHUB_REALTIME_HUB_URL").ok();
@@ -1089,15 +1094,14 @@ impl LocalSettingsService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
             });
-        match env_url {
-            Some(url) => normalize_realtime_hub_url(url).map(Some),
-            None => Ok(None),
-        }
+        let resolved = env_url.unwrap_or(OFFICIAL_REALTIME_HUB_URL);
+        normalize_realtime_hub_url(resolved).map(Some)
     }
 
     pub fn set_realtime_hub_url(&self, url: Option<&str>) -> Result<Option<String>, AppError> {
         let Some(raw) = url.map(str::trim).filter(|s| !s.is_empty()) else {
-            self.store.remove(REALTIME_HUB_URL_KEY)?;
+            self.store
+                .write(REALTIME_HUB_URL_KEY, DISABLED_REALTIME_HUB_SENTINEL)?;
             return Ok(None);
         };
         let normalized = normalize_realtime_hub_url(raw)?;
@@ -2328,7 +2332,10 @@ mod tests {
         let store = MemoryLocalSettingsStore::default();
         let service = LocalSettingsService::new(store);
 
-        assert_eq!(service.get_realtime_hub_url().unwrap(), None);
+        assert_eq!(
+            service.get_realtime_hub_url().unwrap().as_deref(),
+            Some(OFFICIAL_REALTIME_HUB_URL)
+        );
 
         let saved = service
             .set_realtime_hub_url(Some(" https://okhub-hub.example.workers.dev/ "))
