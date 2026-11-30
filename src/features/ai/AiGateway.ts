@@ -41,6 +41,16 @@ export interface AgentsMdResolution {
 export interface AppAgentsMdResolution {
   path: string;
   content: string;
+  template?: string;
+}
+
+export interface TeamRules {
+  content: string | null;
+  template: string;
+  repository: string;
+  repositoryId: string;
+  head: string;
+  canEdit: boolean;
 }
 
 export interface AiTaskLaunchRequest {
@@ -53,6 +63,9 @@ export interface AiTaskLaunchRequest {
 }
 
 export interface AiGateway {
+  loadTeamRules?(): Promise<TeamRules>;
+  saveTeamRules?(repositoryId: string, head: string, content: string): Promise<void>;
+  saveAppRules?(expected: string, content: string): Promise<void>;
   getConfig(): Promise<AiConfig>;
   setConfig(cliCommand: string): Promise<void>;
   detectTools(): Promise<AiToolAvailability>;

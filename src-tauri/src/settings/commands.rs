@@ -929,6 +929,7 @@ fn write_rules_file_with_context_and_task(
 pub struct AppAgentsMdResolution {
     pub path: String,
     pub content: String,
+    pub template: &'static str,
 }
 
 #[tauri::command]
@@ -950,6 +951,7 @@ fn resolve_app_agents_md_inner(app_data_dir: &Path) -> CommandResult<AppAgentsMd
         return Ok(AppAgentsMdResolution {
             path: target.display().to_string(),
             content: truncate_bytes_to_string(bytes, AGENTS_MD_LIMIT_BYTES),
+            template: AGENTS_MD_TEMPLATE,
         });
     }
     if let Some(parent) = target.parent() {
@@ -973,6 +975,7 @@ fn resolve_app_agents_md_inner(app_data_dir: &Path) -> CommandResult<AppAgentsMd
     Ok(AppAgentsMdResolution {
         path: target.display().to_string(),
         content: AGENTS_MD_TEMPLATE.to_owned(),
+        template: AGENTS_MD_TEMPLATE,
     })
 }
 

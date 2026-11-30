@@ -190,6 +190,9 @@ pub fn run() {
             settings::commands::resolve_app_agents_md,
             settings::commands::resolve_agents_md,
             settings::commands::create_agents_md,
+            settings::rule_editor::load_team_rules,
+            settings::rule_editor::save_team_rules,
+            settings::rule_editor::save_app_rules,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run OkHub");
