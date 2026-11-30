@@ -1,0 +1,110 @@
+import { MemoryRouter } from "react-router-dom";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it } from "vitest";
+import { ActiveProjectProvider } from "@/features/active-project/ActiveProjectProvider";
+import { RealtimeHubProvider } from "@/features/realtime/RealtimeHubProvider";
+import { WorkspaceConnectionProvider } from "@/features/workspace-connection/WorkspaceConnectionProvider";
+import { FakeDocsRepositoryGateway } from "@/test/FakeDocsRepositoryGateway";
+import { FakeProjectBoardGateway } from "@/test/FakeProjectBoardGateway";
+import { FakeRealtimeHubGateway } from "@/test/FakeRealtimeHubGateway";
+import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGateway";
+import { TestQueryProvider } from "@/test/queryTestUtils";
+import { ChatPage } from "./ChatPage";
+
+afterEach(cleanup);
+
+describe("ChatPage", () => {
+  it("guides users to external settings when Cloudflare hub is unconfigured", async () => {
+    const realtimeGateway = new FakeRealtimeHubGateway();
+    render(
+      <TestQueryProvider>
+        <MemoryRouter>
+          <WorkspaceConnectionProvider
+            gateway={FakeWorkspaceConnectionGateway.connected()}
+          >
+            <RealtimeHubProvider gateway={realtimeGateway}>
+              <ChatPage />
+            </RealtimeHubProvider>
+          </WorkspaceConnectionProvider>
+        </MemoryRouter>
+      </TestQueryProvider>,
+    );
+
+    expect(
+      await screen.findByText("Cloudflare 실시간 허브 연결이 필요합니다"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "외부 연결 설정" }),
+    ).toHaveAttribute("href", "/settings?category=external");
+  });
+
+  it("loads workspace chat history, marks latest read, and sends messages", async () => {
+    const user = userEvent.setup();
+    const docsGateway = new FakeDocsRepositoryGateway();
+    docsGateway.workspaces = [
+      {
+        id: "ws-alpha",
+        title: "Alpha Workspace",
+        project: null,
+        docsRepository: {
+          repositoryId: "repo-1",
+          fullName: "Mockly-Company/alpha-docs",
+        },
+      },
+    ];
+    docsGateway.activeWorkspaceId = "ws-alpha";
+
+    const realtimeGateway = FakeRealtimeHubGateway.connected();
+    realtimeGateway.chatByWorkspace.set("ws-alpha", [
+      {
+        id: "m-1",
+        workspaceId: "ws-alpha",
+        installationId: 1001,
+        authorId: 99,
+        authorLogin: "donggeun",
+        authorAvatarUrl: "",
+        body: "PR 리뷰 준비됐습니다",
+        createdAt: "2026-11-30T12:00:00Z",
+      },
+    ]);
+
+    render(
+      <TestQueryProvider>
+        <MemoryRouter>
+          <WorkspaceConnectionProvider
+            gateway={FakeWorkspaceConnectionGateway.connected()}
+          >
+            <ActiveProjectProvider
+              projectGateway={FakeProjectBoardGateway.empty()}
+              docsRepositoryGateway={docsGateway}
+            >
+              <RealtimeHubProvider gateway={realtimeGateway}>
+                <ChatPage />
+              </RealtimeHubProvider>
+            </ActiveProjectProvider>
+          </WorkspaceConnectionProvider>
+        </MemoryRouter>
+      </TestQueryProvider>,
+    );
+
+    expect(await screen.findByText("PR 리뷰 준비됐습니다")).toBeVisible();
+    await waitFor(() =>
+      expect(
+        realtimeGateway.calls.some(
+          (call) => call.method === "markChatRead",
+        ),
+      ).toBe(true),
+    );
+
+    const textarea = screen.getByLabelText("팀 채팅 메시지 입력");
+    await user.type(textarea, "바로 확인해볼게요!{Enter}");
+
+    expect(await screen.findByText("바로 확인해볼게요!")).toBeVisible();
+    expect(
+      realtimeGateway.calls.some(
+        (call) => call.method === "sendChatMessage",
+      ),
+    ).toBe(true);
+  });
+});

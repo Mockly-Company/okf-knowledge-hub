@@ -6,6 +6,7 @@ pub mod documents;
 pub mod error;
 pub mod github;
 pub mod project_board;
+pub mod realtime;
 pub mod repository;
 pub mod settings;
 pub mod state;
@@ -38,6 +39,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             use tauri::Manager;
@@ -80,7 +82,10 @@ pub fn run() {
                         documents::runtime::DocumentRuntime::new(),
                         document_cache_root,
                         document_draft_root,
-                    ),
+                    )
+                    .with_realtime_sink(std::sync::Arc::new(
+                        realtime::service::TauriRealtimeEventSink::new(app.handle().clone()),
+                    )),
             );
             Ok(())
         })
@@ -193,6 +198,17 @@ pub fn run() {
             settings::rule_editor::load_team_rules,
             settings::rule_editor::save_team_rules,
             settings::rule_editor::save_app_rules,
+            commands::realtime::get_realtime_status,
+            commands::realtime::set_realtime_hub_url,
+            commands::realtime::reconnect_realtime_hub,
+            commands::realtime::list_shared_workspaces,
+            commands::realtime::publish_shared_workspace,
+            commands::realtime::delete_shared_workspace,
+            commands::realtime::list_realtime_notifications,
+            commands::realtime::list_workspace_chat_messages,
+            commands::realtime::send_workspace_chat_message,
+            commands::realtime::mark_workspace_chat_read,
+            commands::realtime::list_workspace_chat_unread_counts,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run OkHub");

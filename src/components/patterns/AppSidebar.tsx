@@ -3,6 +3,7 @@ import {
   FolderGit2,
   FolderOpen,
   LayoutDashboard,
+  MessageSquare,
   PanelLeftClose,
   Plus,
   Settings,
@@ -51,6 +52,7 @@ import {
 import { DocumentTree } from "@/features/documents/components/DocumentTree";
 import { useDocuments } from "@/features/documents/DocumentsProvider";
 import { useWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
+import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider";
 import { WorkspaceConnectDialog } from "@/features/workspace-setup/WorkspaceConnectDialog";
 import { WorkspaceManageDialog } from "@/features/workspace-setup/WorkspaceManageDialog";
 import { cn } from "@/lib/utils";
@@ -59,6 +61,7 @@ const workspaceNavigationItems = [
   { to: "/documents", label: "Documents", icon: FolderOpen, end: false },
   { to: "/project", label: "Board", icon: SquareKanban, end: false },
   { to: "/ai", label: "AI", icon: Sparkles, end: false },
+  { to: "/chat", label: "팀 채팅", icon: MessageSquare, end: false },
 ] as const;
 
 interface AppSidebarProps {
@@ -114,6 +117,7 @@ export function AppSidebar({
   const { account } = useWorkspaceConnection();
   const activeProject = useOptionalActiveProject();
   const dashboard = useOptionalPersonalDashboard();
+  const realtime = useOptionalRealtimeHub();
   const isWorkAliasPath =
     location.pathname === "/work" ||
     location.pathname.startsWith("/work/");
@@ -166,6 +170,9 @@ export function AppSidebar({
     currentWorkspace?.id ??
     DEFAULT_WORKSPACE_SCOPE;
   const activeRunningCount = runningCounts[activeScopeKey] ?? 0;
+  const activeUnreadChatCount = currentWorkspace
+    ? (realtime?.unreadCounts[currentWorkspace.id] ?? 0)
+    : 0;
   const backgroundRunningCount = Object.entries(runningCounts).reduce(
     (sum, [scopeKey, count]) =>
       scopeKey === activeScopeKey ? sum : sum + count,
@@ -408,6 +415,11 @@ export function AppSidebar({
               <span className="flex-1">{label}</span>
               {to === "/ai" && activeRunningCount > 0 ? (
                 <StatusBadge tone="info">{`${activeRunningCount}`}</StatusBadge>
+              ) : null}
+              {to === "/chat" && activeUnreadChatCount > 0 ? (
+                <StatusBadge tone="info">
+                  {activeUnreadChatCount > 99 ? "99+" : `${activeUnreadChatCount}`}
+                </StatusBadge>
               ) : null}
             </NavLink>
           ))}

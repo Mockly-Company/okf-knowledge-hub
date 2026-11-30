@@ -7,6 +7,7 @@ import { Radio } from "@/components/ui/radio";
 import { Button } from "@/components/ui/button";
 import { usePreferences } from "@/features/preferences/PreferencesProvider";
 import { GitHubAccountPanel } from "@/features/workspace-connection/components/GitHubAccountPanel";
+import { RealtimeHubSettingsPanel } from "@/features/realtime/RealtimeHubSettingsPanel";
 import type { DisplayDensity } from "@/features/preferences/display-density";
 import { cn } from "@/lib/utils";
 import { BuildInfoPanel } from "@/features/build-info/BuildInfoPanel";
@@ -248,7 +249,10 @@ function SettingsPageView({
         {activeCategory === "Workspaces" ? (
           <WorkspaceManagementPage embedded gateway={workspaceManagementGateway} titleId="workspace-settings-title" onRegistrationChange={() => activeProject?.listLinkedProjects()} />
         ) : activeCategory === "외부 연결" ? (
-          <GitHubAccountPanel />
+          <div className="grid gap-[var(--space-8)]">
+            <GitHubAccountPanel />
+            <RealtimeHubSettingsPanel />
+          </div>
         ) : activeCategory === "화면" ? (
         <div>
           <SectionHeader
