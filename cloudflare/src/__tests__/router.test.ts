@@ -608,4 +608,86 @@ describe("Cloudflare Realtime Hub router", () => {
     );
     expect(((await bobListAfterDel.json()) as { workspaces: unknown[] }).workspaces).toHaveLength(0);
   });
+
+  it("validates workspaceId format, metadata max length, and prevents cross-installation chat", async () => {
+    const { env } = createTestEnv();
+    const userAToken = await signSessionJwt(
+      { sub: 1, login: "alice", avatarUrl: "", installationIds: [1001] },
+      env.SESSION_JWT_SECRET,
+    );
+    const otherInstToken = await signSessionJwt(
+      { sub: 2, login: "charlie", avatarUrl: "", installationIds: [2002] },
+      env.SESSION_JWT_SECRET,
+    );
+
+    const invalidIdRes = await handleRequest(
+      new Request("https://hub.example/api/workspaces/bad..id", {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${userAToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          installationId: 1001,
+          baseRepositoryId: "repo-1",
+          baseRepositoryFullName: "Mockly-Company/alpha",
+          name: "Valid Name",
+        }),
+      }),
+      env,
+    );
+    expect(invalidIdRes.status).toBe(400);
+
+    const longNameRes = await handleRequest(
+      new Request("https://hub.example/api/workspaces/ws-valid-1", {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${userAToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          installationId: 1001,
+          baseRepositoryId: "repo-1",
+          baseRepositoryFullName: "Mockly-Company/alpha",
+          name: "x".repeat(201),
+        }),
+      }),
+      env,
+    );
+    expect(longNameRes.status).toBe(400);
+
+    const validPut = await handleRequest(
+      new Request("https://hub.example/api/workspaces/ws-valid-1", {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${userAToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          installationId: 1001,
+          baseRepositoryId: "repo-1",
+          baseRepositoryFullName: "Mockly-Company/alpha",
+          name: "Valid Workspace",
+        }),
+      }),
+      env,
+    );
+    expect(validPut.status).toBe(200);
+
+    const crossInstChat = await handleRequest(
+      new Request(
+        "https://hub.example/api/workspaces/ws-valid-1/chat",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${otherInstToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ installationId: 2002, body: "hijack" }),
+        },
+      ),
+      env,
+    );
+    expect(crossInstChat.status).toBe(403);
+  });
 });

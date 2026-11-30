@@ -176,26 +176,16 @@ impl CloudflareRealtimeClient {
             project_title: input.project_title.as_deref(),
             project_scope: input.project_scope.as_deref(),
         };
-        let mut res = self
-            .http
-            .put(&url)
-            .bearer_auth(&session.session_token)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| realtime_network_error(&e.to_string()))?;
-        if res.status() == StatusCode::UNAUTHORIZED {
-            self.clear_session().await;
-            let refreshed = self.ensure_session(hub_url, auth).await?;
-            res = self
-                .http
-                .put(&url)
-                .bearer_auth(&refreshed.session_token)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| realtime_network_error(&e.to_string()))?;
-        }
+        let res = self
+            .send_authed_json(
+                reqwest::Method::PUT,
+                &url,
+                &session.session_token,
+                hub_url,
+                auth,
+                Some(&body),
+            )
+            .await?;
         let payload: WorkspacePutResponse = parse_json_response(res).await?;
         Ok(payload.workspace)
     }
@@ -212,24 +202,16 @@ impl CloudflareRealtimeClient {
             hub_url.trim_end_matches('/'),
             urlencoding_component(workspace_id)
         );
-        let mut res = self
-            .http
-            .delete(&url)
-            .bearer_auth(&session.session_token)
-            .send()
-            .await
-            .map_err(|e| realtime_network_error(&e.to_string()))?;
-        if res.status() == StatusCode::UNAUTHORIZED {
-            self.clear_session().await;
-            let refreshed = self.ensure_session(hub_url, auth).await?;
-            res = self
-                .http
-                .delete(&url)
-                .bearer_auth(&refreshed.session_token)
-                .send()
-                .await
-                .map_err(|e| realtime_network_error(&e.to_string()))?;
-        }
+        let res = self
+            .send_authed_json::<()>(
+                reqwest::Method::DELETE,
+                &url,
+                &session.session_token,
+                hub_url,
+                auth,
+                None,
+            )
+            .await?;
         let _: serde_json::Value = parse_json_response(res).await?;
         Ok(())
     }
@@ -315,17 +297,20 @@ impl CloudflareRealtimeClient {
             installation_id: u64,
             body: &'a str,
         }
+        let payload_body = PostChat {
+            installation_id,
+            body,
+        };
         let res = self
-            .http
-            .post(&url)
-            .bearer_auth(&session.session_token)
-            .json(&PostChat {
-                installation_id,
-                body,
-            })
-            .send()
-            .await
-            .map_err(|e| realtime_network_error(&e.to_string()))?;
+            .send_authed_json(
+                reqwest::Method::POST,
+                &url,
+                &session.session_token,
+                hub_url,
+                auth,
+                Some(&payload_body),
+            )
+            .await?;
         let payload: ChatPostResponse = parse_json_response(res).await?;
         Ok(payload.message)
     }
@@ -352,18 +337,21 @@ impl CloudflareRealtimeClient {
             last_read_message_id: &'a str,
             last_read_at: Option<&'a str>,
         }
+        let payload_body = ReadBody {
+            installation_id,
+            last_read_message_id,
+            last_read_at,
+        };
         let res = self
-            .http
-            .put(&url)
-            .bearer_auth(&session.session_token)
-            .json(&ReadBody {
-                installation_id,
-                last_read_message_id,
-                last_read_at,
-            })
-            .send()
-            .await
-            .map_err(|e| realtime_network_error(&e.to_string()))?;
+            .send_authed_json(
+                reqwest::Method::PUT,
+                &url,
+                &session.session_token,
+                hub_url,
+                auth,
+                Some(&payload_body),
+            )
+            .await?;
         if !res.status().is_success() {
             return Err(realtime_unavailable_error(format!(
                 "채팅 읽음 처리에 실패했습니다 (HTTP {}).",
@@ -394,20 +382,42 @@ impl CloudflareRealtimeClient {
         hub_url: &str,
         auth: &AuthService,
     ) -> Result<reqwest::Response, AppError> {
-        let res = self
-            .http
-            .get(url)
-            .bearer_auth(initial_token)
+        self.send_authed_json::<()>(
+            reqwest::Method::GET,
+            url,
+            initial_token,
+            hub_url,
+            auth,
+            None,
+        )
+        .await
+    }
+
+    async fn send_authed_json<B: Serialize + ?Sized>(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        initial_token: &str,
+        hub_url: &str,
+        auth: &AuthService,
+        body: Option<&B>,
+    ) -> Result<reqwest::Response, AppError> {
+        let build_req = |token: &str| {
+            let req = self.http.request(method.clone(), url).bearer_auth(token);
+            if let Some(payload) = body {
+                req.json(payload)
+            } else {
+                req
+            }
+        };
+        let res = build_req(initial_token)
             .send()
             .await
             .map_err(|e| realtime_network_error(&e.to_string()))?;
         if res.status() == StatusCode::UNAUTHORIZED {
             self.clear_session().await;
             let refreshed = self.ensure_session(hub_url, auth).await?;
-            return self
-                .http
-                .get(url)
-                .bearer_auth(&refreshed.session_token)
+            return build_req(&refreshed.session_token)
                 .send()
                 .await
                 .map_err(|e| realtime_network_error(&e.to_string()));

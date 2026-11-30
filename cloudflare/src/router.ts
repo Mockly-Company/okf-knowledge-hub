@@ -10,6 +10,32 @@ import type {
 import { broadcastToInstallation, handleGithubWebhook } from "./webhook";
 
 const MAX_CHAT_BODY_LEN = 2000;
+const MAX_WORKSPACE_META_LEN = 200;
+
+function isValidWorkspaceId(id: string): boolean {
+  return (
+    id.length >= 1 &&
+    id.length <= 128 &&
+    !id.includes("..") &&
+    /^[A-Za-z0-9._:/-]+$/.test(id)
+  );
+}
+
+async function ensureChatWorkspaceInstallation(
+  env: Env,
+  workspaceId: string,
+  installationId: number,
+): Promise<Response | null> {
+  const existing = await env.DB.prepare(
+    "SELECT installation_id FROM workspace_registry WHERE workspace_id = ?",
+  )
+    .bind(workspaceId)
+    .first<{ installation_id: number }>();
+  if (existing && Number(existing.installation_id) !== installationId) {
+    return jsonError(403, "Workspace belongs to another installation");
+  }
+  return null;
+}
 
 function jsonError(status: number, error: string): Response {
   return Response.json({ error }, { status });
@@ -205,7 +231,10 @@ export async function handleRequest(
 
   const workspaceMatch = path.match(/^\/api\/workspaces\/([^/]+)$/);
   if (workspaceMatch && request.method === "PUT") {
-    const workspaceId = decodeURIComponent(workspaceMatch[1]);
+    const workspaceId = decodeURIComponent(workspaceMatch[1]).trim();
+    if (!isValidWorkspaceId(workspaceId)) {
+      return jsonError(400, "Invalid workspace id");
+    }
     let body: {
       installationId?: unknown;
       baseRepositoryId?: unknown;
@@ -287,6 +316,23 @@ export async function handleRequest(
       body.projectScope === "organization" || body.projectScope === "user"
         ? body.projectScope
         : null;
+    const stringFields = [
+      baseRepositoryId,
+      baseRepositoryFullName,
+      name,
+      docsRepositoryId,
+      docsRepositoryFullName,
+      projectId,
+      projectOwner,
+      projectTitle,
+    ];
+    if (
+      stringFields.some(
+        (value) => value !== null && value.length > MAX_WORKSPACE_META_LEN,
+      )
+    ) {
+      return jsonError(400, "Workspace metadata exceeds max length");
+    }
     const updatedAt = new Date().toISOString();
 
     await env.DB.prepare(
@@ -348,7 +394,10 @@ export async function handleRequest(
   }
 
   if (workspaceMatch && request.method === "DELETE") {
-    const workspaceId = decodeURIComponent(workspaceMatch[1]);
+    const workspaceId = decodeURIComponent(workspaceMatch[1]).trim();
+    if (!isValidWorkspaceId(workspaceId)) {
+      return jsonError(400, "Invalid workspace id");
+    }
     const existing = await env.DB.prepare(
       "SELECT installation_id FROM workspace_registry WHERE workspace_id = ?",
     )
@@ -412,10 +461,21 @@ export async function handleRequest(
 
   const chatMatch = path.match(/^\/api\/workspaces\/([^/]+)\/chat$/);
   if (chatMatch && request.method === "GET") {
-    const workspaceId = decodeURIComponent(chatMatch[1]);
+    const workspaceId = decodeURIComponent(chatMatch[1]).trim();
+    if (!isValidWorkspaceId(workspaceId)) {
+      return jsonError(400, "Invalid workspace id");
+    }
     const installationId = Number(url.searchParams.get("installationId") ?? "0");
     if (!hasInstallationAccess(session, installationId)) {
       return jsonError(403, "Forbidden installation");
+    }
+    const chatGuard = await ensureChatWorkspaceInstallation(
+      env,
+      workspaceId,
+      installationId,
+    );
+    if (chatGuard) {
+      return chatGuard;
     }
 
     const limit = clampLimit(url.searchParams.get("limit"), 50, 100);
@@ -469,7 +529,10 @@ export async function handleRequest(
   }
 
   if (chatMatch && request.method === "POST") {
-    const workspaceId = decodeURIComponent(chatMatch[1]);
+    const workspaceId = decodeURIComponent(chatMatch[1]).trim();
+    if (!isValidWorkspaceId(workspaceId)) {
+      return jsonError(400, "Invalid workspace id");
+    }
     let body: { installationId?: unknown; body?: unknown };
     try {
       body = (await request.json()) as typeof body;
@@ -479,6 +542,14 @@ export async function handleRequest(
     const installationId = Number(body.installationId);
     if (!hasInstallationAccess(session, installationId)) {
       return jsonError(403, "Forbidden installation");
+    }
+    const chatGuard = await ensureChatWorkspaceInstallation(
+      env,
+      workspaceId,
+      installationId,
+    );
+    if (chatGuard) {
+      return chatGuard;
     }
     const text = typeof body.body === "string" ? body.body.trim() : "";
     if (!text) {
@@ -539,7 +610,10 @@ export async function handleRequest(
 
   const chatReadMatch = path.match(/^\/api\/workspaces\/([^/]+)\/chat\/read$/);
   if (chatReadMatch && request.method === "PUT") {
-    const workspaceId = decodeURIComponent(chatReadMatch[1]);
+    const workspaceId = decodeURIComponent(chatReadMatch[1]).trim();
+    if (!isValidWorkspaceId(workspaceId)) {
+      return jsonError(400, "Invalid workspace id");
+    }
     let body: {
       installationId?: unknown;
       lastReadMessageId?: unknown;
@@ -553,6 +627,14 @@ export async function handleRequest(
     const installationId = Number(body.installationId);
     if (!hasInstallationAccess(session, installationId)) {
       return jsonError(403, "Forbidden installation");
+    }
+    const chatGuard = await ensureChatWorkspaceInstallation(
+      env,
+      workspaceId,
+      installationId,
+    );
+    if (chatGuard) {
+      return chatGuard;
     }
     const lastReadMessageId =
       typeof body.lastReadMessageId === "string"
