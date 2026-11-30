@@ -7,9 +7,9 @@ for(const width of [390,1024,1440]){
     await dialog.getByRole("textbox",{name:"워크스페이스 이름",exact:true}).fill("Product Team");await dialog.getByRole("button",{name:"다음",exact:true}).click();
     const repository=page.getByRole("checkbox",{name:"example-team/knowledge",exact:true});await expect(repository).not.toBeChecked();await repository.check();await page.getByRole("button",{name:"다음",exact:true}).click();
     await expect(page.getByRole("checkbox",{name:"문서",exact:true})).not.toBeChecked();await expect(page.getByRole("checkbox",{name:"코드",exact:true})).not.toBeChecked();await page.getByRole("checkbox",{name:"문서",exact:true}).check();await expect(page.getByRole("button",{name:"다음",exact:true})).toBeEnabled();await page.getByRole("button",{name:"다음",exact:true}).click();
-    await expect(page.getByRole("heading",{level:1,name:"프로젝트 보드 선택"})).toBeVisible();await expect(page.getByRole("button",{name:"다음",exact:true})).toBeEnabled();await page.getByRole("button",{name:"다음",exact:true}).click();
-    await expect(page.getByRole("heading",{level:1,name:"확인",exact:true})).toBeVisible();const connect=page.getByRole("button",{name:"연결",exact:true});await expect(connect).toBeVisible();await connect.scrollIntoViewIfNeeded();
-    await page.screenshot({path:`/private/tmp/okhub-workspace-continuation-20261129/workspace-new-confirm-${width}.png`,fullPage:true});await connect.click();await expect(page.getByRole("heading",{level:1,name:"Product Team"})).toBeVisible();await expect(page.getByText("연결했어요.",{exact:true})).toBeVisible();
+    await expect(page.getByRole("heading",{level:2,name:"프로젝트 보드 선택"})).toBeVisible();await expect(page.getByRole("button",{name:"다음",exact:true})).toBeEnabled();await page.getByRole("button",{name:"다음",exact:true}).click();
+    await expect(page.getByRole("heading",{level:2,name:"확인",exact:true})).toBeVisible();const connect=page.getByRole("button",{name:"연결",exact:true});await expect(connect).toBeVisible();await connect.scrollIntoViewIfNeeded();
+    await page.screenshot({path:`/private/tmp/okhub-workspace-continuation-20261129/workspace-new-confirm-${width}.png`,fullPage:true});await connect.click();await expect(page.getByRole("heading",{level:2,name:"Product Team"})).toBeVisible();await expect(page.getByText("연결했어요.",{exact:true})).toBeVisible();
   });
   for(const kind of ["repositories","boards"]){
     for(const [variant,count] of [["empty",0],["five",5],["many",12]] as const){

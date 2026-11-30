@@ -46,10 +46,10 @@ export const CreationTest: Story = {args:{empty:true,missingSettings:true},tags:
   const document=await canvas.findByRole("checkbox",{name:"문서"});await expect(document).not.toBeChecked();
   await userEvent.click(document);await canvas.findByRole("checkbox",{name:"docs"});
   await waitFor(()=>expect(canvas.getByRole("button",{name:"다음"})).toBeEnabled());await userEvent.click(canvas.getByRole("button",{name:"다음"}));
-  await canvas.findByRole("heading",{level:1,name:"프로젝트 보드 선택"});await waitFor(()=>expect(canvas.getByRole("button",{name:"다음"})).toBeEnabled());
-  await userEvent.click(canvas.getByRole("button",{name:"다음"}));await canvas.findByRole("heading",{level:1,name:"확인"});
+  await canvas.findByRole("heading",{level:2,name:"프로젝트 보드 선택"});await waitFor(()=>expect(canvas.getByRole("button",{name:"다음"})).toBeEnabled());
+  await userEvent.click(canvas.getByRole("button",{name:"다음"}));await canvas.findByRole("heading",{level:2,name:"확인"});
   const connect=canvas.getByRole("button",{name:"연결"});await expect(connect.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight);
-  await userEvent.click(connect);await expect(await canvas.findByRole("heading",{level:1,name:"Product Team"})).toBeVisible();
+  await userEvent.click(connect);await expect(await canvas.findByRole("heading",{level:2,name:"Product Team"})).toBeVisible();
 }};
 export const DetailEditingTest: Story = {
   tags: ["!dev", "!autodocs"],
