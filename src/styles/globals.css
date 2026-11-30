@@ -244,9 +244,9 @@ select {
 
 .app-sidebar {
   display: flex;
-  width: 244px;
+  width: 264px;
   height: 100dvh;
-  flex: 0 0 244px;
+  flex: 0 0 264px;
   flex-direction: column;
   border-right: 1px solid var(--color-border);
   background: var(--color-canvas);
@@ -299,10 +299,32 @@ select {
 }
 
 .app-sidebar__documents {
+  min-width: 0;
   min-height: 0;
   margin-top: var(--space-3);
   overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border) transparent;
   padding: 0 var(--space-2) var(--space-3);
+}
+
+.app-sidebar__documents::-webkit-scrollbar {
+  width: 6px;
+  height: 0;
+}
+
+.app-sidebar__documents::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.app-sidebar__documents::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--color-border);
+}
+
+.app-sidebar__documents::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-muted);
 }
 
 .app-sidebar__primary-divider {

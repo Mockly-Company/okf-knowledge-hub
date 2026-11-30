@@ -1,6 +1,14 @@
 .document-tree {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: var(--space-1);
+}
+
+.document-tree__items,
+.document-tree__items > div {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .document-tree__header {
@@ -121,6 +129,7 @@
 }
 
 .document-tree__label {
+  flex: 1 1 0%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
