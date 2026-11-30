@@ -135,8 +135,8 @@ export function CodeRepositoriesPanel({
   return (
     <div className="grid gap-[var(--space-6)]">
       <SectionHeader
-        title="작업 방식 · 코드 저장소 연결"
-        description="현재 문서 워크스페이스(.okf/workspace.yml)에 선언된 코드 저장소의 로컬 클론 경로를 연결합니다. AI 터미널과 문서 내 코드 참조 미리보기가 이 경로를 자동으로 따릅니다."
+        title="작업 방식"
+        description="AI 작업과 코드 미리보기에 사용할 저장소 폴더를 선택하세요."
       />
 
       {feedback ? (

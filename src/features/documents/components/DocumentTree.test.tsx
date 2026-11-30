@@ -67,6 +67,12 @@ afterEach(() => {
 });
 
 describe("DocumentTree", () => {
+  it("offers the full folder name on hover even for short names that can be clipped by indentation", async () => {
+    const user = userEvent.setup();
+    render(<DocumentTree entries={catalog.roots} selectedPath={null} onSelectDocument={() => {}} />);
+    await user.hover(screen.getByRole("treeitem", { name: "api" }));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("api");
+  });
   it("keeps secondary folders read-only without changing their document keys", async () => {
     const user = userEvent.setup();
     const onSelectDocument = vi.fn();

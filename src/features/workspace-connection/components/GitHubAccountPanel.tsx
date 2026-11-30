@@ -31,7 +31,6 @@ export function GitHubAccountPanel() {
     <div className="github-account-panel">
       <SectionHeader
         title="외부 연결"
-        description="GitHub 계정 연결과 인증 상태를 관리합니다."
       />
 
       <section className="github-account-card" aria-labelledby="github-account-title">
@@ -41,7 +40,6 @@ export function GitHubAccountPanel() {
           </span>
           <div>
             <h3 id="github-account-title">GitHub 계정</h3>
-            <p>Issue, Pull Request와 저장소 동기화에 사용합니다.</p>
           </div>
         </div>
 

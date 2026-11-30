@@ -62,10 +62,10 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         data-variant={dataVariant ?? variant}
         data-loading={loading}
         aria-busy={loading || undefined}
-        aria-disabled={asChild && (disabled || loading) ? true : undefined}
+        aria-disabled={asChild && (disabled || loading) ? true : props["aria-disabled"]}
         disabled={asChild ? undefined : disabled || loading}
         onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
-          if (loading) {
+          if (loading || props["aria-disabled"] === true || props["aria-disabled"] === "true") {
             event.preventDefault();
             event.stopPropagation();
             return;

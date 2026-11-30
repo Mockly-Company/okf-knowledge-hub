@@ -7,7 +7,7 @@
  * - `write_ai_terminal` `{ sessionId, data }`, `resize_ai_terminal` `{ sessionId, cols, rows }`,
  *   `stop_ai_terminal` `{ sessionId }` → `boolean`
  * - `resolve_agents_md` {} → `{ workspace_path, path, content, repository_full_name }`
- * - `resolve_app_agents_md` {} → `{ path: string, content: string }`
+ * - `resolve_app_agents_md` {} → `{ path: string, content: string | null, template: string }`
  * - `create_agents_md` {} → `{ path: string }`
  * 모두 snake_case. 백엔드가 없으면 게이트웨이가
  * "아직 지원되지 않습니다" 에러로 폴백한다.
@@ -40,7 +40,17 @@ export interface AgentsMdResolution {
 
 export interface AppAgentsMdResolution {
   path: string;
-  content: string;
+  content: string | null;
+  template?: string;
+}
+
+export interface TeamRules {
+  content: string | null;
+  template: string;
+  repository: string;
+  repositoryId: string;
+  head: string;
+  canEdit: boolean;
 }
 
 export interface AiTaskLaunchRequest {
@@ -53,6 +63,9 @@ export interface AiTaskLaunchRequest {
 }
 
 export interface AiGateway {
+  loadTeamRules?(): Promise<TeamRules>;
+  saveTeamRules?(repositoryId: string, head: string, content: string): Promise<void>;
+  saveAppRules?(expected: string | null, content: string): Promise<void>;
   getConfig(): Promise<AiConfig>;
   setConfig(cliCommand: string): Promise<void>;
   detectTools(): Promise<AiToolAvailability>;

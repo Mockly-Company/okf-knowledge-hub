@@ -273,12 +273,10 @@ export function DocumentTree({
               </div>
             );
 
-            return label.length > 28 ? (
-              <Tooltip key={key} content={label}>
+            return (
+              <Tooltip key={key} content={label} followCursor>
                 {item}
               </Tooltip>
-            ) : (
-              <div key={key}>{item}</div>
             );
           })}
         </div>

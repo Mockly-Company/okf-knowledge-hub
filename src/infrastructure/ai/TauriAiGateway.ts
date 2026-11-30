@@ -8,6 +8,7 @@ import type {
   AiToolAvailability,
   AiToolId,
   AppAgentsMdResolution,
+  TeamRules,
 } from "@/features/ai/AiGateway";
 
 type InvokeDesktop = <T>(
@@ -54,6 +55,18 @@ export class TauriAiGateway implements AiGateway {
     private readonly createChannel: () => TerminalChannel = () =>
       new Channel<AiTerminalEvent>(),
   ) {}
+
+  loadTeamRules(): Promise<TeamRules> {
+    return this.invokeCommand("load_team_rules");
+  }
+
+  saveTeamRules(repositoryId: string, head: string, content: string): Promise<void> {
+    return this.invokeCommand("save_team_rules", { repositoryId, head, content });
+  }
+
+  saveAppRules(expected: string | null, content: string): Promise<void> {
+    return this.invokeCommand("save_app_rules", { expected, content });
+  }
 
   async getConfig(): Promise<AiConfig> {
     try {
