@@ -5,10 +5,23 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { afterEach, describe, expect, it } from "vitest";
 import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGateway";
 import { TestQueryProvider } from "@/test/queryTestUtils";
-import { WorkspaceConnectionProvider } from "./WorkspaceConnectionProvider";
+import { useWorkspaceConnection, WorkspaceConnectionProvider } from "./WorkspaceConnectionProvider";
 import { WorkspaceGate } from "./WorkspaceGate";
 
 afterEach(cleanup);
+
+function EditorWithSignOut() {
+  const { account, logoutGithub } = useWorkspaceConnection();
+  return (
+    <main>
+      <h1>문서 편집</h1>
+      <textarea aria-label="본문" />
+      {account.status === "authenticated" && (
+        <button type="button" onClick={() => void logoutGithub()}>로그아웃</button>
+      )}
+    </main>
+  );
+}
 
 function renderGate(gateway: FakeWorkspaceConnectionGateway, path = "/") {
   return render(
@@ -18,7 +31,7 @@ function renderGate(gateway: FakeWorkspaceConnectionGateway, path = "/") {
           <Routes>
             <Route element={<WorkspaceGate />}>
               <Route index element={<h1>프로젝트 진행 상황</h1>} />
-              <Route path="doc-window" element={<main><h1>문서 편집</h1><textarea aria-label="본문" /></main>} />
+              <Route path="doc-window" element={<EditorWithSignOut />} />
               <Route path="with-dialog" element={
                 <Dialog.Root defaultOpen>
                   <Dialog.Portal>
@@ -107,6 +120,16 @@ describe("WorkspaceGate", () => {
     expect(
       await screen.findByRole("heading", { name: "프로젝트 진행 상황" }),
     ).toBeInTheDocument();
+  });
+
+  it("discards the previous account's open editor when the user logs out", async () => {
+    renderGate(FakeWorkspaceConnectionGateway.connected(), "/doc-window");
+    const editor = await screen.findByRole("textbox", { name: "본문" });
+    fireEvent.change(editor, { target: { value: "이전 계정의 작업" } });
+    await userEvent.click(screen.getByRole("button", { name: "로그아웃" }));
+    expect(screen.queryByRole("button", { name: "다시 로그인" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "본문" })).toHaveValue("");
+    expect(editor).not.toBeInTheDocument();
   });
 
   it("opens the app for a signed-in account", async () => {

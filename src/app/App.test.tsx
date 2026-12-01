@@ -256,10 +256,9 @@ describe("App", () => {
     expect(
       screen.queryByRole("heading", { name: "GitHub에 연결" }),
     ).not.toBeInTheDocument();
-    // 로그아웃해도 셸이 유지되므로 문서 세션은 정리되지 않는다.
-    expect(
-      documentsGateway.calls.filter((call) => call.method === "stopSession"),
-    ).toHaveLength(0);
+    // 연결 설정은 유지하지만, 이전 계정이 열어 둔 문서 세션은 정리한다.
+    const signedInSession = documentsGateway.calls.find(call => call.method === "startSession")?.args[0];
+    expect(documentsGateway.calls).toContainEqual({ method: "stopSession", args: [signedInSession] });
     expect(documentsGateway.listenerCount()).toBe(1);
     expect(workspaceGateway.currentWorkspace?.status).toBe("connected");
   });

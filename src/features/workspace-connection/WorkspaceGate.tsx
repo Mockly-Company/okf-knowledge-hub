@@ -18,6 +18,10 @@ export function WorkspaceGate() {
     });
   }
   const locked = needsReauthentication(account);
+  // Expiry pauses the current account's route; explicit logout discards it.
+  const routeIdentity = locked ? identity.id : currentUserId;
+  const suppressDraftRecovery = identity.suppressDraftRecovery ||
+    (routeIdentity === null && identity.id !== null);
 
   if (isCurrentWorkspaceLoading) {
     return (
@@ -31,10 +35,10 @@ export function WorkspaceGate() {
   return (
     <>
       {locked && <GitHubReauthenticationScreen />}
-      {(!locked || identity.id !== null) && (
-        <Activity key={identity.id ?? "signed-out"} mode={locked ? "hidden" : "visible"}>
+      {(!locked || routeIdentity !== null) && (
+        <Activity key={routeIdentity ?? "signed-out"} mode={locked ? "hidden" : "visible"}>
           <div hidden={locked} inert={locked} className="workspace-gate__route">
-            <Outlet context={identity.suppressDraftRecovery} />
+            <Outlet context={suppressDraftRecovery} />
           </div>
         </Activity>
       )}
