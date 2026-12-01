@@ -1,8 +1,9 @@
-import { MemoryRouter } from "react-router-dom";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActiveProjectProvider } from "@/features/active-project/ActiveProjectProvider";
+import * as imageCompression from "@/features/realtime/imageCompression";
 import { RealtimeHubProvider } from "@/features/realtime/RealtimeHubProvider";
 import { WorkspaceConnectionProvider } from "@/features/workspace-connection/WorkspaceConnectionProvider";
 import { FakeDocsRepositoryGateway } from "@/test/FakeDocsRepositoryGateway";
@@ -11,6 +12,7 @@ import { FakeRealtimeHubGateway } from "@/test/FakeRealtimeHubGateway";
 import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGateway";
 import { TestQueryProvider } from "@/test/queryTestUtils";
 import { ChatPage } from "./ChatPage";
+import { StandaloneChatWindowPage } from "./StandaloneChatWindowPage";
 
 afterEach(cleanup);
 
@@ -171,5 +173,251 @@ describe("ChatPage", () => {
     expect(
       await screen.findByRole("heading", { name: "OkHub 정식 팀 채팅" }),
     ).toBeVisible();
+  });
+
+  it("supports member presence, @mention autocomplete, typing indicator, edit/delete, and pop-out window", async () => {
+    const user = userEvent.setup();
+    const docsGateway = new FakeDocsRepositoryGateway();
+    docsGateway.workspaces = [
+      {
+        id: "ws-alpha",
+        title: "Alpha Workspace",
+        project: null,
+        docsRepository: {
+          repositoryId: "repo-1",
+          fullName: "Mockly-Company/alpha-docs",
+        },
+      },
+    ];
+    docsGateway.activeWorkspaceId = "ws-alpha";
+
+    const projectGateway = FakeProjectBoardGateway.empty();
+    projectGateway.getWorkspaceTeamAssignees = async () => ({
+      viewerLogin: "hyeeun",
+      docsRepositoryFullName: "Mockly-Company/alpha-docs",
+      canWriteDocsRepository: true,
+      members: [
+        { login: "hyeeun", name: "Hyeeun", avatarUrl: "" },
+        { login: "donggeun", name: "Donggeun", avatarUrl: "" },
+        { login: "alice", name: "Alice", avatarUrl: "" },
+      ],
+      assignees: {
+        planning: ["alice"],
+        design: [],
+        frontend: ["donggeun"],
+        backend: ["hyeeun"],
+      },
+      staleLogins: [],
+      memberFetchFailed: false,
+      fetchedAt: null,
+    });
+
+    const realtimeGateway = FakeRealtimeHubGateway.connected();
+    realtimeGateway.onlineUsers = [
+      { userId: 99, login: "donggeun", avatarUrl: "" },
+    ];
+    realtimeGateway.cachedChatByWorkspace.set("ws-alpha", [
+      {
+        id: "m-local-1",
+        workspaceId: "ws-alpha",
+        installationId: 1001,
+        authorId: 99,
+        authorLogin: "donggeun",
+        authorAvatarUrl: "",
+        body: "로컬 캐시 메시지",
+        createdAt: "2026-12-01T09:00:00Z",
+      },
+    ]);
+
+    render(
+      <TestQueryProvider>
+        <MemoryRouter>
+          <WorkspaceConnectionProvider
+            gateway={FakeWorkspaceConnectionGateway.connected()}
+          >
+            <ActiveProjectProvider
+              projectGateway={projectGateway}
+              docsRepositoryGateway={docsGateway}
+            >
+              <RealtimeHubProvider gateway={realtimeGateway}>
+                <ChatPage projectBoardGateway={projectGateway} />
+              </RealtimeHubProvider>
+            </ActiveProjectProvider>
+          </WorkspaceConnectionProvider>
+        </MemoryRouter>
+      </TestQueryProvider>,
+    );
+
+    expect(await screen.findByText("로컬 캐시 메시지")).toBeVisible();
+    expect(screen.getByText("온라인 (1)")).toBeVisible();
+    expect(screen.getByText("오프라인 (2)")).toBeVisible();
+
+    act(() => {
+      realtimeGateway.emitTyping({
+        workspaceId: "ws-alpha",
+        userId: 99,
+        login: "donggeun",
+        isTyping: true,
+      });
+    });
+    expect(await screen.findByText("donggeun님이 입력 중...")).toBeVisible();
+
+    const textarea = screen.getByLabelText("팀 채팅 메시지 입력");
+    await user.type(textarea, "확인 부탁 @do");
+    expect(
+      await screen.findByRole("listbox", { name: "멘션 자동완성" }),
+    ).toBeVisible();
+    await user.keyboard("{Enter}");
+    expect(textarea).toHaveValue("확인 부탁 @donggeun ");
+
+    await user.type(textarea, "해요{Enter}");
+    const messageLog = screen.getByRole("log", { name: "팀 채팅 메시지 목록" });
+    expect(
+      await within(messageLog).findByText("@donggeun", { selector: "span" }),
+    ).toBeVisible();
+
+    // 자신의 메시지 수정
+    await user.click(screen.getByRole("button", { name: "메시지 수정" }));
+    const editInput = screen.getByLabelText("메시지 수정 입력");
+    await user.clear(editInput);
+    await user.type(editInput, "수정된 메시지입니다");
+    await user.click(screen.getByRole("button", { name: "저장" }));
+    expect(await screen.findByText("수정된 메시지입니다")).toBeVisible();
+    expect(screen.getByText(/\(수정됨\)/)).toBeVisible();
+
+    // 자신의 메시지 삭제
+    await user.click(screen.getByRole("button", { name: "메시지 삭제" }));
+    expect(await screen.findByText("삭제된 메시지입니다.")).toBeVisible();
+
+    // 새 창 열기 호출
+    await user.click(screen.getByRole("button", { name: "새 창으로 열기" }));
+    expect(
+      realtimeGateway.calls.some((c) => c.method === "openChatWindow"),
+    ).toBe(true);
+  });
+
+  it("renders standalone chat window with always-on-top toggle", async () => {
+    const user = userEvent.setup();
+    const realtimeGateway = FakeRealtimeHubGateway.connected();
+    realtimeGateway.chatByWorkspace.set("ws-alpha", [
+      {
+        id: "m-stand-1",
+        workspaceId: "ws-alpha",
+        installationId: 1001,
+        authorId: 99,
+        authorLogin: "donggeun",
+        authorAvatarUrl: "",
+        body: "팝아웃 창 확인",
+        createdAt: "2026-12-01T10:00:00Z",
+      },
+    ]);
+
+    render(
+      <TestQueryProvider>
+        <MemoryRouter
+          initialEntries={["/chat-window?workspaceId=ws-alpha&title=OkHub"]}
+        >
+          <WorkspaceConnectionProvider
+            gateway={FakeWorkspaceConnectionGateway.connected()}
+          >
+            <RealtimeHubProvider gateway={realtimeGateway}>
+              <Routes>
+                <Route
+                  path="/chat-window"
+                  element={<StandaloneChatWindowPage />}
+                />
+              </Routes>
+            </RealtimeHubProvider>
+          </WorkspaceConnectionProvider>
+        </MemoryRouter>
+      </TestQueryProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "OkHub 팀 채팅" }),
+    ).toBeVisible();
+    expect(await screen.findByText("팝아웃 창 확인")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "새 창으로 열기" })).toBeNull();
+
+    const pinButton = screen.getByRole("button", { name: "항상 위 고정" });
+    await user.click(pinButton);
+    expect(realtimeGateway.alwaysOnTop).toBe(true);
+    expect(pinButton).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("compresses attached images to WebP, sends image-only messages, and previews lightbox", async () => {
+    const user = userEvent.setup();
+    const compressSpy = vi
+      .spyOn(imageCompression, "compressImageToWebp")
+      .mockResolvedValueOnce({
+        bytesBase64: "UklGRhIAAABXRUJQVlA4TAYAAAAvAAAAAAfQ//73v/+BiOh/AAA=",
+        mimeType: "image/webp",
+        width: 640,
+        height: 480,
+        sizeBytes: 2048,
+        previewUrl:
+          "data:image/webp;base64,UklGRhIAAABXRUJQVlA4TAYAAAAvAAAAAAfQ//73v/+BiOh/AAA=",
+      });
+
+    const docsGateway = new FakeDocsRepositoryGateway();
+    docsGateway.workspaces = [
+      {
+        id: "ws-alpha",
+        title: "Alpha Workspace",
+        project: null,
+        docsRepository: {
+          repositoryId: "repo-1",
+          fullName: "Mockly-Company/alpha-docs",
+        },
+      },
+    ];
+    docsGateway.activeWorkspaceId = "ws-alpha";
+
+    const realtimeGateway = FakeRealtimeHubGateway.connected();
+    render(
+      <TestQueryProvider>
+        <MemoryRouter>
+          <WorkspaceConnectionProvider
+            gateway={FakeWorkspaceConnectionGateway.connected()}
+          >
+            <ActiveProjectProvider
+              projectGateway={FakeProjectBoardGateway.empty()}
+              docsRepositoryGateway={docsGateway}
+            >
+              <RealtimeHubProvider gateway={realtimeGateway}>
+                <ChatPage />
+              </RealtimeHubProvider>
+            </ActiveProjectProvider>
+          </WorkspaceConnectionProvider>
+        </MemoryRouter>
+      </TestQueryProvider>,
+    );
+
+    const fileInput = await screen.findByLabelText("이미지 파일 선택");
+    const pngFile = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", {
+      type: "image/png",
+    });
+    await user.upload(fileInput, pngFile);
+
+    expect(compressSpy).toHaveBeenCalledWith(pngFile, 0.9);
+    expect(await screen.findByText("2KB · WebP")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "전송" }));
+
+    await waitFor(() =>
+      expect(
+        realtimeGateway.calls.some((call) => call.method === "uploadChatImage"),
+      ).toBe(true),
+    );
+    const renderedImg = await screen.findByAltText("채팅 첨부 이미지");
+    expect(renderedImg).toBeVisible();
+
+    await user.click(renderedImg);
+    expect(
+      await screen.findByRole("dialog", { name: "이미지 확대 보기" }),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "닫기" }));
+
+    compressSpy.mockRestore();
   });
 });

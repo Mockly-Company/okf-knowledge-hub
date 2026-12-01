@@ -1,7 +1,13 @@
 import type {
+  ChatAttachmentRecord,
   ChatHistoryPage,
+  ChatMessageDeletedEvent,
   ChatMessageRecord,
+  ChatParticipantRecord,
+  ChatSyncResult,
+  ChatTypingEvent,
   PrNotificationEvent,
+  PresenceUser,
   PublishSharedWorkspaceInput,
   RealtimeStatus,
   SharedWorkspaceRecord,
@@ -19,12 +25,39 @@ export interface RealtimeHubGateway {
   ): Promise<SharedWorkspaceRecord>;
   deleteSharedWorkspace(workspaceId: string): Promise<void>;
   listNotifications(since?: string, limit?: number): Promise<PrNotificationEvent[]>;
+  listCachedChatMessages(workspaceId: string): Promise<ChatMessageRecord[]>;
+  syncChatMessages(workspaceId: string): Promise<ChatSyncResult>;
   listChatMessages(
     workspaceId: string,
     before?: string,
     limit?: number,
   ): Promise<ChatHistoryPage>;
-  sendChatMessage(workspaceId: string, body: string): Promise<ChatMessageRecord>;
+  sendChatMessage(
+    workspaceId: string,
+    body: string,
+    attachments?: ChatAttachmentRecord[],
+  ): Promise<ChatMessageRecord>;
+  uploadChatImage(
+    workspaceId: string,
+    bytesBase64: string,
+    width: number,
+    height: number,
+  ): Promise<ChatAttachmentRecord>;
+  getChatImageDataUrl(workspaceId: string, attachmentId: string): Promise<string>;
+  editChatMessage(
+    workspaceId: string,
+    messageId: string,
+    body: string,
+  ): Promise<ChatMessageRecord>;
+  deleteChatMessage(
+    workspaceId: string,
+    messageId: string,
+  ): Promise<ChatMessageDeletedEvent>;
+  sendTypingIndicator(workspaceId: string, isTyping: boolean): Promise<void>;
+  listPresence(): Promise<PresenceUser[]>;
+  listChatParticipants(workspaceId: string): Promise<ChatParticipantRecord[]>;
+  openChatWindow(workspaceId: string, title?: string): Promise<void>;
+  setChatWindowAlwaysOnTop(alwaysOnTop: boolean): Promise<void>;
   markChatRead(
     workspaceId: string,
     lastReadMessageId: string,
@@ -36,4 +69,10 @@ export interface RealtimeHubGateway {
     listener: (notification: PrNotificationEvent) => void,
   ): Promise<Unlisten>;
   onChatMessage(listener: (message: ChatMessageRecord) => void): Promise<Unlisten>;
+  onPresence(listener: (users: PresenceUser[]) => void): Promise<Unlisten>;
+  onTyping(listener: (event: ChatTypingEvent) => void): Promise<Unlisten>;
+  onChatUpdated(listener: (message: ChatMessageRecord) => void): Promise<Unlisten>;
+  onChatDeleted(
+    listener: (event: ChatMessageDeletedEvent) => void,
+  ): Promise<Unlisten>;
 }

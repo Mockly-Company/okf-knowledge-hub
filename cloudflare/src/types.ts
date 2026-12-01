@@ -1,15 +1,37 @@
 export interface Env {
   DB: D1Database;
   REALTIME_HUB: DurableObjectNamespace;
+  CHAT_MEDIA?: R2Bucket;
   GITHUB_WEBHOOK_SECRET: string;
   SESSION_JWT_SECRET: string;
   GITHUB_API_BASE_URL?: string;
+}
+
+export interface ChatAttachmentRecord {
+  id: string;
+  mimeType: "image/webp";
+  width: number;
+  height: number;
+  sizeBytes: number;
 }
 
 export interface GithubUser {
   id: number;
   login: string;
   avatarUrl: string;
+}
+
+export interface PresenceUser {
+  userId: number;
+  login: string;
+  avatarUrl: string;
+}
+
+export interface ChatParticipantRecord {
+  userId: number;
+  login: string;
+  avatarUrl: string;
+  lastMessageAt: string;
 }
 
 export interface SessionClaims {
@@ -63,10 +85,29 @@ export interface ChatMessageRecord {
   authorAvatarUrl: string;
   body: string;
   createdAt: string;
+  editedAt: string | null;
+  deletedAt: string | null;
+  mentions: string[];
+  attachments: ChatAttachmentRecord[];
 }
 
 export type RealtimeServerFrame =
   | { type: "connected"; installationId: number }
+  | { type: "presence"; installationId: number; onlineUsers: PresenceUser[] }
+  | {
+      type: "typing";
+      workspaceId: string;
+      userId: number;
+      login: string;
+      isTyping: boolean;
+    }
   | { type: "pr_notification"; notification: PrNotificationEvent }
   | { type: "chat_message"; message: ChatMessageRecord }
+  | { type: "chat_message_updated"; message: ChatMessageRecord }
+  | {
+      type: "chat_message_deleted";
+      workspaceId: string;
+      messageId: string;
+      deletedAt: string;
+    }
   | { type: "pong"; ts: number };

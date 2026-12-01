@@ -12,8 +12,10 @@ use crate::auth::service::AuthService;
 use crate::error::{AppError, ErrorCode, RecoveryAction};
 
 use super::model::{
-    AuthExchangeResponse, ChatHistoryPage, ChatMessageRecord, ChatPostResponse,
-    NotificationsResponse, PrNotificationEvent, PublishSharedWorkspaceInput, SharedWorkspaceRecord,
+    AuthExchangeResponse, ChatAttachmentRecord, ChatAttachmentUploadResponse, ChatDeleteResponse,
+    ChatHistoryPage, ChatMessageDeletedEvent, ChatMessageRecord, ChatParticipantRecord,
+    ChatPostResponse, NotificationsResponse, ParticipantsResponse, PrNotificationEvent,
+    PresenceResponse, PresenceUser, PublishSharedWorkspaceInput, SharedWorkspaceRecord,
     UnreadCountsResponse, WorkspacePutResponse, WorkspacesResponse,
 };
 
@@ -22,6 +24,7 @@ pub struct CachedRealtimeSession {
     pub hub_url: String,
     pub session_token: String,
     pub installation_ids: Vec<u64>,
+    pub current_user_login: Option<String>,
     pub expires_at: Instant,
 }
 
@@ -115,6 +118,7 @@ impl CloudflareRealtimeClient {
             hub_url: hub_url.to_owned(),
             session_token: payload.session_token,
             installation_ids: payload.installation_ids,
+            current_user_login: payload.user.map(|u| u.login),
             expires_at: Instant::now() + ttl,
         };
         *self.session.lock().await = Some(cached.clone());
@@ -245,6 +249,7 @@ impl CloudflareRealtimeClient {
         Ok(payload.notifications)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn list_chat_messages(
         &self,
         hub_url: &str,
@@ -252,6 +257,7 @@ impl CloudflareRealtimeClient {
         workspace_id: &str,
         installation_id: u64,
         before: Option<&str>,
+        after: Option<&str>,
         limit: Option<u32>,
     ) -> Result<ChatHistoryPage, AppError> {
         let session = self.ensure_session(hub_url, auth).await?;
@@ -267,6 +273,9 @@ impl CloudflareRealtimeClient {
             if let Some(before) = before.map(str::trim).filter(|s| !s.is_empty()) {
                 qp.append_pair("before", before);
             }
+            if let Some(after) = after.map(str::trim).filter(|s| !s.is_empty()) {
+                qp.append_pair("after", after);
+            }
             if let Some(limit) = limit {
                 qp.append_pair("limit", &limit.to_string());
             }
@@ -277,6 +286,112 @@ impl CloudflareRealtimeClient {
         parse_json_response(res).await
     }
 
+    pub async fn edit_chat_message(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        message_id: &str,
+        body: &str,
+    ) -> Result<ChatMessageRecord, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let url = format!(
+            "{}/api/workspaces/{}/chat/{}",
+            hub_url.trim_end_matches('/'),
+            urlencoding_component(workspace_id),
+            urlencoding_component(message_id)
+        );
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PatchChat<'a> {
+            body: &'a str,
+        }
+        let payload_body = PatchChat { body };
+        let res = self
+            .send_authed_json(
+                reqwest::Method::PATCH,
+                &url,
+                &session.session_token,
+                hub_url,
+                auth,
+                Some(&payload_body),
+            )
+            .await?;
+        let payload: ChatPostResponse = parse_json_response(res).await?;
+        Ok(payload.message)
+    }
+
+    pub async fn delete_chat_message(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        message_id: &str,
+    ) -> Result<ChatMessageDeletedEvent, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let url = format!(
+            "{}/api/workspaces/{}/chat/{}",
+            hub_url.trim_end_matches('/'),
+            urlencoding_component(workspace_id),
+            urlencoding_component(message_id)
+        );
+        let res = self
+            .send_authed_json::<()>(
+                reqwest::Method::DELETE,
+                &url,
+                &session.session_token,
+                hub_url,
+                auth,
+                None,
+            )
+            .await?;
+        let payload: ChatDeleteResponse = parse_json_response(res).await?;
+        Ok(ChatMessageDeletedEvent {
+            id: payload.message_id,
+            workspace_id: payload.workspace_id,
+            deleted_at: payload.deleted_at,
+        })
+    }
+
+    pub async fn list_presence(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+    ) -> Result<Vec<PresenceUser>, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let url = format!("{}/api/realtime/presence", hub_url.trim_end_matches('/'));
+        let res = self
+            .send_authed_get(&url, &session.session_token, hub_url, auth)
+            .await?;
+        let payload: PresenceResponse = parse_json_response(res).await?;
+        Ok(payload.online_users)
+    }
+
+    pub async fn list_chat_participants(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        installation_id: u64,
+    ) -> Result<Vec<ChatParticipantRecord>, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let mut parsed = url::Url::parse(&format!(
+            "{}/api/workspaces/{}/chat/participants",
+            hub_url.trim_end_matches('/'),
+            urlencoding_component(workspace_id)
+        ))
+        .map_err(|_| realtime_unavailable_error("잘못된 실시간 허브 URL입니다."))?;
+        {
+            let mut qp = parsed.query_pairs_mut();
+            qp.append_pair("installationId", &installation_id.to_string());
+        }
+        let res = self
+            .send_authed_get(parsed.as_str(), &session.session_token, hub_url, auth)
+            .await?;
+        let payload: ParticipantsResponse = parse_json_response(res).await?;
+        Ok(payload.participants)
+    }
+
     pub async fn send_chat_message(
         &self,
         hub_url: &str,
@@ -284,6 +399,7 @@ impl CloudflareRealtimeClient {
         workspace_id: &str,
         installation_id: u64,
         body: &str,
+        attachments: &[ChatAttachmentRecord],
     ) -> Result<ChatMessageRecord, AppError> {
         let session = self.ensure_session(hub_url, auth).await?;
         let url = format!(
@@ -296,10 +412,12 @@ impl CloudflareRealtimeClient {
         struct PostChat<'a> {
             installation_id: u64,
             body: &'a str,
+            attachments: &'a [ChatAttachmentRecord],
         }
         let payload_body = PostChat {
             installation_id,
             body,
+            attachments,
         };
         let res = self
             .send_authed_json(
@@ -313,6 +431,90 @@ impl CloudflareRealtimeClient {
             .await?;
         let payload: ChatPostResponse = parse_json_response(res).await?;
         Ok(payload.message)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_chat_attachment(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        installation_id: u64,
+        bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+    ) -> Result<ChatAttachmentRecord, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let mut parsed = url::Url::parse(&format!(
+            "{}/api/workspaces/{}/chat/attachments",
+            hub_url.trim_end_matches('/'),
+            urlencoding_component(workspace_id)
+        ))
+        .map_err(|_| realtime_unavailable_error("잘못된 실시간 허브 URL입니다."))?;
+        {
+            let mut qp = parsed.query_pairs_mut();
+            qp.append_pair("installationId", &installation_id.to_string());
+            qp.append_pair("width", &width.to_string());
+            qp.append_pair("height", &height.to_string());
+        }
+
+        let send_req = |token: &str, body_bytes: Vec<u8>| {
+            self.http
+                .post(parsed.as_str())
+                .bearer_auth(token)
+                .header(reqwest::header::CONTENT_TYPE, "image/webp")
+                .body(body_bytes)
+                .send()
+        };
+
+        let mut res = send_req(&session.session_token, bytes.clone())
+            .await
+            .map_err(|e| realtime_network_error(&e.to_string()))?;
+        if res.status() == StatusCode::UNAUTHORIZED {
+            self.clear_session().await;
+            let refreshed = self.ensure_session(hub_url, auth).await?;
+            res = send_req(&refreshed.session_token, bytes)
+                .await
+                .map_err(|e| realtime_network_error(&e.to_string()))?;
+        }
+        let payload: ChatAttachmentUploadResponse = parse_json_response(res).await?;
+        Ok(payload.attachment)
+    }
+
+    pub async fn download_chat_attachment(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        installation_id: u64,
+        attachment_id: &str,
+    ) -> Result<Vec<u8>, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let mut parsed = url::Url::parse(&format!(
+            "{}/api/workspaces/{}/chat/attachments/{}",
+            hub_url.trim_end_matches('/'),
+            urlencoding_component(workspace_id),
+            urlencoding_component(attachment_id)
+        ))
+        .map_err(|_| realtime_unavailable_error("잘못된 실시간 허브 URL입니다."))?;
+        {
+            let mut qp = parsed.query_pairs_mut();
+            qp.append_pair("installationId", &installation_id.to_string());
+        }
+        let res = self
+            .send_authed_get(parsed.as_str(), &session.session_token, hub_url, auth)
+            .await?;
+        if !res.status().is_success() {
+            return Err(realtime_unavailable_error(format!(
+                "채팅 이미지를 불러오지 못했습니다 (HTTP {}).",
+                res.status().as_u16()
+            )));
+        }
+        let bytes = res
+            .bytes()
+            .await
+            .map_err(|e| realtime_network_error(&e.to_string()))?;
+        Ok(bytes.to_vec())
     }
 
     pub async fn mark_chat_read(
@@ -493,16 +695,24 @@ async fn parse_json_response<T: serde::de::DeserializeOwned>(
             "해당 GitHub App 설치에 접근할 권한이 없습니다.",
         ));
     }
-    if status == StatusCode::BAD_REQUEST {
+    if status == StatusCode::BAD_REQUEST || status == StatusCode::NOT_FOUND {
         let text = res.text().await.unwrap_or_default();
-        return Err(AppError::new(
-            ErrorCode::WorkspaceInvalid,
-            if text.is_empty() {
-                "요청 형식이 올바르지 않습니다.".to_owned()
-            } else {
-                text
-            },
-        ));
+        let message = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|val| val.get("error").and_then(|v| v.as_str()).map(str::to_owned))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if text.is_empty() {
+                    if status == StatusCode::NOT_FOUND {
+                        "요청한 대상을 찾을 수 없습니다.".to_owned()
+                    } else {
+                        "요청 형식이 올바르지 않습니다.".to_owned()
+                    }
+                } else {
+                    text
+                }
+            });
+        return Err(AppError::new(ErrorCode::WorkspaceInvalid, message));
     }
     if !status.is_success() {
         return Err(realtime_unavailable_error(format!(
@@ -560,6 +770,7 @@ mod tests {
             hub_url: "https://hub.example".into(),
             session_token: "tok".into(),
             installation_ids: vec![1],
+            current_user_login: None,
             expires_at: now + Duration::from_secs(120),
         };
         assert!(session.is_valid_for("https://hub.example", now));

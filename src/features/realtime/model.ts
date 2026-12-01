@@ -59,6 +59,14 @@ export interface PrNotificationEvent {
   createdAt: string;
 }
 
+export interface ChatAttachmentRecord {
+  id: string;
+  mimeType: "image/webp" | string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+}
+
 export interface ChatMessageRecord {
   id: string;
   workspaceId: string;
@@ -68,9 +76,45 @@ export interface ChatMessageRecord {
   authorAvatarUrl: string;
   body: string;
   createdAt: string;
+  editedAt?: string | null;
+  deletedAt?: string | null;
+  mentions?: string[];
+  attachments?: ChatAttachmentRecord[];
 }
 
 export interface ChatHistoryPage {
   messages: ChatMessageRecord[];
   nextBefore: string | null;
+}
+
+export interface PresenceUser {
+  userId: number;
+  login: string;
+  avatarUrl: string;
+}
+
+export interface ChatParticipantRecord {
+  userId: number;
+  login: string;
+  avatarUrl: string;
+  lastMessageAt: string;
+}
+
+export interface ChatTypingEvent {
+  workspaceId: string;
+  userId: number;
+  login: string;
+  isTyping: boolean;
+}
+
+export interface ChatMessageDeletedEvent {
+  id: string;
+  workspaceId: string;
+  deletedAt: string;
+}
+
+export interface ChatSyncResult {
+  messages: ChatMessageRecord[];
+  appendedCount: number;
+  fromCache: boolean;
 }

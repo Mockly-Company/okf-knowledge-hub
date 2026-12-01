@@ -5,9 +5,15 @@ import type {
   Unlisten,
 } from "@/features/realtime/RealtimeHubGateway";
 import type {
+  ChatAttachmentRecord,
   ChatHistoryPage,
+  ChatMessageDeletedEvent,
   ChatMessageRecord,
+  ChatParticipantRecord,
+  ChatSyncResult,
+  ChatTypingEvent,
   PrNotificationEvent,
+  PresenceUser,
   PublishSharedWorkspaceInput,
   RealtimeStatus,
   SharedWorkspaceRecord,
@@ -16,6 +22,10 @@ import type {
 const REALTIME_STATUS_EVENT = "realtime:status";
 const REALTIME_PR_NOTIFICATION_EVENT = "realtime:pr-notification";
 const REALTIME_CHAT_MESSAGE_EVENT = "realtime:chat-message";
+const REALTIME_PRESENCE_EVENT = "realtime:presence";
+const REALTIME_TYPING_EVENT = "realtime:typing";
+const REALTIME_CHAT_UPDATED_EVENT = "realtime:chat-updated";
+const REALTIME_CHAT_DELETED_EVENT = "realtime:chat-deleted";
 
 function isTauriRuntime(): boolean {
   return (
@@ -105,9 +115,28 @@ export class TauriRealtimeHubGateway implements RealtimeHubGateway {
     });
   }
 
+  async listCachedChatMessages(workspaceId: string): Promise<ChatMessageRecord[]> {
+    if (!isTauriRuntime()) {
+      return [];
+    }
+    return invoke<ChatMessageRecord[]>("list_cached_workspace_chat_messages", {
+      workspaceId,
+    });
+  }
+
+  async syncChatMessages(workspaceId: string): Promise<ChatSyncResult> {
+    if (!isTauriRuntime()) {
+      return { messages: [], appendedCount: 0, fromCache: false };
+    }
+    return invoke<ChatSyncResult>("sync_workspace_chat_messages", {
+      workspaceId,
+    });
+  }
+
   async sendChatMessage(
     workspaceId: string,
     body: string,
+    attachments: ChatAttachmentRecord[] = [],
   ): Promise<ChatMessageRecord> {
     if (!isTauriRuntime()) {
       throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
@@ -115,6 +144,115 @@ export class TauriRealtimeHubGateway implements RealtimeHubGateway {
     return invoke<ChatMessageRecord>("send_workspace_chat_message", {
       workspaceId,
       body,
+      attachments: attachments.length > 0 ? attachments : null,
+    });
+  }
+
+  async uploadChatImage(
+    workspaceId: string,
+    bytesBase64: string,
+    width: number,
+    height: number,
+  ): Promise<ChatAttachmentRecord> {
+    if (!isTauriRuntime()) {
+      throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
+    }
+    return invoke<ChatAttachmentRecord>("upload_workspace_chat_image", {
+      workspaceId,
+      bytesBase64,
+      width,
+      height,
+    });
+  }
+
+  async getChatImageDataUrl(
+    workspaceId: string,
+    attachmentId: string,
+  ): Promise<string> {
+    if (!isTauriRuntime()) {
+      throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
+    }
+    return invoke<string>("get_workspace_chat_image_data_url", {
+      workspaceId,
+      attachmentId,
+    });
+  }
+
+  async editChatMessage(
+    workspaceId: string,
+    messageId: string,
+    body: string,
+  ): Promise<ChatMessageRecord> {
+    if (!isTauriRuntime()) {
+      throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
+    }
+    return invoke<ChatMessageRecord>("edit_workspace_chat_message", {
+      workspaceId,
+      messageId,
+      body,
+    });
+  }
+
+  async deleteChatMessage(
+    workspaceId: string,
+    messageId: string,
+  ): Promise<ChatMessageDeletedEvent> {
+    if (!isTauriRuntime()) {
+      throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
+    }
+    return invoke<ChatMessageDeletedEvent>("delete_workspace_chat_message", {
+      workspaceId,
+      messageId,
+    });
+  }
+
+  async sendTypingIndicator(
+    workspaceId: string,
+    isTyping: boolean,
+  ): Promise<void> {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    await invoke<void>("send_workspace_chat_typing", {
+      workspaceId,
+      isTyping,
+    });
+  }
+
+  async listPresence(): Promise<PresenceUser[]> {
+    if (!isTauriRuntime()) {
+      return [];
+    }
+    return invoke<PresenceUser[]>("list_realtime_presence");
+  }
+
+  async listChatParticipants(
+    workspaceId: string,
+  ): Promise<ChatParticipantRecord[]> {
+    if (!isTauriRuntime()) {
+      return [];
+    }
+    return invoke<ChatParticipantRecord[]>("list_workspace_chat_participants", {
+      workspaceId,
+    });
+  }
+
+  async openChatWindow(workspaceId: string, title?: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
+    }
+    await invoke<void>("open_chat_window", {
+      workspaceId,
+      title: title ?? null,
+    });
+  }
+
+  async setChatWindowAlwaysOnTop(alwaysOnTop: boolean): Promise<void> {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    await invoke<void>("set_chat_window_always_on_top", {
+      alwaysOnTop,
     });
   }
 
@@ -174,6 +312,53 @@ export class TauriRealtimeHubGateway implements RealtimeHubGateway {
     return listen<ChatMessageRecord>(REALTIME_CHAT_MESSAGE_EVENT, (event) => {
       listener(event.payload);
     });
+  }
+
+  async onPresence(
+    listener: (users: PresenceUser[]) => void,
+  ): Promise<Unlisten> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<PresenceUser[]>(REALTIME_PRESENCE_EVENT, (event) => {
+      listener(event.payload);
+    });
+  }
+
+  async onTyping(
+    listener: (event: ChatTypingEvent) => void,
+  ): Promise<Unlisten> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<ChatTypingEvent>(REALTIME_TYPING_EVENT, (event) => {
+      listener(event.payload);
+    });
+  }
+
+  async onChatUpdated(
+    listener: (message: ChatMessageRecord) => void,
+  ): Promise<Unlisten> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<ChatMessageRecord>(REALTIME_CHAT_UPDATED_EVENT, (event) => {
+      listener(event.payload);
+    });
+  }
+
+  async onChatDeleted(
+    listener: (event: ChatMessageDeletedEvent) => void,
+  ): Promise<Unlisten> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<ChatMessageDeletedEvent>(
+      REALTIME_CHAT_DELETED_EVENT,
+      (event) => {
+        listener(event.payload);
+      },
+    );
   }
 }
 

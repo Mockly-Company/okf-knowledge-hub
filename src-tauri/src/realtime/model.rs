@@ -110,6 +110,16 @@ pub struct PrNotificationEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChatAttachmentRecord {
+    pub id: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatMessageRecord {
     pub id: String,
     pub workspace_id: String,
@@ -119,6 +129,14 @@ pub struct ChatMessageRecord {
     pub author_avatar_url: String,
     pub body: String,
     pub created_at: String,
+    #[serde(default)]
+    pub edited_at: Option<String>,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
+    #[serde(default)]
+    pub mentions: Vec<String>,
+    #[serde(default)]
+    pub attachments: Vec<ChatAttachmentRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +144,56 @@ pub struct ChatMessageRecord {
 pub struct ChatHistoryPage {
     pub messages: Vec<ChatMessageRecord>,
     pub next_before: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RealtimeUserSummary {
+    pub id: u64,
+    pub login: String,
+    pub avatar_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceUser {
+    pub user_id: u64,
+    pub login: String,
+    pub avatar_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatParticipantRecord {
+    pub user_id: u64,
+    pub login: String,
+    pub avatar_url: String,
+    pub last_message_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTypingEvent {
+    pub workspace_id: String,
+    pub user_id: u64,
+    pub login: String,
+    pub is_typing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessageDeletedEvent {
+    pub id: String,
+    pub workspace_id: String,
+    pub deleted_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSyncResult {
+    pub messages: Vec<ChatMessageRecord>,
+    pub appended_count: usize,
+    pub from_cache: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -141,6 +209,32 @@ pub enum RealtimeServerFrame {
     ChatMessage {
         message: ChatMessageRecord,
     },
+    ChatMessageUpdated {
+        message: ChatMessageRecord,
+    },
+    ChatMessageDeleted {
+        #[serde(rename = "messageId")]
+        message_id: String,
+        #[serde(rename = "workspaceId")]
+        workspace_id: String,
+        #[serde(rename = "deletedAt")]
+        deleted_at: String,
+    },
+    Presence {
+        #[serde(rename = "installationId")]
+        installation_id: u64,
+        #[serde(rename = "onlineUsers", default)]
+        online_users: Vec<PresenceUser>,
+    },
+    Typing {
+        #[serde(rename = "workspaceId")]
+        workspace_id: String,
+        #[serde(rename = "userId")]
+        user_id: u64,
+        login: String,
+        #[serde(rename = "isTyping")]
+        is_typing: bool,
+    },
     Pong {
         ts: u64,
     },
@@ -152,6 +246,8 @@ pub struct AuthExchangeResponse {
     pub session_token: String,
     pub expires_at: String,
     pub installation_ids: Vec<u64>,
+    #[serde(default)]
+    pub user: Option<RealtimeUserSummary>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -172,6 +268,31 @@ pub struct NotificationsResponse {
 #[derive(Debug, Deserialize)]
 pub struct ChatPostResponse {
     pub message: ChatMessageRecord,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChatAttachmentUploadResponse {
+    pub attachment: ChatAttachmentRecord,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatDeleteResponse {
+    pub message_id: String,
+    pub workspace_id: String,
+    pub deleted_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceResponse {
+    pub online_users: Vec<PresenceUser>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticipantsResponse {
+    pub participants: Vec<ChatParticipantRecord>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -216,11 +337,66 @@ mod tests {
                 "authorId": 7,
                 "authorLogin": "hyeeun",
                 "authorAvatarUrl": "",
-                "body": "확인했어요",
-                "createdAt": "2026-11-30T12:01:00Z"
+                "body": "확인했어요 @donggeun",
+                "createdAt": "2026-11-30T12:01:00Z",
+                "mentions": ["donggeun"]
             }
         }"#;
         let frame: RealtimeServerFrame = serde_json::from_str(chat_json).expect("valid chat");
         assert!(matches!(frame, RealtimeServerFrame::ChatMessage { .. }));
+
+        let presence_json = r#"{
+            "type": "presence",
+            "installationId": 1001,
+            "onlineUsers": [
+                { "userId": 7, "login": "hyeeun", "avatarUrl": "" }
+            ]
+        }"#;
+        let frame: RealtimeServerFrame =
+            serde_json::from_str(presence_json).expect("valid presence");
+        assert!(matches!(frame, RealtimeServerFrame::Presence { .. }));
+
+        let typing_json = r#"{
+            "type": "typing",
+            "workspaceId": "ws-1",
+            "userId": 7,
+            "login": "hyeeun",
+            "isTyping": true
+        }"#;
+        let frame: RealtimeServerFrame = serde_json::from_str(typing_json).expect("valid typing");
+        assert!(matches!(frame, RealtimeServerFrame::Typing { .. }));
+
+        let updated_json = r#"{
+            "type": "chat_message_updated",
+            "message": {
+                "id": "m1",
+                "workspaceId": "ws-1",
+                "installationId": 1001,
+                "authorId": 7,
+                "authorLogin": "hyeeun",
+                "authorAvatarUrl": "",
+                "body": "수정된 내용 @donggeun",
+                "createdAt": "2026-11-30T12:01:00Z",
+                "editedAt": "2026-11-30T12:02:00Z",
+                "mentions": ["donggeun"]
+            }
+        }"#;
+        let frame: RealtimeServerFrame = serde_json::from_str(updated_json).expect("valid updated");
+        assert!(matches!(
+            frame,
+            RealtimeServerFrame::ChatMessageUpdated { .. }
+        ));
+
+        let deleted_json = r#"{
+            "type": "chat_message_deleted",
+            "workspaceId": "ws-1",
+            "messageId": "m1",
+            "deletedAt": "2026-11-30T12:03:00Z"
+        }"#;
+        let frame: RealtimeServerFrame = serde_json::from_str(deleted_json).expect("valid deleted");
+        assert!(matches!(
+            frame,
+            RealtimeServerFrame::ChatMessageDeleted { .. }
+        ));
     }
 }

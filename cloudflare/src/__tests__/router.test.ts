@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { signSessionJwt } from "../crypto";
+import { WorkspaceRealtimeHub } from "../realtime-hub";
 import { handleRequest } from "../router";
 import type { Env, RealtimeServerFrame } from "../types";
 
@@ -136,6 +137,7 @@ class InMemoryStatement {
         author_avatar_url,
         body,
         created_at,
+        attachments_json,
       ] = this.args;
       this.db.chatMessages.push({
         id,
@@ -146,6 +148,7 @@ class InMemoryStatement {
         author_avatar_url,
         body,
         created_at,
+        attachments_json: attachments_json ?? null,
       });
       return { success: true, meta: { changes: 1 } };
     }
@@ -162,6 +165,36 @@ class InMemoryStatement {
       return { success: true, meta: { changes: 1 } };
     }
 
+    if (q.startsWith("UPDATE chat_messages SET body = ?, edited_at = ?")) {
+      const [body, edited_at, workspace_id, id] = this.args;
+      const target = this.db.chatMessages.find(
+        (m) => m.workspace_id === workspace_id && m.id === id,
+      );
+      if (target) {
+        target.body = body;
+        target.edited_at = edited_at;
+      }
+      return { success: true, meta: { changes: target ? 1 : 0 } };
+    }
+
+    if (
+      q.startsWith(
+        "UPDATE chat_messages SET body = '', deleted_at = ?, attachments_json = NULL",
+      ) ||
+      q.startsWith("UPDATE chat_messages SET body = '', deleted_at = ?")
+    ) {
+      const [deleted_at, workspace_id, id] = this.args;
+      const target = this.db.chatMessages.find(
+        (m) => m.workspace_id === workspace_id && m.id === id,
+      );
+      if (target) {
+        target.body = "";
+        target.deleted_at = deleted_at;
+        target.attachments_json = null;
+      }
+      return { success: true, meta: { changes: target ? 1 : 0 } };
+    }
+
     throw new Error(`Unhandled run SQL: ${q}`);
   }
 
@@ -170,6 +203,13 @@ class InMemoryStatement {
     if (q.startsWith("SELECT installation_id FROM workspace_registry")) {
       const row = this.db.workspaces.get(String(this.args[0]));
       return (row ? { installation_id: row.installation_id } : null) as T | null;
+    }
+    if (q.includes("FROM chat_messages WHERE workspace_id = ? AND id = ?")) {
+      const [workspace_id, id] = this.args;
+      const row = this.db.chatMessages.find(
+        (m) => m.workspace_id === workspace_id && m.id === id,
+      );
+      return (row ?? null) as T | null;
     }
     throw new Error(`Unhandled first SQL: ${q}`);
   }
@@ -207,6 +247,37 @@ class InMemoryStatement {
       return { results: results as T[] };
     }
 
+    if (q.includes("FROM chat_messages") && q.includes("GROUP BY author_id")) {
+      const workspaceId = String(this.args[0]);
+      const installationId = Number(this.args[1]);
+      const byAuthor = new Map<number, Record<string, unknown>>();
+      for (const m of this.db.chatMessages) {
+        if (
+          m.workspace_id !== workspaceId ||
+          Number(m.installation_id) !== installationId
+        ) {
+          continue;
+        }
+        const authorId = Number(m.author_id);
+        const existing = byAuthor.get(authorId);
+        if (
+          !existing ||
+          String(m.created_at) > String(existing.last_message_at)
+        ) {
+          byAuthor.set(authorId, {
+            author_id: authorId,
+            author_login: m.author_login,
+            author_avatar_url: m.author_avatar_url,
+            last_message_at: m.created_at,
+          });
+        }
+      }
+      const results = Array.from(byAuthor.values()).sort((a, b) =>
+        String(b.last_message_at).localeCompare(String(a.last_message_at)),
+      );
+      return { results: results as T[] };
+    }
+
     if (q.includes("FROM chat_messages") && !q.includes("GROUP BY")) {
       const workspaceId = String(this.args[0]);
       const installationId = Number(this.args[1]);
@@ -216,6 +287,20 @@ class InMemoryStatement {
           m.workspace_id === workspaceId &&
           Number(m.installation_id) === installationId,
       );
+      if (q.includes("created_at > ? OR (created_at = ? AND id > ?)")) {
+        const createdAt = String(this.args[2]);
+        const id = String(this.args[4]);
+        rows = rows.filter(
+          (m) =>
+            String(m.created_at) > createdAt ||
+            (String(m.created_at) === createdAt && String(m.id) > id),
+        );
+        rows.sort((a, b) => {
+          const cmp = String(a.created_at).localeCompare(String(b.created_at));
+          return cmp !== 0 ? cmp : String(a.id).localeCompare(String(b.id));
+        });
+        return { results: rows.slice(0, limit) as T[] };
+      }
       if (q.includes("created_at < ? OR (created_at = ? AND id < ?)")) {
         const createdAt = String(this.args[2]);
         const id = String(this.args[4]);
@@ -242,7 +327,8 @@ class InMemoryStatement {
       for (const m of this.db.chatMessages) {
         if (
           !allowed.has(Number(m.installation_id)) ||
-          Number(m.author_id) === userId
+          Number(m.author_id) === userId ||
+          m.deleted_at
         ) {
           continue;
         }
@@ -271,6 +357,17 @@ function createTestEnv() {
   const db = new InMemoryD1();
   const broadcasts: Array<{ installation: string; frame: RealtimeServerFrame }> =
     [];
+  const hubSockets: Array<{
+    attachment: unknown;
+    deserializeAttachment(): unknown;
+    send(): void;
+    close(): void;
+  }> = [];
+  const fakeDoState = {
+    getWebSockets: () => hubSockets,
+    acceptWebSocket: () => undefined,
+  } as unknown as DurableObjectState;
+  const hubs = new Map<string, WorkspaceRealtimeHub>();
   const env: Env = {
     DB: db as unknown as D1Database,
     REALTIME_HUB: {
@@ -278,17 +375,22 @@ function createTestEnv() {
         return name as unknown as DurableObjectId;
       },
       get(id: DurableObjectId) {
+        const key = String(id);
+        let hub = hubs.get(key);
+        if (!hub) {
+          hub = new WorkspaceRealtimeHub(fakeDoState, {} as Env);
+          hubs.set(key, hub);
+        }
         return {
           async fetch(input: RequestInfo | URL, init?: RequestInit) {
             const req =
               input instanceof Request ? input : new Request(input, init);
             const url = new URL(req.url);
             if (url.pathname === "/broadcast") {
-              const frame = (await req.json()) as RealtimeServerFrame;
-              broadcasts.push({ installation: String(id), frame });
-              return Response.json({ ok: true });
+              const frame = (await req.clone().json()) as RealtimeServerFrame;
+              broadcasts.push({ installation: key, frame });
             }
-            return Response.json({ ok: true, forwarded: url.pathname });
+            return hub!.fetch(req);
           },
         } as unknown as DurableObjectStub;
       },
@@ -296,7 +398,7 @@ function createTestEnv() {
     GITHUB_WEBHOOK_SECRET: "whsec_test",
     SESSION_JWT_SECRET: "jwt_secret_test",
   };
-  return { db, env, broadcasts };
+  return { db, env, broadcasts, hubSockets };
 }
 
 describe("Cloudflare Realtime Hub router", () => {
@@ -689,5 +791,342 @@ describe("Cloudflare Realtime Hub router", () => {
       env,
     );
     expect(crossInstChat.status).toBe(403);
+  });
+
+  it("supports @mentions, after delta sync from DO ring buffer, edit/delete permissions, participants, and presence", async () => {
+    const { env, broadcasts, hubSockets } = createTestEnv();
+    hubSockets.push({
+      attachment: { userId: 2, login: "bob", avatarUrl: "https://a/bob", installationId: 1001 },
+      deserializeAttachment() {
+        return this.attachment;
+      },
+      send() {},
+      close() {},
+    });
+
+    const aliceToken = await signSessionJwt(
+      { sub: 1, login: "alice", avatarUrl: "", installationIds: [1001] },
+      env.SESSION_JWT_SECRET,
+    );
+    const bobToken = await signSessionJwt(
+      { sub: 2, login: "bob", avatarUrl: "", installationIds: [1001] },
+      env.SESSION_JWT_SECRET,
+    );
+
+    const m1Res = await handleRequest(
+      new Request("https://hub.example/api/workspaces/ws-chat-v2/chat", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${aliceToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          installationId: 1001,
+          body: "안녕하세요 @bob 확인 부탁드려요",
+        }),
+      }),
+      env,
+    );
+    expect(m1Res.status).toBe(201);
+    const m1 = (
+      (await m1Res.json()) as {
+        message: { id: string; createdAt: string; mentions: string[] };
+      }
+    ).message;
+    expect(m1.mentions).toEqual(["bob"]);
+
+    // Warm DO ring buffer with initial GET (limit default 100)
+    const initialGet = await handleRequest(
+      new Request(
+        "https://hub.example/api/workspaces/ws-chat-v2/chat?installationId=1001",
+        { headers: { Authorization: `Bearer ${bobToken}` } },
+      ),
+      env,
+    );
+    expect(initialGet.status).toBe(200);
+    const initialPayload = (await initialGet.json()) as {
+      messages: Array<{ id: string }>;
+    };
+    expect(initialPayload.messages.map((m) => m.id)).toEqual([m1.id]);
+
+    // Second message arrives -> delta ?after= serves only new message from DO ring buffer
+    const m2Res = await handleRequest(
+      new Request("https://hub.example/api/workspaces/ws-chat-v2/chat", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${bobToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          installationId: 1001,
+          body: "@alice 네 바로 볼게요!",
+        }),
+      }),
+      env,
+    );
+    const m2 = ((await m2Res.json()) as { message: { id: string } }).message;
+
+    const deltaGet = await handleRequest(
+      new Request(
+        `https://hub.example/api/workspaces/ws-chat-v2/chat?installationId=1001&after=${encodeURIComponent(`${m1.createdAt}|${m1.id}`)}`,
+        { headers: { Authorization: `Bearer ${aliceToken}` } },
+      ),
+      env,
+    );
+    expect(deltaGet.status).toBe(200);
+    const deltaPayload = (await deltaGet.json()) as {
+      messages: Array<{ id: string; mentions: string[] }>;
+    };
+    expect(deltaPayload.messages.map((m) => m.id)).toEqual([m2.id]);
+    expect(deltaPayload.messages[0]?.mentions).toEqual(["alice"]);
+
+    // Bob cannot edit Alice's message; Alice can
+    const forbiddenEdit = await handleRequest(
+      new Request(
+        `https://hub.example/api/workspaces/ws-chat-v2/chat/${m1.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${bobToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ body: "hack" }),
+        },
+      ),
+      env,
+    );
+    expect(forbiddenEdit.status).toBe(403);
+
+    const aliceEdit = await handleRequest(
+      new Request(
+        `https://hub.example/api/workspaces/ws-chat-v2/chat/${m1.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${aliceToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ body: "수정된 메시지 @bob" }),
+        },
+      ),
+      env,
+    );
+    expect(aliceEdit.status).toBe(200);
+    expect(
+      broadcasts.some((b) => b.frame.type === "chat_message_updated"),
+    ).toBe(true);
+
+    // Alice deletes her message
+    const aliceDelete = await handleRequest(
+      new Request(
+        `https://hub.example/api/workspaces/ws-chat-v2/chat/${m1.id}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${aliceToken}` },
+        },
+      ),
+      env,
+    );
+    expect(aliceDelete.status).toBe(200);
+    expect(
+      broadcasts.some((b) => b.frame.type === "chat_message_deleted"),
+    ).toBe(true);
+
+    // Participants & presence endpoints
+    const participantsRes = await handleRequest(
+      new Request(
+        "https://hub.example/api/workspaces/ws-chat-v2/chat/participants?installationId=1001",
+        { headers: { Authorization: `Bearer ${aliceToken}` } },
+      ),
+      env,
+    );
+    expect(participantsRes.status).toBe(200);
+    const participants = (
+      (await participantsRes.json()) as {
+        participants: Array<{ login: string }>;
+      }
+    ).participants;
+    expect(participants.map((p) => p.login).sort()).toEqual(["alice", "bob"]);
+
+    const presenceRes = await handleRequest(
+      new Request("https://hub.example/api/realtime/presence", {
+        headers: { Authorization: `Bearer ${aliceToken}` },
+      }),
+      env,
+    );
+    expect(presenceRes.status).toBe(200);
+    const presence = (
+      (await presenceRes.json()) as {
+        onlineUsers: Array<{ login: string }>;
+      }
+    ).onlineUsers;
+    expect(presence.map((u) => u.login)).toEqual(["bob"]);
+  });
+
+  it("validates WebP magic bytes, stores attachments in R2, serves with strict headers, and cleans up on delete", async () => {
+    const r2Objects = new Map<
+      string,
+      { data: Uint8Array; contentType: string }
+    >();
+    const fakeR2 = {
+      async put(
+        key: string,
+        value: ArrayBuffer | ArrayBufferView | ReadableStream,
+        opts?: { httpMetadata?: { contentType?: string } },
+      ) {
+        const bytes =
+          value instanceof Uint8Array
+            ? new Uint8Array(value)
+            : value instanceof ArrayBuffer
+              ? new Uint8Array(value)
+              : new Uint8Array();
+        r2Objects.set(key, {
+          data: bytes,
+          contentType: opts?.httpMetadata?.contentType ?? "image/webp",
+        });
+        return null;
+      },
+      async get(key: string) {
+        const found = r2Objects.get(key);
+        if (!found) return null;
+        return {
+          body: found.data,
+        };
+      },
+      async delete(keys: string | string[]) {
+        const list = Array.isArray(keys) ? keys : [keys];
+        for (const k of list) {
+          r2Objects.delete(k);
+        }
+      },
+    } as unknown as R2Bucket;
+
+    const db = new InMemoryD1();
+    const env: Env = {
+      DB: db as unknown as D1Database,
+      REALTIME_HUB: {
+        idFromName: (name: string) => name as unknown as DurableObjectId,
+        get: () => ({
+          async fetch() {
+            return new Response("Not found", { status: 404 });
+          },
+        }),
+      } as unknown as DurableObjectNamespace,
+      CHAT_MEDIA: fakeR2,
+      GITHUB_WEBHOOK_SECRET: "secret",
+      SESSION_JWT_SECRET: "jwt-secret",
+    };
+
+    const aliceToken = await signSessionJwt(
+      {
+        sub: 10,
+        login: "alice",
+        avatarUrl: "",
+        installationIds: [1001],
+      },
+      "jwt-secret",
+    );
+
+    // Reject disguised/invalid WebP bytes (e.g. HTML or SVG payload)
+    const badRes = await handleRequest(
+      new Request(
+        "https://hub.example/api/workspaces/ws-media/chat/attachments?installationId=1001&width=100&height=100",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${aliceToken}`,
+            "Content-Type": "image/webp",
+          },
+          body: new TextEncoder().encode("<svg><script>alert(1)</script></svg>"),
+        },
+      ),
+      env,
+    );
+    expect(badRes.status).toBe(400);
+
+    // Valid WebP magic bytes: RIFF....WEBP
+    const webpBytes = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+      0x56, 0x50, 0x38, 0x20,
+    ]);
+    const uploadRes = await handleRequest(
+      new Request(
+        "https://hub.example/api/workspaces/ws-media/chat/attachments?installationId=1001&width=320&height=240",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${aliceToken}`,
+            "Content-Type": "image/webp",
+          },
+          body: webpBytes,
+        },
+      ),
+      env,
+    );
+    expect(uploadRes.status).toBe(201);
+    const { attachment } = (await uploadRes.json()) as {
+      attachment: {
+        id: string;
+        mimeType: string;
+        width: number;
+        height: number;
+        sizeBytes: number;
+      };
+    };
+    expect(attachment.mimeType).toBe("image/webp");
+    expect(attachment.width).toBe(320);
+    expect(attachment.height).toBe(240);
+    expect(attachment.sizeBytes).toBe(webpBytes.byteLength);
+    expect(r2Objects.size).toBe(1);
+
+    // Download enforces auth & nosniff / sandbox CSP headers
+    const getRes = await handleRequest(
+      new Request(
+        `https://hub.example/api/workspaces/ws-media/chat/attachments/${attachment.id}?installationId=1001`,
+        { headers: { Authorization: `Bearer ${aliceToken}` } },
+      ),
+      env,
+    );
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers.get("Content-Type")).toBe("image/webp");
+    expect(getRes.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(getRes.headers.get("Content-Security-Policy")).toContain("sandbox");
+
+    // Image-only chat message (empty body) succeeds
+    const postRes = await handleRequest(
+      new Request("https://hub.example/api/workspaces/ws-media/chat", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${aliceToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          installationId: 1001,
+          body: "",
+          attachments: [attachment],
+        }),
+      }),
+      env,
+    );
+    expect(postRes.status).toBe(201);
+    const { message } = (await postRes.json()) as {
+      message: { id: string; body: string; attachments: unknown[] };
+    };
+    expect(message.body).toBe("");
+    expect(message.attachments).toHaveLength(1);
+
+    // Deleting message cleans up R2 attachment
+    const delRes = await handleRequest(
+      new Request(
+        `https://hub.example/api/workspaces/ws-media/chat/${message.id}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${aliceToken}` },
+        },
+      ),
+      env,
+    );
+    expect(delRes.status).toBe(200);
+    expect(r2Objects.size).toBe(0);
   });
 });
