@@ -112,7 +112,10 @@ export const SaveTest: Story = { tags:["!dev","!autodocs"], play:async({canvasEl
 } };
 export const UnknownSaveTest: Story = { args:{saveScenario:"unknown"}, tags:["!dev","!autodocs"], play:async({canvasElement})=>{
   const canvas = await saveFlow(canvasElement);
-  await expect(await canvas.findByText("저장 결과를 확인하지 못했어요.")).toBeVisible();
-  await userEvent.click(await canvas.findByRole("button",{name:"결과 확인"}));
+  const page = within(canvasElement.ownerDocument.body);
+  const dialog = within(await page.findByRole("dialog",{name:"변경 내용 확인"}));
+  await expect(await dialog.findByText("저장 결과를 확인하지 못했어요.")).toBeVisible();
+  await userEvent.click(await dialog.findByRole("button",{name:"결과 확인"}));
+  await waitFor(() => expect(page.queryByRole("dialog",{name:"변경 내용 확인"})).not.toBeInTheDocument());
   await expect(await canvas.findByText("저장했어요.")).toBeVisible();
 } };
