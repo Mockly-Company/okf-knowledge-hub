@@ -117,12 +117,12 @@ const options: Array<{
 }> = [
   {
     value: "default",
-    label: "Default",
+    label: "기본",
     description: "문서 읽기와 작업 화면의 균형 잡힌 기본 크기",
   },
   {
     value: "compact",
-    label: "Compact",
+    label: "촘촘하게",
     description: "Board와 탐색에서 더 많은 정보를 표시",
   },
 ];

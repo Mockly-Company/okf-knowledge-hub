@@ -1627,19 +1627,8 @@ impl GithubHttpClient {
             "query($login:String!,$number:Int!){{{root}(login:$login){{projectV2(number:$number){{id title}}}}}}"
         );
         let response = self
-            .send(
-                HttpMethod::Post,
-                &["graphql"],
-                &[],
-                Some(serde_json::json!({
-                    "query": query,
-                    "variables": { "login": owner, "number": number },
-                })),
-            )
+            .graphql_response(&query, json!({ "login": owner, "number": number }))
             .await?;
-        if !(200..300).contains(&response.status) {
-            return Err(map_project_error(response.status));
-        }
         let body: GithubProjectLookupResponse =
             deserialize_response(response).map_err(|_| github_unavailable_error())?;
         if let Some(errors) = body.errors.filter(|errors| !errors.is_empty()) {
@@ -3005,13 +2994,13 @@ impl GithubHttpClient {
     }
 
     pub(crate) const WORKSPACE_COMMIT_MUTATION:&'static str="mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){clientMutationId commit{oid}}}";
-    pub(crate) async fn graphql_value(
+    async fn graphql_response(
         &self,
         query: &str,
         variables: serde_json::Value,
-    ) -> Result<serde_json::Value, AppError> {
-        let response = self
-            .send(
+    ) -> Result<HttpResponse, AppError> {
+        let request = self
+            .prepare_http_request(
                 HttpMethod::Post,
                 &["graphql"],
                 &[],
@@ -3021,9 +3010,28 @@ impl GithubHttpClient {
                 })),
             )
             .await?;
+        let response = self
+            .transport
+            .send(request)
+            .await
+            .map_err(|_| github_unavailable_error().with_detail("transportFailure", "true"))?;
         if !(200..300).contains(&response.status) {
-            return Err(map_project_error(response.status));
+            let error = if is_rate_limited(response.status, &response.headers) {
+                github_unavailable_error().with_detail("reason", "rate_limited")
+            } else {
+                map_project_error(response.status)
+            };
+            return Err(error.with_detail("httpStatus", response.status.to_string()));
         }
+        Ok(response)
+    }
+
+    pub(crate) async fn graphql_value(
+        &self,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> Result<serde_json::Value, AppError> {
+        let response = self.graphql_response(query, variables).await?;
         let parsed: serde_json::Value =
             deserialize_response(response).map_err(|_| github_unavailable_error())?;
         if let Some(errors) = parsed

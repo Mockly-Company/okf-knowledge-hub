@@ -126,39 +126,21 @@ function AppShellContent({
           isSidebarOpen ? "" : " app-shell__main--sidebar-collapsed"
         }`}
       >
-        {!inlineOnboardingActive &&
-        account.status === "reauthentication_required" ? (
-          <StatusFeedback
-            variant="banner"
-            tone="warning"
-            actionPlacement="end"
-            className="app-shell__reauthentication-banner"
-            action={
-              <Button asChild variant="secondary">
-                <Link to="/settings">Settings에서 다시 연결</Link>
-              </Button>
-            }
-          >
-            <StatusFeedbackTitle>GitHub 재로그인 필요</StatusFeedbackTitle>
-            <StatusFeedbackDescription>
-              GitHub 인증이 만료되었습니다. 다시 로그인해 주세요.
-            </StatusFeedbackDescription>
-          </StatusFeedback>
-        ) : !inlineOnboardingActive && account.status === "signed_out" ? (
+        {!inlineOnboardingActive && account.status === "signed_out" ? (
           <StatusFeedback
             variant="banner"
             tone="info"
             actionPlacement="end"
-            className="app-shell__reauthentication-banner"
+            className="app-shell__sign-in-banner"
             action={
               <Button asChild variant="secondary">
-                <Link to="/settings">Settings에서 로그인</Link>
+                <Link to="/settings">설정에서 로그인</Link>
               </Button>
             }
           >
             <StatusFeedbackTitle>GitHub 로그인 필요</StatusFeedbackTitle>
             <StatusFeedbackDescription>
-              프로젝트와 문서 저장소를 연결하려면 GitHub에 로그인하세요.
+              프로젝트와 문서 저장소를 연결하려면 GitHub에 로그인해 주세요.
             </StatusFeedbackDescription>
           </StatusFeedback>
         ) : null}

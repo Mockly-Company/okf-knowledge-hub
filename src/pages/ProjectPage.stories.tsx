@@ -74,7 +74,7 @@ export const Empty: StoryObj<typeof meta> = {
   ),
   play: async ({ canvas }) => {
     await expect(
-      await canvas.findByText(/아직 등록된 백로그가 없습니다/),
+      await canvas.findByText(/등록된 작업이 없어요/),
     ).toBeVisible();
     await expect(
       canvas.getByRole("link", { name: "AI에서 시작하기" }),

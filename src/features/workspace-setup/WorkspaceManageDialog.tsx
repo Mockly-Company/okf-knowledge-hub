@@ -234,7 +234,7 @@ export function WorkspaceManageDialog({
             className="grid gap-[var(--space-4)]"
           >
             <section
-              aria-label="선택된 Project"
+              aria-label="선택한 프로젝트"
               className="grid gap-[var(--space-2)] rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-[var(--space-4)]"
             >
               <div className="flex flex-wrap items-start justify-between gap-[var(--space-3)]">
@@ -247,7 +247,7 @@ export function WorkspaceManageDialog({
                   <div className="grid gap-[var(--space-1)]">
                     <div className="flex flex-wrap items-center gap-[var(--space-2)]">
                       <strong className="font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-                        선택된 Project
+                        선택한 프로젝트
                       </strong>
                       {selectedWorkspace.project ? (
                         <StatusBadge tone="info">
@@ -265,7 +265,7 @@ export function WorkspaceManageDialog({
                     <span className="text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
                       {selectedWorkspace.project
                         ? selectedWorkspace.project.title
-                        : "문서 전용 워크스페이스 · 연결된 GitHub Project가 없습니다."}
+                        : "문서 전용 워크스페이스 · 연결된 프로젝트가 없어요."}
                     </span>
                   </div>
                 </div>
@@ -331,7 +331,7 @@ export function WorkspaceManageDialog({
                   워크스페이스 연결 해제
                 </strong>
                 <span className="text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-                  앱 목록에서만 연결을 해제하며, GitHub의 원본 Project와 저장소 데이터는 삭제되지 않습니다.
+                  앱 목록에서만 연결을 해제하며, GitHub의 프로젝트와 저장소는 그대로 유지돼요.
                 </span>
               </div>
               {confirmingRemove ? (

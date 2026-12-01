@@ -181,7 +181,7 @@ export function AiPage({
     ? [...BUILTIN_TOOLS, "custom"]
     : [...BUILTIN_TOOLS];
 
-  const aiRulesText = `AI 규칙: 앱 기본 규칙 + 작업 규칙(worktree·PR)${
+  const aiRulesText = `AI 규칙: 앱 기본 규칙 + 작업 규칙(작업 폴더·변경 검토)${
     agents?.path ? " + 저장소 규칙(.okf/AGENTS.md)" : ""
   }`;
 
@@ -270,7 +270,7 @@ export function AiPage({
         >
           <div className="grid gap-[var(--space-1)]">
             <div className="flex flex-wrap items-center gap-[var(--space-2)]">
-              <StatusBadge tone="info">격리 worktree 실행 대기</StatusBadge>
+              <StatusBadge tone="info">별도 작업 폴더 실행 대기</StatusBadge>
               {pendingLaunch.targetDescription ? (
                 <span className="text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
                   {pendingLaunch.targetDescription}
@@ -281,7 +281,7 @@ export function AiPage({
               {pendingLaunch.label}
             </p>
             <p className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-              아래 AI 도구를 선택하면 문서 저장소의 격리된 git worktree를 열고 `.okf/AGENTS.md`·연결 문서·완료 조건을 자동 주입합니다. (OkHub는 PRD·화면명세서 `.md`+`.html` 작성 및 백로그 정리만 수행하며 코드 구현은 하지 않습니다.)
+              AI 도구를 선택하면 별도 작업 폴더에서 규칙, 연결 문서, 완료 조건을 함께 열어요. 기획 문서와 작업 목록을 정리하며, 코드는 변경하지 않아요.
             </p>
           </div>
           <Button

@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -154,6 +155,7 @@ function renderProvider(
 describe("DocumentsProvider", () => {
   afterEach(() => {
     cleanup();
+    onlineManager.setOnline(true);
     vi.restoreAllMocks();
   });
 
@@ -670,7 +672,8 @@ describe("DocumentsProvider", () => {
     expect(screen.getByTestId("selected")).toHaveTextContent("none");
   });
 
-  it("restores a recoverable local draft when the document session starts", async () => {
+  it.each([true, false])("restores a local draft when the session is ready (online: %s)", async online => {
+    onlineManager.setOnline(online);
     const gateway = new FakeDocumentsGateway();
     gateway.sessionSnapshot.lastOpenedPath = null;
     gateway.activeRecovery = {

@@ -238,7 +238,7 @@ select {
   z-index: 10;
 }
 
-.app-shell__reauthentication-banner {
+.app-shell__sign-in-banner {
   margin: var(--space-4) var(--page-padding-inline) 0;
 }
 
@@ -448,6 +448,63 @@ a.app-sidebar__user:focus-visible {
   min-height: 100dvh;
   place-items: center;
   padding: var(--panel-padding);
+}
+
+.workspace-gate__route:not([hidden]) { display: contents; }
+.workspace-gate__route[hidden] { display: none; }
+
+.github-reauthentication {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  color: var(--color-text-strong);
+  background: var(--color-surface);
+  pointer-events: auto;
+}
+
+.github-reauthentication__brand {
+  border-bottom: 1px solid var(--color-border);
+  padding: var(--space-3) var(--space-5);
+  font-weight: var(--font-weight-page-title);
+}
+
+.github-reauthentication__body {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+}
+
+.github-reauthentication__icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-text);
+}
+
+.github-reauthentication__icon svg { width: 20px; height: 20px; }
+.github-reauthentication__copy { display: grid; gap: var(--space-1); }
+.github-reauthentication__copy h1 {
+  margin: 0;
+  font-size: var(--font-h1-size);
+  line-height: var(--font-h1-line);
+  font-weight: var(--font-weight-page-title);
+  text-wrap: balance;
+}
+.github-reauthentication__copy h1:focus { outline: none; }
+.github-reauthentication__copy p { margin: 0; color: var(--color-text-muted); }
+.github-reauthentication__error { margin: 0; color: var(--color-error); }
+.github-reauthentication__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
 }
 
 .github-account-panel {

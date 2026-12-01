@@ -90,7 +90,7 @@ export function ProjectPickerList({
   );
 
   return (
-    <div className="grid gap-[var(--space-3)]" role="group" aria-label="GitHub Project 선택">
+    <div className="grid gap-[var(--space-3)]" role="group" aria-label="GitHub 프로젝트 선택">
       <div className="flex flex-wrap items-center gap-[var(--space-2)]">
         <Input
           value={query}
@@ -114,7 +114,7 @@ export function ProjectPickerList({
 
       {projectsQuery.isError ? (
         <StatusFeedback variant="content" tone="error">
-          <StatusFeedbackTitle>GitHub Project 목록을 불러오지 못했습니다</StatusFeedbackTitle>
+          <StatusFeedbackTitle>GitHub 프로젝트 목록을 불러오지 못했어요</StatusFeedbackTitle>
           <StatusFeedbackDescription>
             {describeProjectError(projectsQuery.error)}
           </StatusFeedbackDescription>
@@ -123,21 +123,18 @@ export function ProjectPickerList({
 
       {truncated ? (
         <p role="status" className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-          접근 가능한 Project가 많아 최근 항목부터 일부만 표시합니다.
+          접근할 수 있는 프로젝트 중 최근 항목만 표시해요.
         </p>
       ) : null}
 
       {projectsQuery.isPending ? (
         <p role="status" className="m-0 text-[var(--color-text-muted)]">
-          접근 가능한 GitHub Project 목록을 불러오는 중…
+          GitHub 프로젝트 목록을 불러오는 중…
         </p>
       ) : projects.length === 0 && !projectsQuery.isError ? (
         <div className="grid gap-[var(--space-2)] rounded-[var(--radius-lg)] border border-dashed border-[var(--color-border-strong)] bg-[var(--color-canvas)] p-[var(--space-4)]">
           <p className="m-0 font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-            접근 가능한 GitHub Project가 없습니다.
-          </p>
-          <p className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-            Project 보드 없이 문서 저장소만 먼저 연결해 바로 문서를 관리할 수 있습니다.
+            접근할 수 있는 프로젝트 보드가 없어요.
           </p>
           {onSwitchToDocsOnly ? (
             <div>
@@ -146,7 +143,7 @@ export function ProjectPickerList({
                 variant="secondary"
                 onClick={onSwitchToDocsOnly}
               >
-                문서 저장소만 연결하기
+                문서 저장소만 연결
               </Button>
             </div>
           ) : null}
@@ -185,7 +182,7 @@ export function ProjectPickerList({
           })}
           {visible.length === 0 ? (
             <p className="m-0 text-[var(--color-text-muted)]">
-              검색어와 일치하는 GitHub Project가 없습니다.
+              검색어와 일치하는 프로젝트가 없어요.
             </p>
           ) : null}
         </div>

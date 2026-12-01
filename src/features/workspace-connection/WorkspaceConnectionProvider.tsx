@@ -16,6 +16,7 @@ import type { WorkspaceConnectionGateway } from "./WorkspaceConnectionGateway";
 import {
   accountSessionReducer,
   createInitialAccountSessionState,
+  needsReauthentication,
   type AccountSessionState,
 } from "./account-session";
 import type { AppError, AuthState, AuthStatusEvent } from "./types";
@@ -90,10 +91,12 @@ function sanitizeAuthStatusEvent(event: AuthStatusEvent): AuthStatusEvent {
 
 interface WorkspaceConnectionProviderProps extends PropsWithChildren {
   gateway: WorkspaceConnectionGateway;
+  onAuthenticated?: (accountId: number) => void;
 }
 
 export function WorkspaceConnectionProvider({
   gateway,
+  onAuthenticated,
   children,
 }: WorkspaceConnectionProviderProps) {
   const queryClient = useQueryClient();
@@ -115,8 +118,6 @@ export function WorkspaceConnectionProvider({
       const next = accountSessionReducer(current, action);
       if (next === current) return false;
       accountRef.current = next;
-      dispatchAccount(action);
-
       const enteredAuthenticated =
         next.status === "authenticated" &&
         current.status !== "logging_out" &&
@@ -124,6 +125,7 @@ export function WorkspaceConnectionProvider({
           current.user.id !== next.user.id ||
           current.user.login !== next.user.login);
       if (enteredAuthenticated) {
+        onAuthenticated?.(next.user.id);
         const origin: AuthSessionOrigin =
           current.status === "loading" ? "initial" : "login";
         setAuthSession((prev) => ({ version: prev.version + 1, origin }));
@@ -133,9 +135,10 @@ export function WorkspaceConnectionProvider({
       ) {
         setAuthSession((prev) => ({ version: prev.version, origin: null }));
       }
+      dispatchAccount(action);
       return true;
     },
-    [],
+    [onAuthenticated],
   );
 
   const prevAccountStatusRef = useRef(account.status);
@@ -219,7 +222,18 @@ export function WorkspaceConnectionProvider({
       // 이벤트를 먼저 구독해야 상태를 읽는 사이에 끝난 로그인을 놓치지 않는다.
       try {
         const registered = await gateway.onAuthStatus((event) => {
-          dispatchAccepted({ type: "authEventReceived", event: sanitizeAuthStatusEvent(event) });
+          if (!active) return;
+          const current = accountRef.current;
+          const accepted = dispatchAccepted({ type: "authEventReceived", event: sanitizeAuthStatusEvent(event) });
+          if (accepted || event.status !== "authenticated" || current.status !== "reauthentication_required") return;
+          // Auth events are broadcast to every window. A different window owns this
+          // request, so confirm its result against the native session before unlocking.
+          void gateway.getAuthState().then((auth) => {
+            if (active && accountRef.current === current && auth.status === "authenticated" &&
+              auth.user.id === event.user.id) {
+              dispatchAccepted({ type: "authLoaded", auth });
+            }
+          }).catch(() => undefined);
         });
         if (!active) {
           registered();
@@ -234,10 +248,14 @@ export function WorkspaceConnectionProvider({
       try {
         auth = await gateway.getAuthState();
       } catch (error) {
-        if (active) dispatchAccepted({ type: "authLoadFailed", error: asAppError(error) });
+        if (active && !needsReauthentication(accountRef.current)) {
+          dispatchAccepted({ type: "authLoadFailed", error: asAppError(error) });
+        }
         return;
       }
-      if (active) dispatchAccepted({ type: "authLoaded", auth });
+      if (active && (!needsReauthentication(accountRef.current) || auth.status === "reauthentication_required")) {
+        dispatchAccepted({ type: "authLoaded", auth });
+      }
     };
     void setup();
     return () => {

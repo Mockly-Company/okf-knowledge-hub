@@ -6,7 +6,7 @@ import { AppFallbackScreen } from "./AppFallbackScreen";
 afterEach(cleanup);
 
 describe("AppFallbackScreen", () => {
-  it("renders the not-found fallback screen and triggers 홈으로 돌아가기 / 문서로 이동", async () => {
+  it("renders the not-found fallback screen and triggers 홈으로 이동 / 문서 목록", async () => {
     const user = userEvent.setup();
     const onGoHome = vi.fn();
     const onGoDocuments = vi.fn();
@@ -25,10 +25,10 @@ describe("AppFallbackScreen", () => {
     ).toBeVisible();
     expect(screen.getByText("/unknown-toc-anchor")).toBeVisible();
 
-    await user.click(screen.getByRole("button", { name: "홈으로 돌아가기" }));
+    await user.click(screen.getByRole("button", { name: "홈으로 이동" }));
     expect(onGoHome).toHaveBeenCalledTimes(1);
 
-    await user.click(screen.getByRole("button", { name: "문서로 이동" }));
+    await user.click(screen.getByRole("button", { name: "문서 목록" }));
     expect(onGoDocuments).toHaveBeenCalledTimes(1);
   });
 

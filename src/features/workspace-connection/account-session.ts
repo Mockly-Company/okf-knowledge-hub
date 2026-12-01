@@ -15,10 +15,11 @@ export type AccountSessionState =
       user: GithubUserSummary;
       error: AppError | null;
     }
-  | { status: "login_beginning"; requestId: string; error: null }
+  | { status: "login_beginning"; requestId: string; reauthenticating?: true; error: null }
   | {
       status: "waiting_for_user";
       authorization: DeviceAuthorization;
+      reauthenticating?: true;
       error: null;
     }
   | { status: "logging_out"; user: GithubUserSummary; error: null };
@@ -57,6 +58,16 @@ function activeLoginRequestId(state: AccountSessionState): string | null {
   return null;
 }
 
+export function needsReauthentication(state: AccountSessionState): boolean {
+  return state.status === "reauthentication_required" ||
+    ((state.status === "login_beginning" || state.status === "waiting_for_user") &&
+      state.reauthenticating === true);
+}
+
+function unsuccessfulLogin(state: AccountSessionState, error: AppError | null): AccountSessionState {
+  return { status: needsReauthentication(state) ? "reauthentication_required" : "signed_out", error };
+}
+
 export function accountSessionReducer(
   state: AccountSessionState,
   action: AccountSessionAction,
@@ -69,7 +80,10 @@ export function accountSessionReducer(
     case "loginBeginStarted":
       return state.status === "signed_out" ||
         state.status === "reauthentication_required"
-        ? { status: "login_beginning", requestId: action.requestId, error: null }
+        ? {
+            status: "login_beginning", requestId: action.requestId, error: null,
+            ...(state.status === "reauthentication_required" ? { reauthenticating: true } : {}),
+          }
         : state;
     case "loginStarted":
       return state.status === "login_beginning" &&
@@ -78,17 +92,20 @@ export function accountSessionReducer(
         ? {
             status: "waiting_for_user",
             authorization: action.authorization,
+            ...(state.reauthenticating ? { reauthenticating: true } : {}),
             error: null,
           }
         : state;
     case "loginBeginFailed":
       return state.status === "login_beginning" &&
         state.requestId === action.requestId
-        ? { status: "signed_out", error: action.error }
+        ? unsuccessfulLogin(state, action.error)
         : state;
     case "authEventReceived": {
       if (action.event.status === "reauthentication_required") {
-        return { status: "reauthentication_required", error: null };
+        return state.status === "authenticated"
+          ? { status: "reauthentication_required", error: null }
+          : state;
       }
       if (action.event.requestId !== activeLoginRequestId(state)) return state;
       if (action.event.status === "authenticated") {
@@ -99,10 +116,10 @@ export function accountSessionReducer(
         };
       }
       if (action.event.status === "failed") {
-        return { status: "signed_out", error: action.event.error };
+        return unsuccessfulLogin(state, action.event.error);
       }
       if (action.event.status === "cancelled") {
-        return { status: "signed_out", error: null };
+        return unsuccessfulLogin(state, null);
       }
       return state;
     }

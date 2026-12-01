@@ -238,7 +238,7 @@ function PersonalDashboardInner({
         message:
           err instanceof Error
             ? err.message
-            : "알림 확인 상태를 저장하지 못했습니다.",
+            : "알림 확인 상태를 저장하지 못했어요.",
       });
     }
   };
@@ -252,11 +252,6 @@ function PersonalDashboardInner({
         <PageHeader
           titleId="home-title"
           title="내 대시보드"
-          description={
-            viewerLogin
-              ? `안녕하세요, @${viewerLogin}님 · 연결된 모든 프로젝트의 내 작업과 바뀐 기획을 모았습니다`
-              : "연결된 모든 프로젝트의 작업과 바뀐 기획을 모았습니다"
-          }
           actions={
             <div className="flex flex-wrap items-center gap-[var(--space-2)]">
               <div className="min-w-[11rem]">

@@ -69,7 +69,7 @@ describe("AiPage", () => {
 
     expect(await screen.findByText("문서 저장소: a/docs")).toBeInTheDocument();
     expect(
-      screen.getByText(/AI 규칙: 앱 기본 규칙 \+ 작업 규칙\(worktree·PR\) \+ 저장소 규칙/),
+      screen.getByText(/AI 규칙: 앱 기본 규칙 \+ 작업 규칙\(작업 폴더·변경 검토\) \+ 저장소 규칙/),
     ).toBeInTheDocument();
     expect(document.body.textContent).not.toContain("C:\\x");
   });
@@ -413,7 +413,7 @@ describe("AiPage", () => {
       name: "현재 작업 공간",
     });
     await waitFor(() =>
-      expect(within(contextBar).getByText("선택된 Project · Alpha")).toBeInTheDocument(),
+      expect(within(contextBar).getByText("선택한 프로젝트 · Alpha")).toBeInTheDocument(),
     );
     expect(
       within(contextBar).getByText("문서 저장소 · Mockly-Company/alpha-docs"),
@@ -428,7 +428,7 @@ describe("AiPage", () => {
     // Beta로 전환하면 Beta는 깨끗한 AI 화면이고 Alpha 터미널은 종료되지 않은 채 백그라운드 안내가 뜬다
     await user.click(screen.getByRole("button", { name: "Beta 전환" }));
     await waitFor(() =>
-      expect(within(contextBar).getByText("선택된 Project · Beta")).toBeInTheDocument(),
+      expect(within(contextBar).getByText("선택한 프로젝트 · Beta")).toBeInTheDocument(),
     );
     expect(
       within(contextBar).getByText("문서 저장소 · Mockly-Company/beta-docs"),
@@ -449,7 +449,7 @@ describe("AiPage", () => {
     // 다시 Alpha로 돌아오면 Claude Code 탭이 그대로 복원된다
     await user.click(screen.getByRole("button", { name: "Alpha 전환" }));
     await waitFor(() =>
-      expect(within(contextBar).getByText("선택된 Project · Alpha")).toBeInTheDocument(),
+      expect(within(contextBar).getByText("선택한 프로젝트 · Alpha")).toBeInTheDocument(),
     );
     expect(
       await screen.findByRole("tab", { name: /Claude Code/ }),

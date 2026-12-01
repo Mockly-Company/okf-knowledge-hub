@@ -220,7 +220,7 @@ export function AppSidebar({
             }
           >
             <LayoutDashboard aria-hidden="true" strokeWidth={1.75} />
-            <span className="flex-1">내 대시보드</span>
+            <span className="flex-1">Dashboard</span>
             {unreadDashboardCount > 0 ? (
               <>
                 <span
@@ -245,7 +245,7 @@ export function AppSidebar({
             aria-label="활성 워크스페이스"
           >
             <span className="px-[var(--space-1)] text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-muted)]">
-              선택된 Project
+              선택한 프로젝트
             </span>
             {currentWorkspace || workspaces.length > 0 ? (
               <DropdownMenu open={visible && workspaceMenuOpen} onOpenChange={setWorkspaceMenuOpen}>
@@ -513,7 +513,7 @@ export function AppSidebar({
                   ? "GitHub 연결 중"
                   : "GitHub 재로그인 필요"}
             </strong>
-            <small>{accountUser ? "GitHub 계정" : "Settings에서 연결"}</small>
+            <small>{accountUser ? "GitHub 계정" : "설정에서 연결"}</small>
           </span>
         </Link>
       )}

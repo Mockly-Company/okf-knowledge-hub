@@ -479,8 +479,7 @@ pub async fn list_document_templates(
     state: State<'_, AppServices>,
     session_id: Uuid,
 ) -> CommandResult<DocumentTemplateCatalog> {
-    let _access = state.acquire_authenticated_command().await?;
-    list_document_templates_inner(&state, session_id).await
+    with_local_draft_access(&state, list_document_templates_inner(&state, session_id)).await
 }
 
 pub(crate) async fn validate_document_creation_inner(
@@ -548,7 +547,7 @@ pub(crate) async fn create_document_draft_inner(
     let workspace_id = context.workspace().workspace_id;
     let template_root = context.workspace().repository_root.clone();
     let settings = services.local_settings.clone();
-    let manager = services.document_drafts.clone();
+    let manager = scoped_document_drafts(services).await?;
     let request_for_work = request.clone();
     let author_login = authenticated_author_login.to_owned();
     let document = run_blocking(move || {
@@ -639,7 +638,7 @@ pub(crate) async fn edit_existing_document_draft_inner(
     reject_excluded_document_path(&context, &request.path)?;
     let workspace_id = context.workspace().workspace_id;
     let settings = services.local_settings.clone();
-    let manager = services.document_drafts.clone();
+    let manager = scoped_document_drafts(services).await?;
     let request_for_work = request.clone();
     let author_login = authenticated_author_login.to_owned();
     let document = run_blocking(move || {
@@ -732,7 +731,7 @@ pub(crate) async fn duplicate_team_template_inner(
     let workspace_id = context.workspace().workspace_id;
     let template_root = context.workspace().repository_root.clone();
     let settings = services.local_settings.clone();
-    let manager = services.document_drafts.clone();
+    let manager = scoped_document_drafts(services).await?;
     let request_for_work = request.clone();
     let author_login = authenticated_author_login.to_owned();
     let (path, draft) = run_blocking(move || {
@@ -816,6 +815,31 @@ fn github_unavailable() -> AppError {
     .with_recovery(RecoveryAction::Retry)
 }
 
+async fn scoped_document_drafts(
+    services: &AppServices,
+) -> CommandResult<crate::documents::drafts::DraftManager> {
+    // Only internal unit-test commands run with no auth service.
+    #[cfg(test)]
+    if services.auth.is_none() {
+        return Ok(services.document_drafts.clone());
+    }
+    let account = services
+        .auth
+        .as_ref()
+        .ok_or_else(github_unavailable)?
+        .authenticated_principal()
+        .await?;
+    Ok(services.document_drafts.for_account(account.id))
+}
+
+async fn with_local_draft_access<T>(
+    services: &AppServices,
+    operation: impl Future<Output = CommandResult<T>>,
+) -> CommandResult<T> {
+    let _access = services.acquire_local_document_command().await?;
+    operation.await
+}
+
 pub(crate) async fn list_local_document_drafts_inner(
     services: &AppServices,
     session_id: Uuid,
@@ -823,7 +847,7 @@ pub(crate) async fn list_local_document_drafts_inner(
     validate_client_id(session_id, "문서 세션")?;
     let context = active_context(services, session_id)?;
     let workspace_id = context.workspace().workspace_id;
-    let manager = services.document_drafts.clone();
+    let manager = scoped_document_drafts(services).await?;
     let drafts = run_blocking(move || manager.list_changes(workspace_id)).await?;
     ensure_active_context(services, &context)?;
     Ok(drafts)
@@ -834,8 +858,7 @@ pub async fn list_local_document_drafts(
     state: State<'_, AppServices>,
     session_id: Uuid,
 ) -> CommandResult<Vec<DraftSummary>> {
-    let _access = state.acquire_authenticated_command().await?;
-    list_local_document_drafts_inner(&state, session_id).await
+    with_local_draft_access(&state, list_local_document_drafts_inner(&state, session_id)).await
 }
 
 pub(crate) async fn get_active_draft_recovery_inner(
@@ -845,7 +868,7 @@ pub(crate) async fn get_active_draft_recovery_inner(
     validate_client_id(session_id, "문서 세션")?;
     let context = active_context(services, session_id)?;
     let workspace_id = context.workspace().workspace_id;
-    let manager = services.document_drafts.clone();
+    let manager = scoped_document_drafts(services).await?;
     let recovery = run_blocking(move || manager.active_recovery(workspace_id)).await?;
     ensure_active_context(services, &context)?;
     Ok(recovery)
@@ -856,8 +879,7 @@ pub async fn get_active_draft_recovery(
     state: State<'_, AppServices>,
     session_id: Uuid,
 ) -> CommandResult<Option<RecoveredDocument>> {
-    let _access = state.acquire_authenticated_command().await?;
-    get_active_draft_recovery_inner(&state, session_id).await
+    with_local_draft_access(&state, get_active_draft_recovery_inner(&state, session_id)).await
 }
 
 pub(crate) async fn switch_local_document_draft_inner(
@@ -869,7 +891,7 @@ pub(crate) async fn switch_local_document_draft_inner(
     let _mutation = services.document_sessions.lock_mutation().await;
     let context = active_context(services, session_id)?;
     let workspace_id = context.workspace().workspace_id;
-    let manager = services.document_drafts.clone();
+    let manager = scoped_document_drafts(services).await?;
     run_blocking(move || match change_id {
         Some(change_id) => manager.switch_change(workspace_id, change_id).map(Some),
         None => manager.close_active(workspace_id).map(|_| None),
@@ -934,7 +956,7 @@ pub(crate) async fn save_document_draft_inner(
     let context = active_context(services, session_id)?;
     reject_excluded_document_path(&context, &path)?;
     let workspace_id = context.workspace().workspace_id;
-    let manager = services.document_drafts.clone();
+    let manager = scoped_document_drafts(services).await?;
     let result = run_blocking(move || {
         manager.save_document(
             workspace_id,
@@ -963,16 +985,18 @@ pub async fn save_document_draft(
     expected_hash: String,
     markdown: String,
 ) -> CommandResult<SaveDocumentDraftResponse> {
-    let _access = state.acquire_authenticated_command().await?;
-    save_document_draft_inner(
+    with_local_draft_access(
         &state,
-        session_id,
-        request_id,
-        change_id,
-        document_id,
-        path,
-        expected_hash,
-        markdown,
+        save_document_draft_inner(
+            &state,
+            session_id,
+            request_id,
+            change_id,
+            document_id,
+            path,
+            expected_hash,
+            markdown,
+        ),
     )
     .await
 }
@@ -2023,7 +2047,7 @@ pub async fn publish_document_draft(
     let principal = auth.authenticated_principal().await?;
     let push_token = auth.valid_access_token().await?;
 
-    let manager = state.document_drafts.clone();
+    let manager = state.document_drafts.for_account(principal.id);
     let repository_git = state.repository_git.clone();
     let message = request.message.trim().to_owned();
     let remote_url = format!("https://github.com/{repository_full_name}.git");
@@ -2074,7 +2098,7 @@ pub async fn publish_document_draft(
             .await?;
 
         let pull_token = auth.valid_access_token().await?;
-        let manager_cleanup = state.document_drafts.clone();
+        let manager_cleanup = state.document_drafts.for_account(user_id);
         let git_pull = state.repository_git.clone();
         let remote_for_pull = format!("https://github.com/{repository_full_name}.git");
         let change_id = draft.change_id;
@@ -2346,7 +2370,7 @@ async fn load_document_workspace(
     super::workspace_activation::refresh_registered_activation(services).await?;
     let settings = services.local_settings.clone();
     let repository_git = services.repository_git.clone();
-    let document_drafts = services.document_drafts.clone();
+    let document_drafts = scoped_document_drafts(services).await?;
     run_blocking(move || {
         let workspace = settings.load_connected_document_workspace()?;
         let active = document_drafts.active_change(workspace.workspace_id)?;
@@ -3691,6 +3715,284 @@ mod tests {
             .documents
             .iter()
             .any(|document| document.path == first.document.path));
+    }
+
+    #[tokio::test]
+    async fn local_drafts_survive_offline_token_refresh_for_a_verified_account() {
+        use crate::auth::{
+            model::{
+                DeviceCodeResponse, DeviceTokenPoll, GithubUserSummary, StoredTokens, TokenGrant,
+            },
+            ports::{Clock, CredentialStore, DeviceFlowApi, NoopAuthEvents, TokioDelay},
+            service::AuthService,
+        };
+        use crate::error::AppError;
+        use secrecy::SecretString;
+
+        struct Offline;
+        #[async_trait::async_trait]
+        impl DeviceFlowApi for Offline {
+            async fn request_device_code(&self, _: &str) -> Result<DeviceCodeResponse, AppError> {
+                unreachable!()
+            }
+            async fn poll_access_token(
+                &self,
+                _: &str,
+                _: &SecretString,
+            ) -> Result<DeviceTokenPoll, AppError> {
+                unreachable!()
+            }
+            async fn refresh_access_token(
+                &self,
+                _: &str,
+                _: &SecretString,
+            ) -> Result<TokenGrant, AppError> {
+                Err(AppError::new(
+                    ErrorCode::GithubUnavailable,
+                    "fixture: offline",
+                ))
+            }
+            async fn authenticated_user(
+                &self,
+                _: &SecretString,
+            ) -> Result<GithubUserSummary, AppError> {
+                unreachable!()
+            }
+        }
+
+        struct FixtureCredentials;
+        #[async_trait::async_trait]
+        impl CredentialStore for FixtureCredentials {
+            async fn load(&self) -> Result<Option<StoredTokens>, AppError> {
+                Ok(Some(StoredTokens::new(
+                    "fixture-access",
+                    "fixture-refresh",
+                    1_001,
+                    8_200,
+                )))
+            }
+            async fn save(&self, _: &StoredTokens) -> Result<(), AppError> {
+                unreachable!()
+            }
+            async fn delete(&self) -> Result<(), AppError> {
+                Ok(())
+            }
+        }
+
+        struct FixedClock;
+        impl Clock for FixedClock {
+            fn now_unix(&self) -> i64 {
+                1_000
+            }
+        }
+
+        let mut fixture = DocumentServicesFixture::new();
+        let auth = Arc::new(AuthService::new(
+            "fixture-client",
+            Offline,
+            FixtureCredentials,
+            FixedClock,
+            TokioDelay,
+            NoopAuthEvents,
+        ));
+        Arc::get_mut(&mut fixture.services).unwrap().auth = Some(auth.clone());
+        let services = &fixture.services;
+        let generation = auth.lifecycle_generation().await.unwrap();
+        assert!(
+            auth.establish_authenticated_principal_if_current(
+                generation,
+                GithubUserSummary {
+                    id: 42,
+                    login: "alice".into(),
+                    avatar_url: String::new(),
+                }
+            )
+            .await
+        );
+        let session = Uuid::new_v4();
+        start_document_session_inner(services, session)
+            .await
+            .unwrap();
+        let file = edit_existing_document_draft_inner(
+            services,
+            EditExistingDocumentDraftRequest {
+                session_id: session,
+                request_id: Uuid::new_v4(),
+                path: "docs/guide.md".into(),
+                title: "API Guide".into(),
+            },
+            "alice",
+        )
+        .await
+        .unwrap()
+        .document;
+
+        let listed = super::with_local_draft_access(
+            services,
+            list_local_document_drafts_inner(services, session),
+        )
+        .await;
+        let recovered = super::with_local_draft_access(
+            services,
+            super::get_active_draft_recovery_inner(services, session),
+        )
+        .await;
+        let updated = format!("{}\nOffline edit.\n", file.markdown);
+        let saved = super::with_local_draft_access(
+            services,
+            save_document_draft_inner(
+                services,
+                session,
+                Uuid::new_v4(),
+                file.change_id,
+                file.document_id,
+                file.path,
+                file.content_hash,
+                updated.clone(),
+            ),
+        )
+        .await;
+        assert!(
+            listed.is_ok() && recovered.is_ok() && saved.is_ok(),
+            "offline errors: list={:?}, recovery={:?}, save={:?}",
+            listed.as_ref().err(),
+            recovered.as_ref().err(),
+            saved.as_ref().err(),
+        );
+        assert_eq!(listed.unwrap()[0].change_id, file.change_id);
+        assert_eq!(recovered.unwrap().unwrap().document.markdown, file.markdown);
+        assert_eq!(
+            super::get_active_draft_recovery_inner(services, session)
+                .await
+                .unwrap()
+                .unwrap()
+                .document
+                .markdown,
+            updated
+        );
+        assert_eq!(
+            services
+                .acquire_authenticated_command()
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::GithubUnavailable
+        );
+        crate::commands::auth::logout_github_inner(services)
+            .await
+            .unwrap();
+        let denied = super::with_local_draft_access(
+            services,
+            list_local_document_drafts_inner(services, session),
+        )
+        .await;
+        assert_eq!(
+            denied.unwrap_err().code,
+            ErrorCode::ReauthenticationRequired
+        );
+    }
+
+    #[tokio::test]
+    async fn document_commands_use_numeric_account_scope_for_draft_recovery() {
+        let mut fixture = DocumentServicesFixture::new();
+        let auth = Arc::new(crate::auth::service::AuthService::with_static_token(
+            "test-client",
+            secrecy::SecretString::from("fixture-token".to_owned()),
+        ));
+        Arc::get_mut(&mut fixture.services).unwrap().auth = Some(auth.clone());
+        let generation = auth.lifecycle_generation().await.unwrap();
+        let principal = |id, login: &str| crate::auth::model::GithubUserSummary {
+            id,
+            login: login.to_owned(),
+            avatar_url: String::new(),
+        };
+        assert!(
+            auth.establish_authenticated_principal_if_current(generation, principal(42, "alice"))
+                .await
+        );
+        let alice_session = Uuid::new_v4();
+        start_document_session_inner(&fixture.services, alice_session)
+            .await
+            .unwrap();
+        let file = edit_existing_document_draft_inner(
+            &fixture.services,
+            EditExistingDocumentDraftRequest {
+                session_id: alice_session,
+                request_id: Uuid::new_v4(),
+                path: "docs/guide.md".into(),
+                title: "API Guide".into(),
+            },
+            "alice",
+        )
+        .await
+        .unwrap()
+        .document;
+        stop_document_session_inner(&fixture.services, alice_session)
+            .await
+            .unwrap();
+
+        assert!(
+            auth.establish_authenticated_principal_if_current(generation, principal(93, "bob"))
+                .await
+        );
+        let bob_session = Uuid::new_v4();
+        let bob = start_document_session_inner(&fixture.services, bob_session)
+            .await
+            .unwrap();
+        assert_eq!(bob.branch, "main");
+        assert!(
+            list_local_document_drafts_inner(&fixture.services, bob_session)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            super::get_active_draft_recovery_inner(&fixture.services, bob_session)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(super::switch_local_document_draft_inner(
+            &fixture.services,
+            bob_session,
+            Some(file.change_id)
+        )
+        .await
+        .is_err());
+        assert!(save_document_draft_inner(
+            &fixture.services,
+            bob_session,
+            Uuid::new_v4(),
+            file.change_id,
+            file.document_id,
+            file.path.clone(),
+            file.content_hash.clone(),
+            "other account".into(),
+        )
+        .await
+        .is_err());
+        stop_document_session_inner(&fixture.services, bob_session)
+            .await
+            .unwrap();
+
+        assert!(
+            auth.establish_authenticated_principal_if_current(
+                generation,
+                principal(42, "renamed-alice")
+            )
+            .await
+        );
+        let return_session = Uuid::new_v4();
+        let returned = start_document_session_inner(&fixture.services, return_session)
+            .await
+            .unwrap();
+        assert_eq!(returned.branch, file.draft.branch);
+        let recovered = super::get_active_draft_recovery_inner(&fixture.services, return_session)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.document.change_id, file.change_id);
+        assert_eq!(recovered.document.markdown, file.markdown);
     }
 
     #[tokio::test]

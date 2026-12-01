@@ -76,7 +76,7 @@ export function CodeRepositoriesPanel({
     }) => gateway.setCodeRepositoryLocalPath(fullName, localPath),
     onSuccess: async (updated) => {
       setErrorMessage(null);
-      setFeedback(`${updated.fullName} 로컬 경로를 저장했습니다.`);
+      setFeedback(`${updated.fullName}의 폴더 위치를 저장했어요.`);
       setDraftPaths((prev) => ({
         ...prev,
         [updated.fullName]: updated.localPath ?? "",
@@ -90,7 +90,7 @@ export function CodeRepositoriesPanel({
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : "코드 저장소 로컬 경로를 저장하지 못했습니다.",
+          : "코드 저장소의 폴더 위치를 저장하지 못했어요.",
       );
     },
   });
@@ -172,7 +172,7 @@ export function CodeRepositoriesPanel({
         </StatusFeedback>
       ) : repos.length === 0 ? (
         <div className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-[var(--space-4)] text-[var(--color-text-default)]">
-          현재 문서 워크스페이스의 <code>.okf/workspace.yml</code>에 선언된 코드 저장소가 없습니다.
+          이 워크스페이스에 연결된 코드 저장소가 없어요.
         </div>
       ) : (
         <ul className="m-0 grid list-none gap-[var(--space-4)] p-0">

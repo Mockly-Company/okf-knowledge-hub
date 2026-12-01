@@ -103,7 +103,7 @@ describe("DocumentDraftEditor", () => {
     expect(screen.getByRole("button", { name: "발행하기" })).toBeDisabled();
     expect(change).not.toHaveBeenCalled();
     await user.type(screen.getByRole("textbox", { name: /변경 설명/ }), "작성 내용 설명");
-    await user.click(screen.getByRole("button", { name: "작성으로 돌아가기" }));
+    await user.click(screen.getByRole("button", { name: "취소" }));
     await user.click(screen.getByRole("button", { name: "발행" }));
     expect(screen.getByRole("textbox", { name: /변경 설명/ })).toHaveValue("작성 내용 설명");
   });

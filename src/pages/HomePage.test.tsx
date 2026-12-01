@@ -191,11 +191,7 @@ describe("HomePage (내 대시보드)", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "내 대시보드" }),
     ).toBeInTheDocument();
-    expect(
-      await screen.findByText(
-        "안녕하세요, @YoonDongGeun님 · 연결된 모든 프로젝트의 내 작업과 바뀐 기획을 모았습니다",
-      ),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/안녕하세요/)).not.toBeInTheDocument();
 
     const summary = await screen.findByRole("region", { name: "대시보드 요약" });
     expect(within(summary).getByText("새로 배정된 할 일").parentElement).toHaveTextContent("1건");
@@ -447,7 +443,7 @@ describe("HomePage (내 대시보드)", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "내 작업" }),
     ).toBeInTheDocument();
-    expect(await screen.findByText("안녕하세요, @hyeeun님")).toBeInTheDocument();
+    expect(screen.queryByText(/안녕하세요/)).not.toBeInTheDocument();
   });
 
   it("renders PersonalDashboardView safely outside a Router without crashing on navigation clicks", async () => {

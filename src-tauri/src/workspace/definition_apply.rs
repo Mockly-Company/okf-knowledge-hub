@@ -46,6 +46,10 @@ pub enum SaveOutcome {
         request_id: Uuid,
         error: Option<AppError>,
     },
+    RetryableNotStarted {
+        request_id: Uuid,
+        message: String,
+    },
     Conflict {
         request_id: Uuid,
         message: String,
@@ -168,7 +172,7 @@ pub(crate) async fn apply(
     }
     .await;
     if let Err(error) = preflight {
-        return failed(context, authority, request, error);
+        return failed(context, authority, request, error, false);
     }
     let write = PreparedWrite {
         source: binding.source.clone(),
@@ -178,8 +182,13 @@ pub(crate) async fn apply(
         digest: binding.digest.clone(),
         request_id: request,
     };
+    let mut mutation_started = false;
     match conditional_commit_checked(context.github, &write, true, || {
-        context.edits.check_reserved(preview, authority, request)
+        context.edits.check_reserved(preview, authority, request)?;
+        // After this callback the mutation may reach GitHub. An error alone
+        // cannot prove it was never sent, even if it looks transient.
+        mutation_started = true;
+        Ok(())
     })
     .await
     {
@@ -218,7 +227,7 @@ pub(crate) async fn apply(
                 error: Some(error),
             })
         }
-        Err(error) => failed(context, authority, request, error),
+        Err(error) => failed(context, authority, request, error, mutation_started),
     }
 }
 pub(crate) async fn resolve(
@@ -255,6 +264,10 @@ fn split_name(name: &str) -> Result<(&str, &str), AppError> {
 }
 fn failure_outcome(request: Uuid, kind: &str, message: String) -> SaveOutcome {
     match kind {
+        "retryable_not_started" => SaveOutcome::RetryableNotStarted {
+            request_id: request,
+            message: "아직 저장되지 않았어요. 잠시 후 다시 시도해 주세요.".into(),
+        },
         "conflict" => SaveOutcome::Conflict {
             request_id: request,
             message,
@@ -274,6 +287,7 @@ fn failed(
     authority: RegistrationAuthority,
     request: Uuid,
     error: AppError,
+    mutation_started: bool,
 ) -> Result<SaveOutcome, AppError> {
     let kind = match error.code {
         ErrorCode::WorkspaceChangedSincePreview => "conflict",
@@ -281,6 +295,11 @@ fn failed(
         | ErrorCode::AuthenticationDenied
         | ErrorCode::AuthenticationExpired
         | ErrorCode::ReauthenticationRequired => "denied",
+        ErrorCode::GithubNetworkError | ErrorCode::GithubUnavailable
+            if !mutation_started && transient_github_read(&error) =>
+        {
+            "retryable_not_started"
+        }
         _ => "failed",
     };
     let recorded = context.journal.finish(
@@ -294,6 +313,27 @@ fn failed(
     context.edits.release_request(authority, request)?;
     recorded?;
     Ok(failure_outcome(request, kind, error.message))
+}
+
+fn transient_github_read(error: &AppError) -> bool {
+    error.code == ErrorCode::GithubNetworkError
+        || error
+            .details
+            .get("transportFailure")
+            .is_some_and(|flag| flag == "true")
+        || error
+            .details
+            .get("httpStatus")
+            .and_then(|status| status.parse::<u16>().ok())
+            .is_some_and(|status| {
+                status == 429
+                    || (500..600).contains(&status)
+                    || (status == 403
+                        && error
+                            .details
+                            .get("reason")
+                            .is_some_and(|reason| reason == "rate_limited"))
+            })
 }
 async fn verify_payload(
     context: &SaveContext<'_>,
@@ -812,6 +852,86 @@ mod tests {
         ));
         assert!(requests.lock().unwrap().is_empty());
         assert!(registry.snapshot().unwrap().registrations.is_empty());
+    }
+    #[tokio::test]
+    async fn transient_reads_before_commit_are_retryable_but_the_original_request_cannot_write() {
+        for replies in [
+            vec![("/repos/team/source", 503, json!({"message":"unavailable"}))],
+            vec![
+                ("/repos/team/source", 200, repo()),
+                ("/graphql", 503, json!({"message":"unavailable"})),
+            ],
+        ] {
+            let (edits, preview, _) = prepared();
+            let request = Uuid::new_v4();
+            let (github, requests) = fixture_http(replies);
+            let root = tempfile::tempdir().unwrap();
+            let journal = SaveJournal {
+                path: root.path().join("journal.sqlite3"),
+            };
+            let registry = WorkspaceRegistry::new(Arc::new(Store::default()));
+            let context = SaveContext {
+                github: &github,
+                edits: &edits,
+                journal: &journal,
+                registry: &registry,
+            };
+            let result = apply(&context, AUTH, preview.preview_id, request, true)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(result).unwrap()["status"],
+                "retryable_not_started"
+            );
+            let count = requests.lock().unwrap().len();
+            assert!(count > 0);
+            assert!(requests.lock().unwrap().iter().all(|(_, body)| {
+                !body
+                    .as_ref()
+                    .and_then(|body| body["query"].as_str())
+                    .is_some_and(|query| query.starts_with("mutation"))
+            }));
+            let replayed = apply(&context, AUTH, preview.preview_id, request, true)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(replayed).unwrap()["status"],
+                "retryable_not_started"
+            );
+            assert_eq!(requests.lock().unwrap().len(), count);
+            assert!(journal.pending(AUTH.account_id).unwrap().is_empty());
+        }
+    }
+    #[tokio::test]
+    async fn nontransient_prewrite_failures_do_not_enable_retry() {
+        for (status, body, expected) in [
+            (400, json!({"message":"request rejected"}), "failed"),
+            (403, json!({"message":"request rejected"}), "denied"),
+            (200, json!({"errors":[{"message":"network"}]}), "failed"),
+        ] {
+            let (edits, preview, _) = prepared();
+            let request = Uuid::new_v4();
+            let (github, requests) = fixture_http(vec![
+                ("/repos/team/source", 200, repo()),
+                ("/graphql", status, body),
+            ]);
+            let root = tempfile::tempdir().unwrap();
+            let journal = SaveJournal {
+                path: root.path().join("journal.sqlite3"),
+            };
+            let registry = WorkspaceRegistry::new(Arc::new(Store::default()));
+            let context = SaveContext {
+                github: &github,
+                edits: &edits,
+                journal: &journal,
+                registry: &registry,
+            };
+            let result = apply(&context, AUTH, preview.preview_id, request, true)
+                .await
+                .unwrap();
+            assert_eq!(serde_json::to_value(result).unwrap()["status"], expected);
+            assert_eq!(requests.lock().unwrap().len(), 2);
+        }
     }
     #[tokio::test]
     async fn lost_response_recovers_by_marker_and_payload_without_another_mutation() {

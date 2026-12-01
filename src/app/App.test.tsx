@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeAiGateway } from "@/test/FakeAiGateway";
@@ -41,6 +41,138 @@ afterEach(() => {
 });
 
 describe("App", () => {
+  it("hides Settings and its open dialog on expiry, then returns to Settings", async () => {
+    const gateway = FakeWorkspaceConnectionGateway.connected();
+    const user = userEvent.setup();
+    window.location.hash = "#/settings";
+    render(<App workspaceGateway={gateway} documentsGateway={new FakeDocumentsGateway()} docsRepositoryGateway={new FakeDocsRepositoryGateway()} projectBoardGateway={new FakeProjectBoardGateway()} preferencesRepository={new FakePreferencesRepository()} />);
+    await user.click(await screen.findByRole("button", { name: "외부 연결" }));
+    await user.click(await screen.findByRole("button", { name: "로그아웃" }));
+    expect(screen.getByRole("alertdialog")).toBeVisible();
+    const previousRoute = window.location.hash;
+
+    await act(async () => gateway.emitAuth({ status: "reauthentication_required", requestId: "expired" }));
+    const login = await screen.findByRole("button", { name: "다시 로그인" });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "주 메뉴" })).not.toBeInTheDocument();
+    await user.click(login);
+    await screen.findByRole("button", { name: "GitHub 인증 페이지 열기" });
+    await act(async () => gateway.approveAuthentication());
+    expect(window.location.hash).toBe(previousRoute);
+    await user.keyboard("{Escape}");
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeVisible();
+  });
+
+  it("returns to an open document draft with its unsaved text after reauthentication", async () => {
+    const gateway = FakeWorkspaceConnectionGateway.connected();
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{ id: "docs:guide", title: "Guide workspace", project: null, docsRepository: { repositoryId: "R_GUIDE", fullName: "okf/example-knowledge" } }];
+    docs.activeWorkspaceId = "docs:guide";
+    window.location.hash = "#/documents";
+    const user = userEvent.setup();
+    render(<App workspaceGateway={gateway} documentsGateway={new FakeDocumentsGateway()} docsRepositoryGateway={docs} projectBoardGateway={new FakeProjectBoardGateway()} preferencesRepository={new FakePreferencesRepository()} />);
+
+    await user.click(await screen.findByRole("button", { name: "편집" }));
+    await user.click(await screen.findByRole("tab", { name: "Markdown 원문" }));
+    const editor = await screen.findByRole("textbox", { name: "Markdown 원문" });
+    await act(async () => {
+      fireEvent.change(editor, { target: { value: "# Unsaved reauthentication draft" } });
+      gateway.emitAuth({ status: "reauthentication_required", requestId: "expired" });
+    });
+    expect(screen.queryByRole("textbox", { name: "Markdown 원문" })).not.toBeInTheDocument();
+
+    await user.click(await screen.findByRole("button", { name: "다시 로그인" }));
+    await screen.findByRole("button", { name: "GitHub 인증 페이지 열기" });
+    await act(async () => gateway.approveAuthentication());
+    expect(await screen.findByRole("textbox", { name: "Markdown 원문" })).toHaveValue("# Unsaved reauthentication draft");
+    expect(window.location.hash).toBe("#/documents");
+  });
+
+  it("reads the same historical document again after signing back in", async () => {
+    const gateway = FakeWorkspaceConnectionGateway.connected();
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{ id: "docs:guide", title: "Guide workspace", project: null, docsRepository: { repositoryId: "R_GUIDE", fullName: "okf/example-knowledge" } }];
+    docs.activeWorkspaceId = "docs:guide";
+    const files = new FakeDocumentsGateway();
+    const firstPageCursor = { beforeCommitOid: "ffffffffff", trackedPath: "docs/guide.md" };
+    const issuedSessions = new Set<string>();
+    let originalSession: string | undefined;
+    vi.spyOn(files, "listDocumentHistory").mockImplementation(async (sessionId, _path, cursor) => {
+      originalSession ??= sessionId;
+      if (sessionId !== originalSession && cursor === null) {
+        return { items: [], nextCursor: firstPageCursor };
+      }
+      issuedSessions.add(sessionId);
+      return {
+        items: [{ commitOid: "aabbccddeeff", shortOid: "aabbccd", pathAtCommit: "docs/renamed-guide.md", authorName: "Kim", authoredAtUnix: 1_721_000_000, message: "이전 이름" }],
+        nextCursor: null,
+      };
+    });
+    const readVersion = files.readDocumentVersion.bind(files);
+    vi.spyOn(files, "readDocumentVersion").mockImplementation(async (...args) => {
+      if (!issuedSessions.has(args[0])) throw new Error("version not issued for this session");
+      return readVersion(...args);
+    });
+    const startSession = files.startSession.bind(files);
+    vi.spyOn(files, "startSession").mockImplementation(async (sessionId) => {
+      const snapshot = await startSession(sessionId);
+      if (originalSession !== undefined) {
+        files.emit({ type: "tree_changed", sessionId, revision: snapshot.revision + 1, catalog: snapshot.catalog });
+      }
+      return snapshot;
+    });
+    window.location.hash = "#/documents";
+    const user = userEvent.setup();
+    render(<App workspaceGateway={gateway} documentsGateway={files} docsRepositoryGateway={docs} projectBoardGateway={new FakeProjectBoardGateway()} preferencesRepository={new FakePreferencesRepository()} />);
+    await screen.findByRole("region", { name: "Guide" });
+    await user.click(screen.getByRole("tab", { name: "History" }));
+    await user.click(await screen.findByRole("button", { name: /이전 이름/ }));
+    expect(await screen.findByText("커밋 · aabbccd")).toBeVisible();
+    await act(async () => gateway.emitAuth({ status: "reauthentication_required", requestId: "expired" }));
+    expect(screen.queryByText("커밋 · aabbccd")).not.toBeVisible();
+    await user.click(await screen.findByRole("button", { name: "다시 로그인" }));
+    await screen.findByRole("button", { name: "GitHub 인증 페이지 열기" });
+    await act(async () => gateway.approveAuthentication());
+    expect(await screen.findByText("커밋 · aabbccd")).toBeVisible();
+    expect(files.calls.filter(call => call.method === "readDocumentVersion")).toHaveLength(2);
+  });
+
+  it("requests the new account's recovery and restores the first account's draft when it returns", async () => {
+    const gateway = FakeWorkspaceConnectionGateway.connected();
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{ id: "docs:guide", title: "Guide workspace", project: null, docsRepository: { repositoryId: "R_GUIDE", fullName: "okf/example-knowledge" } }];
+    docs.activeWorkspaceId = "docs:guide";
+    const files = new FakeDocumentsGateway();
+    window.location.hash = "#/documents";
+    const user = userEvent.setup();
+    render(<App workspaceGateway={gateway} documentsGateway={files} docsRepositoryGateway={docs} projectBoardGateway={new FakeProjectBoardGateway()} preferencesRepository={new FakePreferencesRepository()} />);
+    await user.click(await screen.findByRole("button", { name: "편집" }));
+    await user.click(await screen.findByRole("tab", { name: "Markdown 원문" }));
+    await screen.findByRole("textbox", { name: "Markdown 원문" });
+    const recoveryRequest = files.calls.find((call) => call.method === "editExistingDocumentDraft")!.args[0] as Parameters<typeof files.editExistingDocumentDraft>[0];
+    const { document } = await files.editExistingDocumentDraft(recoveryRequest);
+    const aliceRecovery = { document: { ...document, markdown: "# First account's draft" }, hasUnsavedRecovery: true, conflict: null };
+    const previousRecoveryCalls = files.calls.filter((call) => call.method === "getActiveDraftRecovery").length;
+    await act(async () => gateway.emitAuth({ status: "reauthentication_required", requestId: "expired" }));
+    await user.click(await screen.findByRole("button", { name: "다시 로그인" }));
+    await screen.findByRole("button", { name: "GitHub 인증 페이지 열기" });
+    const requestId = gateway.calls.find(call => call.method === "beginGithubAuth")!.args[0] as string;
+    files.activeRecovery = null;
+    await act(async () => gateway.emitAuth({ status: "authenticated", requestId, user: {
+      id: 99, login: "other-account", avatarUrl: "https://example.test/avatar.png",
+    } }));
+    await screen.findByText("@other-account");
+    await waitFor(() => expect(files.calls.filter((call) => call.method === "getActiveDraftRecovery")).toHaveLength(previousRecoveryCalls + 1));
+    expect(screen.queryByRole("textbox", { name: "Markdown 원문" })).not.toBeInTheDocument();
+
+    await act(async () => gateway.emitAuth({ status: "reauthentication_required", requestId: "expired-again" }));
+    await user.click(await screen.findByRole("button", { name: "다시 로그인" }));
+    await screen.findByRole("button", { name: "GitHub 인증 페이지 열기" });
+    files.activeRecovery = aliceRecovery;
+    await act(async () => gateway.approveAuthentication());
+    await user.click(await screen.findByRole("tab", { name: "Markdown 원문" }));
+    expect(await screen.findByRole("textbox", { name: "Markdown 원문" })).toHaveValue("# First account's draft");
+  });
   it("keeps routing alive and replaces the displayed account after signing in as another user", async () => {
     const gateway = FakeWorkspaceConnectionGateway.connected();
     const user = userEvent.setup();
@@ -97,7 +229,7 @@ describe("App", () => {
       screen.getByRole("button", { name: "GitHub로 로그인" }),
     ).toBeVisible();
     expect(
-      screen.queryByRole("link", { name: "Settings에서 로그인" }),
+      screen.queryByRole("link", { name: "설정에서 로그인" }),
     ).toBeNull();
     expect(
       screen.queryByRole("button", { name: "워크스페이스 연결" }),
@@ -133,10 +265,9 @@ describe("App", () => {
     expect(
       screen.queryByRole("heading", { name: "GitHub에 연결" }),
     ).not.toBeInTheDocument();
-    // 로그아웃해도 셸이 유지되므로 문서 세션은 정리되지 않는다.
-    expect(
-      documentsGateway.calls.filter((call) => call.method === "stopSession"),
-    ).toHaveLength(0);
+    // 연결 설정은 유지하지만, 이전 계정이 열어 둔 문서 세션은 정리한다.
+    const signedInSession = documentsGateway.calls.find(call => call.method === "startSession")?.args[0];
+    expect(documentsGateway.calls).toContainEqual({ method: "stopSession", args: [signedInSession] });
     expect(documentsGateway.listenerCount()).toBe(1);
     expect(workspaceGateway.currentWorkspace?.status).toBe("connected");
   });
@@ -226,7 +357,7 @@ describe("App", () => {
     await user.click(screen.getByRole("tab", { name: "History" }));
     await user.click(await screen.findByRole("button", { name: /Add portal flow/ }));
     expect(await screen.findByText("Historical API")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "현재 문서로 돌아가기" }));
+    await user.click(screen.getByRole("button", { name: "현재 문서 보기" }));
     expect(await screen.findByText("Mermaid rendered")).toBeVisible();
 
     const sessionId = documentsGateway.calls.find(
@@ -308,7 +439,7 @@ describe("App", () => {
       expect(switcher).toHaveTextContent("문서 · Mockly-Company/Mockly");
     });
     expect(
-      await screen.findByText("선택된 Project · Mockly Board"),
+      await screen.findByText("선택한 프로젝트 · Mockly Board"),
     ).toBeVisible();
     expect(screen.getByText("Mockly-Company #1")).toBeVisible();
 
@@ -411,7 +542,7 @@ describe("App", () => {
       name: "현재 작업 공간",
     });
     await waitFor(() =>
-      expect(within(contextBar).getByText("선택된 Project · Beta Project")).toBeInTheDocument(),
+      expect(within(contextBar).getByText("선택한 프로젝트 · Beta Project")).toBeInTheDocument(),
     );
     expect(
       within(contextBar).getByText("문서 저장소 · Mockly-Company/beta-docs"),
@@ -430,7 +561,7 @@ describe("App", () => {
       await screen.findByRole("menuitemradio", { name: /Alpha Project/ }),
     );
     await waitFor(() =>
-      expect(within(contextBar).getByText("선택된 Project · Alpha Project")).toBeInTheDocument(),
+      expect(within(contextBar).getByText("선택한 프로젝트 · Alpha Project")).toBeInTheDocument(),
     );
     expect(
       await screen.findByRole("tab", { name: /Antigravity/ }),
@@ -469,14 +600,14 @@ describe("App", () => {
     );
 
     const dashboardLink = await screen.findByRole("link", {
-      name: /내 대시보드/,
+      name: /Dashboard/,
     });
     await waitFor(() =>
       expect(dashboardLink).toHaveAttribute("aria-current", "page"),
     );
   });
 
-  it("renders shared not-found screen with 홈으로 돌아가기 for unmatched hash routes instead of a blank white screen", async () => {
+  it("renders shared not-found screen with 홈으로 이동 for unmatched hash routes instead of a blank white screen", async () => {
     const docsRepoGateway = new FakeDocsRepositoryGateway();
     await docsRepoGateway.createProjectWorkspace(
       {
@@ -506,7 +637,7 @@ describe("App", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "요청한 화면을 찾을 수 없습니다" }),
     ).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "홈으로 돌아가기" }));
+    await user.click(screen.getByRole("button", { name: "홈으로 이동" }));
     expect(
       await screen.findByRole("heading", { level: 1, name: "내 대시보드" }),
     ).toBeVisible();
@@ -578,7 +709,7 @@ describe("App", () => {
     expect(screen.queryByRole("heading", { name: "요청한 화면을 찾을 수 없습니다" })).toBeNull();
   });
 
-  it("catches route render errors via AppErrorBoundary and recovers cleanly on 홈으로 돌아가기", async () => {
+  it("catches route render errors via AppErrorBoundary and recovers cleanly on 홈으로 이동", async () => {
     const docsRepoGateway = new FakeDocsRepositoryGateway();
     await docsRepoGateway.createProjectWorkspace(
       {
@@ -627,7 +758,7 @@ describe("App", () => {
         }),
       ).toBeVisible();
       shouldCrash = false;
-      await user.click(screen.getByRole("button", { name: "홈으로 돌아가기" }));
+      await user.click(screen.getByRole("button", { name: "홈으로 이동" }));
       expect(
         await screen.findByRole("heading", { level: 1, name: "내 대시보드" }),
       ).toBeVisible();

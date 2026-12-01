@@ -1,9 +1,10 @@
-import { Suspense, lazy, useEffect, useState, useRef } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState, useRef } from "react";
 import { createHashRouter, RouterProvider, useRouteError } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createQueryClient } from "@/infrastructure/query/queryClient";
 import type { DocumentsGateway } from "@/features/documents/DocumentsGateway";
 import type { AiGateway } from "@/features/ai/AiGateway";
+import { setTerminalAccount } from "@/features/ai/TerminalSessionStore";
 import { PreferencesProvider } from "@/features/preferences/PreferencesProvider";
 import type { PreferencesRepository } from "@/features/preferences/PreferencesRepository";
 import { ActiveProjectProvider } from "@/features/active-project/ActiveProjectProvider";
@@ -77,6 +78,7 @@ export function App({
     () => docsRepositoryGateway ?? new TauriDocsRepositoryGateway(),
   );
   const [ai] = useState(() => aiGateway ?? new TauriAiGateway());
+  const scopeTerminals = useCallback((accountId: number) => setTerminalAccount(ai, accountId), [ai]);
   const [personalDashboard] = useState(
     () => personalDashboardGateway ?? createPersonalDashboardGateway(),
   );
@@ -98,7 +100,7 @@ export function App({
     >
       <QueryClientProvider client={queryClient}>
         <PreferencesProvider repository={repository}>
-          <WorkspaceConnectionProvider gateway={workspace}>
+          <WorkspaceConnectionProvider gateway={workspace} onAuthenticated={scopeTerminals}>
             <ActiveProjectProvider
               projectGateway={projectBoard}
               docsRepositoryGateway={docsRepo}

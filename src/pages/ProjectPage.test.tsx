@@ -239,7 +239,7 @@ describe("ProjectPage", () => {
 
     expect(
       await screen.findByText(
-        "아직 등록된 백로그가 없습니다. AI 화면에서 구현하고 싶은 아이디어를 이야기하면 PRD·화면명세서와 담당자별 백로그가 자동으로 준비됩니다.",
+        "등록된 작업이 없어요. AI에서 아이디어를 입력해 작업을 만들 수 있어요.",
       ),
     ).toBeInTheDocument();
     expect(
@@ -308,7 +308,7 @@ describe("ProjectPage", () => {
 
     expect(
       await screen.findByText(
-        "3개 항목은 레이어·상태를 판별할 수 없어 제외됐습니다. Project의 영역 값과 상태 값을 확인해 주세요.",
+        "3개 항목은 레이어·상태를 판별할 수 없어 제외됐습니다. 보드의 영역과 상태를 확인해 주세요.",
       ),
     ).toBeInTheDocument();
   });
@@ -1331,7 +1331,7 @@ describe("ProjectPage project switching", () => {
       name: "현재 작업 공간",
     });
     await waitFor(() =>
-      expect(within(contextBar).getByText("선택된 Project · Alpha")).toBeInTheDocument(),
+      expect(within(contextBar).getByText("선택한 프로젝트 · Alpha")).toBeInTheDocument(),
     );
     expect(
       within(contextBar).getByText("문서 저장소 · Mockly-Company/alpha-docs"),
@@ -1347,7 +1347,7 @@ describe("ProjectPage project switching", () => {
     // Beta로 전환하면 보기 방식(계층별)과 레이어 필터(전체)가 초기화되어 Beta의 백엔드 이슈가 즉시 보인다
     await user.click(screen.getByRole("button", { name: "switch-to-beta" }));
     await waitFor(() =>
-      expect(within(contextBar).getByText("선택된 Project · Beta")).toBeInTheDocument(),
+      expect(within(contextBar).getByText("선택한 프로젝트 · Beta")).toBeInTheDocument(),
     );
     expect(
       within(contextBar).getByText("문서 저장소 · Mockly-Company/beta-docs"),
@@ -1394,7 +1394,7 @@ describe("ProjectPage project switching", () => {
 
     expect(
       await screen.findByText(
-        "아직 연결된 워크스페이스가 없습니다. 먼저 워크스페이스를 시작해 GitHub Project 보드를 연결하세요.",
+        "연결된 워크스페이스가 없어요. 멤버와 작업을 보려면 워크스페이스를 연결하세요.",
       ),
     ).toBeVisible();
     expect(
@@ -1878,7 +1878,7 @@ describe("ProjectPage project switching", () => {
       ).toBeNull();
     });
     expect(
-      await screen.findByText("담당 설정을 저장했습니다."),
+      await screen.findByText("담당 설정을 저장했어요."),
     ).toBeVisible();
     expect(writableGateway.calls).toContainEqual({
       method: "saveWorkspaceTeamAssignees",

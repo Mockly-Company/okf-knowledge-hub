@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGateway";
@@ -36,6 +36,20 @@ function renderProvider(gateway: FakeWorkspaceConnectionGateway) {
 }
 
 describe("WorkspaceConnectionProvider", () => {
+  it("unlocks a waiting window only when another window's login is confirmed by the backend", async () => {
+    const gateway = FakeWorkspaceConnectionGateway.connected();
+    renderProvider(gateway);
+    await screen.findByText("authenticated:hyeeun");
+    gateway.authState = { status: "reauthentication_required" };
+    await act(async () => gateway.emitAuth({ status: "reauthentication_required", requestId: "expired" }));
+    const user = { id: 7, login: "hyeeun", avatarUrl: "https://example.test/avatar.png" };
+    const event = { status: "authenticated" as const, requestId: "other-window", user };
+    await act(async () => gateway.emitAuth(event));
+    expect(screen.getByText("reauthentication_required")).toBeVisible();
+    gateway.authState = { status: "authenticated", user };
+    await act(async () => gateway.emitAuth(event));
+    expect(await screen.findByText("authenticated:hyeeun")).toBeVisible();
+  });
   it("loads the GitHub account once and offers only the account", async () => {
     const gateway = FakeWorkspaceConnectionGateway.connected();
     renderProvider(gateway);

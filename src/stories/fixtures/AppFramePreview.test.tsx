@@ -85,7 +85,7 @@ describe("Storybook app frame", () => {
     await user.click(nav.getByRole("button", { name: "Home" }));
     expect(await screen.findByRole("heading", { name: "내 작업" })).toBeVisible();
     expect(screen.getByRole("button", { name: "사이드바 펼치기" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "홈으로 돌아가기" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "홈으로 이동" })).not.toBeInTheDocument();
   });
   it("preserves edited Markdown when navigating away and returning", async () => {
     const user = userEvent.setup(); show();

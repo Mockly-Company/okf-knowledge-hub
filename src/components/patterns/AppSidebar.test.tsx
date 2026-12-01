@@ -74,7 +74,7 @@ describe("AppSidebar", () => {
 
     expect(await screen.findByText("GitHub 재로그인 필요")).toBeInTheDocument();
     expect(screen.queryByText("Mockly")).toBeNull();
-    expect(screen.getByText("Settings에서 연결")).toBeInTheDocument();
+    expect(screen.getByText("설정에서 연결")).toBeInTheDocument();
   });
 
   it("keeps the sidebar account area neutral while reauthentication is required", async () => {
@@ -83,7 +83,7 @@ describe("AppSidebar", () => {
     const view = renderSidebar(gateway);
 
     expect(await screen.findByText("GitHub 재로그인 필요")).toBeVisible();
-    expect(screen.getByText("Settings에서 연결")).toBeVisible();
+    expect(screen.getByText("설정에서 연결")).toBeVisible();
     expect(view.container.querySelector(".app-sidebar__user")).not.toHaveClass(
       "app-sidebar__user--reauthentication-required",
     );
@@ -315,7 +315,7 @@ describe("AppSidebar workspace switcher", () => {
     expect(switcher).toHaveAccessibleName(
       "워크스페이스 전환, 현재 Mockly Board (문서 · Mockly-Company/Mockly)",
     );
-    expect(screen.getByText("선택된 Project")).toBeInTheDocument();
+    expect(screen.getByText("선택한 프로젝트")).toBeInTheDocument();
     expect(switcher).toHaveTextContent("Mockly Board");
     expect(switcher).toHaveTextContent("문서 · Mockly-Company/Mockly");
     expect(switcher.textContent).not.toContain("└");
@@ -553,7 +553,7 @@ describe("AppSidebar workspace switcher", () => {
     );
   });
 
-  it("pins 내 대시보드 above the workspace switcher with an unread NEW count badge", async () => {
+  it("pins Dashboard above the workspace switcher with an unread NEW count badge", async () => {
     const dashboardGateway = new FakePersonalDashboardGateway({
       viewerLogin: "hyeeun",
       tasks: [
@@ -623,19 +623,19 @@ describe("AppSidebar workspace switcher", () => {
     );
 
     const dashboardLink = await screen.findByRole("link", {
-      name: /^내 대시보드/,
+      name: /^Dashboard/,
     });
     expect(dashboardLink).toHaveAttribute("href", "/home");
     expect(dashboardLink).toHaveAttribute("aria-current", "page");
     await waitFor(() => {
       expect(within(dashboardLink).getByText("2")).toBeVisible();
-      expect(dashboardLink).toHaveAccessibleName("내 대시보드, 새 알림 2개");
+      expect(dashboardLink).toHaveAccessibleName("Dashboard, 새 알림 2개");
     });
 
     const switcher = await screen.findByRole("button", {
       name: /^워크스페이스 전환/,
     });
-    // `내 대시보드` 링크가 DOM 상에서 워크스페이스 전환기보다 먼저 위치해야 한다
+    // `Dashboard` 링크가 DOM 상에서 워크스페이스 전환기보다 먼저 위치해야 한다
     expect(
       dashboardLink.compareDocumentPosition(switcher) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -694,11 +694,11 @@ describe("AppSidebar workspace switcher", () => {
     );
 
     const dashboardLink = await screen.findByRole("link", {
-      name: /^내 대시보드/,
+      name: /^Dashboard/,
     });
     await waitFor(() => {
       expect(within(dashboardLink).getByText("99+")).toBeVisible();
-      expect(dashboardLink).toHaveAccessibleName("내 대시보드, 새 알림 99개 이상");
+      expect(dashboardLink).toHaveAccessibleName("Dashboard, 새 알림 99개 이상");
     });
   });
 

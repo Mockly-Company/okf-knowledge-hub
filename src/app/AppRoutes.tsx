@@ -1,5 +1,5 @@
-import { Suspense, lazy } from "react";
-import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Suspense, lazy, type PropsWithChildren } from "react";
+import { Navigate, Route, Routes, useLocation, useNavigate, useOutletContext } from "react-router-dom";
 import { AppFallbackScreen } from "@/components/patterns/AppFallbackScreen";
 import { AppShell } from "@/components/patterns/AppShell";
 import { DocumentsPage } from "@/pages/DocumentsPage";
@@ -20,16 +20,16 @@ import {
   type ProjectRepositoryGateway,
 } from "@/features/docs-repository/ProjectDocsRepository";
 import type { DocsRepositoryGateway } from "@/features/docs-repository/DocsRepositoryGateway";
-import { useDocsRepositorySync } from "@/features/docs-repository/useDocsRepositorySync";
+import { DocsSyncRetryContext, useDocsRepositorySync } from "@/features/docs-repository/useDocsRepositorySync";
 import type { DocumentsGateway } from "@/features/documents/DocumentsGateway";
 import type { AiGateway } from "@/features/ai/AiGateway";
 import type { ProjectBoardGateway } from "@/features/project-board/ProjectBoardGateway";
 import { TauriAiGateway } from "@/infrastructure/ai/TauriAiGateway";
 import { TauriProjectBoardGateway } from "@/infrastructure/project-board/TauriProjectBoardGateway";
 
-function DocsRepositorySync({ gateway }: { gateway: DocsRepositoryGateway }) {
-  useDocsRepositorySync(gateway);
-  return null;
+function DocsRepositorySync({ gateway, children }: PropsWithChildren<{ gateway: DocsRepositoryGateway }>) {
+  const retry = useDocsRepositorySync(gateway);
+  return <DocsSyncRetryContext.Provider value={retry}>{children}</DocsSyncRetryContext.Provider>;
 }
 
 function ConnectedAppShell({
@@ -43,15 +43,17 @@ function ConnectedAppShell({
   repositoryGateway: ProjectRepositoryGateway;
   aiGateway: AiGateway;
 }) {
+  const suppressDraftRecovery = useOutletContext<boolean | undefined>();
   return (
-    <DocumentsProvider gateway={documentsGateway}>
+    <DocumentsProvider gateway={documentsGateway} suppressDraftRecovery={suppressDraftRecovery}>
       <DocumentsFollowActiveProject />
-      <DocsRepositorySync gateway={docsRepositoryGateway} />
-      <AppShell
-        docsRepositoryGateway={docsRepositoryGateway}
-        repositoryGateway={repositoryGateway}
-        aiGateway={aiGateway}
-      />
+      <DocsRepositorySync gateway={docsRepositoryGateway}>
+        <AppShell
+          docsRepositoryGateway={docsRepositoryGateway}
+          repositoryGateway={repositoryGateway}
+          aiGateway={aiGateway}
+        />
+      </DocsRepositorySync>
     </DocumentsProvider>
   );
 }

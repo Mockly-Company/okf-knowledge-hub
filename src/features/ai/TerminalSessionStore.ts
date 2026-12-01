@@ -381,15 +381,34 @@ class WorkspaceTerminalRegistry {
   }
 }
 
-const registries = new WeakMap<AiGateway, WorkspaceTerminalRegistry>();
+const registries = new WeakMap<AiGateway, {
+  current: WorkspaceTerminalRegistry;
+  accountId: number | null;
+  byAccount: Map<number, WorkspaceTerminalRegistry>;
+}>();
+
+function registryState(gateway: AiGateway) {
+  let state = registries.get(gateway);
+  if (!state) {
+    state = { current: new WorkspaceTerminalRegistry(gateway), accountId: null, byAccount: new Map() };
+    registries.set(gateway, state);
+  }
+  return state;
+}
 
 function registryFor(gateway: AiGateway): WorkspaceTerminalRegistry {
-  let registry = registries.get(gateway);
-  if (!registry) {
-    registry = new WorkspaceTerminalRegistry(gateway);
-    registries.set(gateway, registry);
-  }
-  return registry;
+  return registryState(gateway).current;
+}
+
+/** Keep a running terminal and its output with the account that last owned it. */
+export function setTerminalAccount(gateway: AiGateway, accountId: number): void {
+  const state = registryState(gateway);
+  if (state.accountId === accountId) return;
+  const ownerRegistry = state.byAccount.get(accountId) ??
+    (state.accountId === null ? state.current : new WorkspaceTerminalRegistry(gateway));
+  state.byAccount.set(accountId, ownerRegistry);
+  state.accountId = accountId;
+  state.current = ownerRegistry;
 }
 
 /** 게이트웨이·워크스페이스 스코프당 저장소 하나. 화면을 오가도 같은 세션을 본다. */

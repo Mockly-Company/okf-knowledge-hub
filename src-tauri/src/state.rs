@@ -816,10 +816,31 @@ impl AppServices {
     pub(crate) async fn acquire_authenticated_command(
         &self,
     ) -> Result<OwnedRwLockReadGuard<()>, crate::error::AppError> {
-        let lease = self.authenticated_commands.read().await;
-        let auth = self.auth.clone().ok_or_else(authentication_required)?;
+        let (lease, auth) = self.acquire_stable_account_command().await?;
         auth.valid_access_token().await?;
         Ok(lease)
+    }
+
+    pub(crate) async fn acquire_local_document_command(
+        &self,
+    ) -> Result<OwnedRwLockReadGuard<()>, crate::error::AppError> {
+        let (lease, auth) = self.acquire_stable_account_command().await?;
+        // Only an account already verified in this app run can use local drafts.
+        auth.authenticated_principal().await?;
+        Ok(lease)
+    }
+
+    async fn acquire_stable_account_command(
+        &self,
+    ) -> Result<(OwnedRwLockReadGuard<()>, Arc<AuthService>), crate::error::AppError> {
+        let lease = self.authenticated_commands.read().await;
+        let auth = self.auth.clone().ok_or_else(authentication_required)?;
+        // Login waits outside the command lock. Do not let protected work
+        // use the previous account's cached token before the switch ends.
+        if auth.lifecycle_generation().await.is_none() {
+            return Err(authentication_required());
+        }
+        Ok((lease, auth))
     }
 
     pub fn new(local_settings: LocalSettingsService) -> Self {

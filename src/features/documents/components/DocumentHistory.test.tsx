@@ -104,7 +104,7 @@ describe("DocumentHistory", () => {
     expect(await screen.findByText(/과거 버전/)).toBeVisible();
     expect(screen.getByText("커밋 · aabbccd")).toBeVisible();
     expect(screen.queryByText("확정본 · main")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "현재 문서로 돌아가기" }));
+    await user.click(screen.getByRole("button", { name: "현재 문서 보기" }));
     expect(await screen.findByText("확정본 · main")).toBeVisible();
     expect(
       gateway.calls.filter((call) => call.method === "readDocument"),

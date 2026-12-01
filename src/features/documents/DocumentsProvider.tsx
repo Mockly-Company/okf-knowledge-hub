@@ -30,6 +30,7 @@ import {
   type DocumentAsset,
   type DocumentContent,
   type DocumentEventEnvelope,
+  type HistoryCursor,
   type HistoryItem,
   type PublishDocumentDraftResponse,
   type SearchResult,
@@ -46,6 +47,29 @@ import {
 const DEFAULT_SEARCH_DEBOUNCE_MS = 250;
 const DEFAULT_SAVE_DEBOUNCE_MS = 800;
 const DOCUMENT_SEARCH_LIMIT = 20;
+const MAX_RESUME_HISTORY_PAGES = 20;
+
+async function canResumeVersion(
+  gateway: DocumentsGateway,
+  sessionId: string,
+  path: string,
+  version: SelectedDocumentVersion,
+  isActive: () => boolean,
+): Promise<boolean> {
+  let cursor: HistoryCursor | null = null;
+  for (let index = 0; index < MAX_RESUME_HISTORY_PAGES && isActive(); index++) {
+    const page = await gateway.listDocumentHistory(sessionId, path, cursor);
+    if (page.items.some(item => item.commitOid === version.commitOid && item.pathAtCommit === version.pathAtCommit)) {
+      return true;
+    }
+    if (!page.nextCursor ||
+        (cursor?.beforeCommitOid === page.nextCursor.beforeCommitOid && cursor.trackedPath === page.nextCursor.trackedPath)) {
+      return false;
+    }
+    cursor = page.nextCursor;
+  }
+  return false;
+}
 
 const secretMarkers = [
   "access_token",
@@ -158,7 +182,7 @@ export interface DocumentsContextValue {
   ): void;
   loadHistory(): void;
   loadMoreHistory(): void;
-  refresh(): Promise<void>;
+  refresh(): Promise<boolean>;
   readAsset(documentPath: string, assetPath: string): Promise<DocumentAsset>;
   readDocumentPreview(path: string): Promise<DocumentContent>;
   readPreviewAsset(documentPath: string, assetPath: string): Promise<DocumentAsset>;
@@ -196,6 +220,7 @@ const DocumentsContext = createContext<DocumentsContextValue | null>(null);
 
 export interface DocumentsProviderProps extends PropsWithChildren {
   gateway: DocumentsGateway;
+  suppressDraftRecovery?: boolean;
   createId?: () => string;
   initialSearchQuery?: string;
   searchDebounceMs?: number;
@@ -204,6 +229,7 @@ export interface DocumentsProviderProps extends PropsWithChildren {
 
 export function DocumentsProvider({
   gateway,
+  suppressDraftRecovery = false,
   createId = createOperationId,
   initialSearchQuery = "",
   searchDebounceMs = DEFAULT_SEARCH_DEBOUNCE_MS,
@@ -295,6 +321,18 @@ export function DocumentsProvider({
     let unlisten: (() => void) | undefined;
     const isWorkspaceReset = pendingWorkspaceResetRef.current;
     pendingWorkspaceResetRef.current = false;
+    // The route can pause for authentication while React retains its selection.
+    // Reopen it only after the replacement session verifies the same scope.
+    const previous = stateRef.current;
+    const resumeSelection = !isWorkspaceReset && previous.status === "ready" && previous.selectedPath
+      ? {
+          path: previous.selectedPath,
+          version: previous.selectedVersion,
+          workspaceId: previous.workspaceId,
+          repositoryFullName: previous.repositoryFullName,
+          branch: previous.branch,
+        }
+      : undefined;
     dispatchAccepted({
       type: isWorkspaceReset ? "workspaceSessionStarting" : "sessionStarting",
       sessionId,
@@ -325,7 +363,24 @@ export function DocumentsProvider({
 
         const snapshot = await gateway.startSession(sessionId);
         if (!active) return;
-        dispatchAccepted({ type: "sessionStarted", sessionId, snapshot });
+        let selection = resumeSelection;
+        if (selection && (selection.workspaceId !== snapshot.workspaceId ||
+            selection.repositoryFullName !== snapshot.repositoryFullName ||
+            selection.branch !== snapshot.branch ||
+            !snapshot.catalog.documents.some(document => document.path === selection?.path))) {
+          selection = undefined;
+        }
+        let versionUnavailable = false;
+        if (selection?.version) {
+          const issued = await canResumeVersion(gateway, sessionId, selection.path, selection.version, () => active)
+            .catch(() => false);
+          if (!active) return;
+          if (!issued) {
+            selection = { ...selection, version: null };
+            versionUnavailable = true;
+          }
+        }
+        dispatchAccepted({ type: "sessionStarted", sessionId, snapshot, resumeSelection: selection, versionUnavailable });
       } catch (error) {
         if (!active) return;
         dispatchAccepted({
@@ -353,14 +408,17 @@ export function DocumentsProvider({
       queryClient.fetchQuery({
         queryKey: documentsKeys.templates(sessionId),
         queryFn: () => gateway.listDocumentTemplates(sessionId),
+        networkMode: "always",
       }),
       queryClient.fetchQuery({
         queryKey: documentsKeys.drafts(sessionId),
         queryFn: () => gateway.listLocalDocumentDrafts(sessionId),
+        networkMode: "always",
       }),
-      queryClient.fetchQuery({
+      suppressDraftRecovery ? Promise.resolve(null) : queryClient.fetchQuery({
         queryKey: documentsKeys.recovery(sessionId),
         queryFn: () => gateway.getActiveDraftRecovery(sessionId),
+        networkMode: "always",
       }),
     ]).then(
       ([catalog, drafts, recovery]) => {
@@ -379,7 +437,7 @@ export function DocumentsProvider({
     return () => {
       active = false;
     };
-  }, [dispatchAuthoringAccepted, gateway, queryClient, state.activeSessionId, state.status]);
+  }, [dispatchAuthoringAccepted, gateway, queryClient, state.activeSessionId, state.status, suppressDraftRecovery]);
 
   const creationRequestId = authoringState.creation.requestId;
   const creationStatus = authoringState.creation.status;
@@ -1332,18 +1390,20 @@ export function DocumentsProvider({
 
   const refresh = useCallback(async () => {
     const sessionId = stateRef.current.activeSessionId;
-    if (sessionId === null) return;
+    if (sessionId === null) return false;
     try {
       await gateway.refreshSession(sessionId);
       await queryClient.invalidateQueries({
         queryKey: documentsKeys.session(sessionId),
       });
+      return stateRef.current.activeSessionId === sessionId;
     } catch (error) {
       dispatchAccepted({
         type: "sessionOperationFailed",
         sessionId,
         error: asDocumentError(error),
       });
+      return false;
     }
   }, [dispatchAccepted, gateway, queryClient]);
 
