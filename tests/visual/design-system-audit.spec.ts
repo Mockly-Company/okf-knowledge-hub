@@ -20,7 +20,7 @@ const screens = [
   ["pages-documenteditor--source", "textarea"],
   ["pages-documenteditor--save-error", '[role="alert"]'],
   ["pages-newdocument--default", '[role="dialog"]'],
-  ["patterns-appshell--reauthentication-required", '[data-feedback-variant="banner"]'],
+  ["patterns-appshell--reauthentication-required", 'main[aria-labelledby="github-reauthentication-title"]'],
   ["patterns-appsidebar--tree-expanded", '[role="treeitem"][aria-selected="true"]'],
   ["documents-markdowndocument--typography-and-lists", ".markdown-document ul"],
   ["documents-markdowndocument--alerts-and-details", '.markdown-story[data-interactions="complete"]'],
@@ -35,6 +35,10 @@ for (const density of ["default", "compact"]) {
         await page.setViewportSize({ width, height });
         await page.goto(`/iframe.html?id=${story}&viewMode=story&globals=displayDensity:${density}`);
         await page.locator(ready).first().waitFor({ state: "visible" });
+        if (story === "patterns-appshell--reauthentication-required") {
+          await expect(page.getByRole("heading", { name: "GitHub에 다시 로그인" })).toBeVisible();
+          await expect(page.getByRole("navigation", { name: "주 메뉴" })).not.toBeVisible();
+        }
         if (story === "pages-documentspage--home" || story === "pages-documentdetail--default") {
           await page.locator('#storybook-root[data-review-ready="true"]').waitFor();
         }
