@@ -18,6 +18,10 @@ import type {
 import { sharedRepositoryGateway } from "@/features/docs-repository/ProjectDocsRepository";
 import type { SharedWorkspaceRecord } from "./model";
 import { useOptionalRealtimeHub } from "./RealtimeHubProvider";
+import {
+  isSameWorkspaceCombination,
+  resolveWorkspaceDisplayTitle,
+} from "./workspaceAlias";
 
 export interface SharedWorkspacesPanelProps {
   registeredWorkspaceIds?: Set<string>;
@@ -181,24 +185,12 @@ export function SharedWorkspacesPanel({
   };
 
   const isPresetConnected = (item: SharedWorkspaceRecord): boolean => {
-    const targetRepoFullName =
-      item.docsRepositoryFullName ?? item.baseRepositoryFullName;
-    if (activeProject && item.projectId) {
-      return activeProject.workspaces.some(
-        (ws) =>
-          ws.project?.id === item.projectId &&
-          (ws.docsRepository?.fullName ?? null) === targetRepoFullName,
-      );
-    }
-    if (activeProject && !item.projectId) {
-      const matchesStandalone = activeProject.workspaces.some(
-        (ws) =>
-          ws.project === null &&
-          ws.docsRepository?.fullName === targetRepoFullName,
-      );
-      if (matchesStandalone) {
-        return true;
-      }
+    if (
+      activeProject?.workspaces.some((ws) =>
+        isSameWorkspaceCombination(ws, item),
+      )
+    ) {
+      return true;
     }
     return Boolean(registeredWorkspaceIds?.has(item.workspaceId));
   };
@@ -379,21 +371,24 @@ export function SharedWorkspacesPanel({
               <span className="text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
                 현재 연결에서 채우기:
               </span>
-              {activeProject!.workspaces.map((ws) => (
-                <Button
-                  key={ws.id}
-                  type="button"
-                  variant="ghost"
-                  onClick={() => {
-                    setAlias(ws.title);
-                    setSelectedProjectId(ws.project?.id ?? "");
-                    setSelectedRepoId(ws.docsRepository?.repositoryId ?? "");
-                    setActionError(null);
-                  }}
-                >
-                  {ws.title}
-                </Button>
-              ))}
+              {activeProject!.workspaces.map((ws) => {
+                const displayTitle = resolveWorkspaceDisplayTitle(ws, items);
+                return (
+                  <Button
+                    key={ws.id}
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setAlias(displayTitle);
+                      setSelectedProjectId(ws.project?.id ?? "");
+                      setSelectedRepoId(ws.docsRepository?.repositoryId ?? "");
+                      setActionError(null);
+                    }}
+                  >
+                    {displayTitle}
+                  </Button>
+                );
+              })}
             </div>
           ) : null}
 

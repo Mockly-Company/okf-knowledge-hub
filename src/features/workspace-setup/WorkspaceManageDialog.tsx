@@ -28,6 +28,11 @@ import {
   type ProjectRepositoryGateway,
 } from "@/features/docs-repository/ProjectDocsRepository";
 import { useOptionalDocuments } from "@/features/documents/DocumentsProvider";
+import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider";
+import {
+  resolveWorkspaceAlias,
+  resolveWorkspaceDisplayTitle,
+} from "@/features/realtime/workspaceAlias";
 
 function describeManageError(error: unknown): string {
   if (error instanceof Error && error.message.trim() !== "") {
@@ -48,10 +53,11 @@ function describeManageError(error: unknown): string {
 function formatWorkspaceTabLabel(
   workspace: HubWorkspace,
   isInUse: boolean,
+  displayTitle: string,
 ): string {
   const baseLabel = workspace.project
-    ? workspace.title
-    : `${workspace.title} (문서 전용)`;
+    ? displayTitle
+    : `${displayTitle} (문서 전용)`;
   return isInUse ? `${baseLabel} · 사용 중` : baseLabel;
 }
 
@@ -68,6 +74,7 @@ export function WorkspaceManageDialog({
 }) {
   const activeProject = useActiveProject();
   const documents = useOptionalDocuments();
+  const realtime = useOptionalRealtimeHub();
   const queryClient = useQueryClient();
 
   const workspaces = activeProject.workspaces;
@@ -162,6 +169,10 @@ export function WorkspaceManageDialog({
 
   const tabId = `workspace-manage-tab-${selectedWorkspace.id}`;
   const panelId = `workspace-manage-panel-${selectedWorkspace.id}`;
+  const selectedAlias = resolveWorkspaceAlias(
+    selectedWorkspace,
+    realtime?.sharedWorkspaces,
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -183,6 +194,10 @@ export function WorkspaceManageDialog({
           {workspaces.map((workspace) => {
             const isSelected = workspace.id === selectedWorkspace.id;
             const isInUse = workspace.id === activeWorkspaceId;
+            const displayTitle = resolveWorkspaceDisplayTitle(
+              workspace,
+              realtime?.sharedWorkspaces,
+            );
             return (
               <TabsTrigger
                 key={workspace.id}
@@ -199,7 +214,7 @@ export function WorkspaceManageDialog({
                 className="shrink-0 whitespace-nowrap"
                 onClick={() => selectTab(workspace.id)}
               >
-                {formatWorkspaceTabLabel(workspace, isInUse)}
+                {formatWorkspaceTabLabel(workspace, isInUse, displayTitle)}
               </TabsTrigger>
             );
           })}
@@ -241,6 +256,11 @@ export function WorkspaceManageDialog({
                       ) : (
                         <StatusBadge tone="neutral">문서 전용</StatusBadge>
                       )}
+                      {selectedAlias ? (
+                        <StatusBadge tone="neutral">
+                          {`공유 별칭 · ${selectedAlias}`}
+                        </StatusBadge>
+                      ) : null}
                     </div>
                     <span className="text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
                       {selectedWorkspace.project
