@@ -51,10 +51,15 @@ struct Lifecycle {
     active: HashMap<Uuid, ActiveJob>,
 }
 
-struct BeginReservation {
+pub(crate) struct BeginReservation {
     reservations: Arc<std::sync::Mutex<HashMap<Uuid, u64>>>,
     request_id: Uuid,
     generation: u64,
+}
+
+pub(crate) struct RequestedDeviceAuthorization {
+    reservation: BeginReservation,
+    response: crate::auth::model::DeviceCodeResponse,
 }
 
 impl BeginReservation {
@@ -210,19 +215,49 @@ impl AuthService {
         }
     }
 
+    #[cfg(test)]
     pub async fn begin(&self, request_id: Uuid) -> Result<DeviceAuthorization, AppError> {
-        self.ensure_client_id()?;
-        let (generation, reservation) = {
-            let mut lifecycle = self.lifecycle.lock().await;
-            invalidate_lifecycle(&mut lifecycle);
-            *self.authenticated_principal.lock().await = None;
-            let generation = lifecycle.generation;
-            let reservation =
-                BeginReservation::new(self.begin_reservations.clone(), request_id, generation);
-            (generation, reservation)
-        };
+        let reservation = self.reserve_begin(request_id).await?;
+        let requested = self.request_device_authorization(reservation).await?;
+        self.complete_begin(requested).await
+    }
 
+    pub(crate) async fn reserve_begin(
+        &self,
+        request_id: Uuid,
+    ) -> Result<BeginReservation, AppError> {
+        self.ensure_client_id()?;
+        let mut lifecycle = self.lifecycle.lock().await;
+        invalidate_lifecycle(&mut lifecycle);
+        *self.authenticated_principal.lock().await = None;
+        Ok(BeginReservation::new(
+            self.begin_reservations.clone(),
+            request_id,
+            lifecycle.generation,
+        ))
+    }
+
+    pub(crate) async fn request_device_authorization(
+        &self,
+        reservation: BeginReservation,
+    ) -> Result<RequestedDeviceAuthorization, AppError> {
         let response = self.api.request_device_code(&self.client_id).await?;
+        Ok(RequestedDeviceAuthorization {
+            reservation,
+            response,
+        })
+    }
+
+    pub(crate) async fn complete_begin(
+        &self,
+        requested: RequestedDeviceAuthorization,
+    ) -> Result<DeviceAuthorization, AppError> {
+        let RequestedDeviceAuthorization {
+            reservation,
+            response,
+        } = requested;
+        let request_id = reservation.request_id;
+        let generation = reservation.generation;
         let (device_code, user_code, verification_uri, expires_in, interval_seconds) =
             response.into_parts();
         let expires_in = match i64::try_from(expires_in) {

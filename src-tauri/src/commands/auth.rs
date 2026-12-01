@@ -150,22 +150,31 @@ async fn begin_github_auth_with_publication_hook(
     before_publication: impl FnOnce(),
     before_run: impl FnOnce() + Send + 'static,
 ) -> CommandResult<DeviceAuthorization> {
-    let _access = services.authenticated_commands.write().await;
     let auth = services.auth.clone().ok_or_else(auth_unavailable)?;
     let cancellation = CancellationToken::new();
-    services
-        .auth_jobs
-        .try_insert(request_id, cancellation.clone())
-        .map_err(|error| auth_job_registration_error(error, request_id))?;
-    let registration = PendingJobRegistration::new(services.auth_jobs.clone(), request_id);
+    let (registration, reservation) = {
+        let _access = services.authenticated_commands.write().await;
+        services
+            .auth_jobs
+            .try_insert(request_id, cancellation.clone())
+            .map_err(|error| auth_job_registration_error(error, request_id))?;
+        let registration = PendingJobRegistration::new(services.auth_jobs.clone(), request_id);
+        let _mutation = services.initialization_contexts.lock_mutation().await;
+        crate::commands::workspace::invalidate_pending_initialization_for_auth_transition_locked(
+            services,
+        )
+        .await?;
+        let _ =
+            crate::commands::workspace::remove_pending_initialization_tombstone_locked(services)
+                .await;
+        (registration, auth.reserve_begin(request_id).await?)
+    };
+    // Waiting for GitHub must not hold either app lock. A logout or newer
+    // login can invalidate this reservation before publication resumes.
+    let requested = auth.request_device_authorization(reservation).await?;
+    let _access = services.authenticated_commands.write().await;
     let _mutation = services.initialization_contexts.lock_mutation().await;
-    crate::commands::workspace::invalidate_pending_initialization_for_auth_transition_locked(
-        services,
-    )
-    .await?;
-    let _ =
-        crate::commands::workspace::remove_pending_initialization_tombstone_locked(services).await;
-    let authorization = auth.begin(request_id).await?;
+    let authorization = auth.complete_begin(requested).await?;
     // A fresh device grant can sign into a different account. Retire the old
     // document session before the grant can finish and authorize any reads.
     let _ = clear_authenticated_document_sessions(services).await;
@@ -404,6 +413,95 @@ mod tests {
         ) -> Result<GithubUserSummary, AppError> {
             unreachable!()
         }
+    }
+
+    struct SlowDeviceCode {
+        started: Arc<tokio::sync::Notify>,
+        resume: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl DeviceFlowApi for SlowDeviceCode {
+        async fn request_device_code(
+            &self,
+            client_id: &str,
+        ) -> Result<DeviceCodeResponse, AppError> {
+            self.started.notify_one();
+            self.resume.notified().await;
+            PendingDeviceFlow.request_device_code(client_id).await
+        }
+
+        async fn poll_access_token(
+            &self,
+            _: &str,
+            _: &SecretString,
+        ) -> Result<DeviceTokenPoll, AppError> {
+            std::future::pending().await
+        }
+
+        async fn refresh_access_token(
+            &self,
+            _: &str,
+            _: &SecretString,
+        ) -> Result<TokenGrant, AppError> {
+            unreachable!()
+        }
+
+        async fn authenticated_user(
+            &self,
+            _: &SecretString,
+        ) -> Result<GithubUserSummary, AppError> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn logout_does_not_wait_for_a_slow_device_code_or_resurrect_the_login() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let state = Arc::new(AppServices::for_command_tests(AuthService::new(
+            "Iv1.public-client-id",
+            SlowDeviceCode {
+                started: started.clone(),
+                resume: resume.clone(),
+            },
+            MemoryCredentials::with_tokens(StoredTokens::new(
+                "account-a-access",
+                "account-a-refresh",
+                4_600,
+                8_200,
+            )),
+            FixedClock,
+            PendingDelay,
+            Events::default(),
+        )));
+        drop(state.acquire_authenticated_command().await.unwrap());
+        let request_id = Uuid::new_v4();
+        let task_state = state.clone();
+        let begin =
+            tokio::spawn(async move { begin_github_auth_inner(&task_state, request_id).await });
+        let deadline = std::time::Duration::from_secs(1);
+        tokio::time::timeout(deadline, started.notified())
+            .await
+            .unwrap();
+        let protected = tokio::time::timeout(deadline, state.acquire_authenticated_command())
+            .await
+            .expect("protected commands must not wait for the device code");
+        assert_eq!(
+            protected.unwrap_err().code,
+            ErrorCode::ReauthenticationRequired
+        );
+        tokio::time::timeout(deadline, logout_github_inner(&state))
+            .await
+            .expect("logout must not wait for GitHub to send the code")
+            .unwrap();
+        resume.notify_one();
+        let result = tokio::time::timeout(deadline, begin)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.unwrap_err().code, ErrorCode::AuthenticationExpired);
+        assert!(!state.auth_jobs.contains(request_id));
     }
 
     #[derive(Clone, Default)]

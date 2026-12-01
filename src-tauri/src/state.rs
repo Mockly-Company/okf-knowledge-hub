@@ -818,6 +818,11 @@ impl AppServices {
     ) -> Result<OwnedRwLockReadGuard<()>, crate::error::AppError> {
         let lease = self.authenticated_commands.read().await;
         let auth = self.auth.clone().ok_or_else(authentication_required)?;
+        // Login waits outside the command lock. Do not let protected work
+        // use the previous account's cached token before the switch ends.
+        if auth.lifecycle_generation().await.is_none() {
+            return Err(authentication_required());
+        }
         auth.valid_access_token().await?;
         Ok(lease)
     }
