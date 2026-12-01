@@ -24,7 +24,8 @@ export class FakeWorkspaceManagementGateway implements WorkspaceManagementGatewa
   async disconnectWorkspace(workspaceId:string,sourceRepositoryId:string):Promise<void>{this.calls.push({action:"disconnect",input:{workspaceId,sourceRepositoryId}});this.workspaces.workspaces=this.workspaces.workspaces.filter(item=>item.id!==workspaceId);}
   async prepareDocuments(workspaceId: string, requestId: string): Promise<void> {this.calls.push({action:"prepareDocuments",input:{workspaceId,requestId}});}
   async cancelDocumentPreparation(requestId: string): Promise<boolean> {this.calls.push({action:"cancelPreparation",input:requestId});return true;}
-  saveScenario: "saved" | "unknown" | "conflict" | "local_failure" = "saved";
+  saveScenario: "saved" | "unknown" | "conflict" | "local_failure" | "retryable_once" = "saved";
+  private previewSequence = 0;
   private preparedChanges = new Map<string, WorkspaceChangePreview>();
   private savedChanges = new Map<string, { preview: WorkspaceChangePreview; result: SaveOutcome; workspaceName: string }>();
   async listPendingChanges(): Promise<PendingWorkspaceChanges> {
@@ -35,7 +36,8 @@ export class FakeWorkspaceManagementGateway implements WorkspaceManagementGatewa
     this.calls.push({ action: "applyChange", input: { previewId, requestId } });
     const previous = this.savedChanges.get(requestId); if (previous) { if (previous.preview.previewId !== previewId) throw new Error("request identity conflict"); return structuredClone(previous.result); }
     const preview = this.preparedChanges.get(previewId); if (!preview || this.nowUnix() >= preview.expiresAtUnix) throw new Error("preview expired");
-    const result: SaveOutcome = this.saveScenario === "unknown" ? { status: "unknown", requestId, error: null } : this.saveScenario === "conflict" ? { status: "conflict", requestId, message: "다른 변경이 먼저 반영됐어요." } : { status: "saved", requestId, workspaceId: preview.workspaceId, commit: "c".repeat(40), localRegistrationPending: this.saveScenario === "local_failure", error: null };
+    const result: SaveOutcome = this.saveScenario === "retryable_once" ? { status: "retryable_not_started", requestId, message: "GitHub에 연결하지 못했어요. 다시 시도해 주세요." } : this.saveScenario === "unknown" ? { status: "unknown", requestId, error: null } : this.saveScenario === "conflict" ? { status: "conflict", requestId, message: "다른 변경이 먼저 반영됐어요." } : { status: "saved", requestId, workspaceId: preview.workspaceId, commit: "c".repeat(40), localRegistrationPending: this.saveScenario === "local_failure", error: null };
+    if (this.saveScenario === "retryable_once") this.saveScenario = "saved";
     const workspaceName = this.editSessions.get(preview.draftId)!.workspaceName;
     this.savedChanges.set(requestId, { preview: structuredClone(preview), result, workspaceName });
     if (result.status === "saved" && !result.localRegistrationPending) this.acceptSaved(preview,workspaceName);
@@ -60,7 +62,7 @@ export class FakeWorkspaceManagementGateway implements WorkspaceManagementGatewa
     const session = await this.readEdit(draftId);
     this.calls.push({ action: "prepareChange", input: { draftId, revision } });
     if (session.revision !== revision) throw new Error("edit session conflict");
-    const preview = { reconfirmationRequired:session.reconfirmationRequired, previewId: `preview-${draftId}-${revision}`, draftId, revision, workspaceId: session.workspaceId, mode: session.mode, source: session.source, baseCommit: session.baseCommit, baseBranch: managementDefinition.provenance.branch, expiresAtUnix: session.expiresAtUnix, proposedDigest: "d".repeat(64), schemaVersionChange: null, initialDraft: structuredClone(session.initialDraft), draft: structuredClone(session.draft) };
+    const preview = { reconfirmationRequired:session.reconfirmationRequired, previewId: `preview-${draftId}-${++this.previewSequence}`, draftId, revision, workspaceId: session.workspaceId, mode: session.mode, source: session.source, baseCommit: session.baseCommit, baseBranch: managementDefinition.provenance.branch, expiresAtUnix: session.expiresAtUnix, proposedDigest: "d".repeat(64), schemaVersionChange: null, initialDraft: structuredClone(session.initialDraft), draft: structuredClone(session.draft) };
     this.preparedChanges.set(preview.previewId,preview); return structuredClone(preview);
   }
   projectPage: ProjectCandidatePage = { items: [], hasMore: false, continuation: null, truncated: false };

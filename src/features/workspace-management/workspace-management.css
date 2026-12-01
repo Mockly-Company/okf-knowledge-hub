@@ -171,6 +171,9 @@
 .workspace-edit-dialog-body { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .workspace-edit-dialog-body > .workspace-picker, .workspace-edit-dialog-body > .workspace-purpose { height: 100%; min-height: 0; flex: 1; }
 .workspace-review-dialog { width: min(calc(100vw - 3rem), 46rem); max-height: min(740px, calc(100dvh - 3rem)); gap: var(--space-5); }
+.workspace-review-save-controls { flex-shrink: 0; }
+.workspace-review-save-notice { min-height: var(--font-meta-line); margin-bottom: var(--space-2); font-size: var(--font-meta-size); line-height: var(--font-meta-line); color: var(--color-error); }
+.workspace-review-save-notice p { margin: 0; }
 .workspace-edit-list { list-style: none; margin: var(--space-3) 0 0; padding: 0; }
 .workspace-edit-list > li { padding-block: var(--space-1); }
 .workspace-edit-list > li + li { border-top: 1px solid var(--color-border); }

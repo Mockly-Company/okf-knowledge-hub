@@ -6,7 +6,7 @@ import { FakeWorkspaceManagementGateway, managementDefinition, managementSource 
 import { withAppProviders } from "./decorators/AppProviders";
 import { PageStoryFrame } from "./decorators/PageStoryFrame";
 
-function ProductSettings({ empty = false, missingSettings = false, saveScenario = "saved" }: { empty?: boolean; missingSettings?: boolean; saveScenario?: "saved" | "unknown" }) {
+function ProductSettings({ empty = false, missingSettings = false, saveScenario = "saved" }: { empty?: boolean; missingSettings?: boolean; saveScenario?: "saved" | "unknown" | "retryable_once" }) {
   const gateway = useMemo(() => {
     const api = new FakeWorkspaceManagementGateway();
     api.saveScenario = saveScenario;
@@ -34,7 +34,7 @@ type Story = StoryObj<typeof meta>;
 export const Connected: Story = {};
 export const Empty: Story = { args: { empty: true } };
 export const NewWorkspace: Story = {args:{empty:true,missingSettings:true}};
-export const CreationTest: Story = {args:{empty:true,missingSettings:true},tags:["!dev","!autodocs"],play:async({canvasElement})=>{
+async function exerciseCreation(canvasElement: HTMLElement, retry: boolean) {
   const canvas=within(canvasElement),page=within(canvasElement.ownerDocument.body);
   await userEvent.click(await canvas.findByRole("button",{name:"저장소에서 가져오기"}));
   const dialog=await page.findByRole("dialog");
@@ -49,8 +49,17 @@ export const CreationTest: Story = {args:{empty:true,missingSettings:true},tags:
   await canvas.findByRole("heading",{level:2,name:"프로젝트 보드 선택"});await waitFor(()=>expect(canvas.getByRole("button",{name:"다음"})).toBeEnabled());
   await userEvent.click(canvas.getByRole("button",{name:"다음"}));await canvas.findByRole("heading",{level:2,name:"확인"});
   const connect=canvas.getByRole("button",{name:"연결"});await expect(connect.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight);
-  await userEvent.click(connect);await expect(await canvas.findByRole("heading",{level:2,name:"Product Team"})).toBeVisible();
-}};
+  await userEvent.click(connect);
+  if (retry) {
+    await expect(await canvas.findByText("GitHub에 연결하지 못했어요. 다시 시도해 주세요.")).toHaveAttribute("role", "alert");
+    await expect(canvas.getByRole("heading", { level: 2, name: "확인" })).toBeVisible();
+    await expect(connect).toBeEnabled();
+    await userEvent.click(connect);
+  }
+  await expect(await canvas.findByRole("heading",{level:2,name:"Product Team"})).toBeVisible();
+}
+export const CreationTest: Story = {args:{empty:true,missingSettings:true},tags:["!dev","!autodocs"],play:({canvasElement})=>exerciseCreation(canvasElement, false)};
+export const RetryableCreationTest: Story = {args:{empty:true,missingSettings:true,saveScenario:"retryable_once"},tags:["!dev","!autodocs"],play:({canvasElement})=>exerciseCreation(canvasElement, true)};
 export const DetailEditingTest: Story = {
   tags: ["!dev", "!autodocs"],
   play: async ({ canvas, canvasElement }) => {
@@ -116,6 +125,17 @@ export const UnknownSaveTest: Story = { args:{saveScenario:"unknown"}, tags:["!d
   const dialog = within(await page.findByRole("dialog",{name:"변경 내용 확인"}));
   await expect(await dialog.findByText("저장 결과를 확인하지 못했어요.")).toBeVisible();
   await userEvent.click(await dialog.findByRole("button",{name:"결과 확인"}));
+  await waitFor(() => expect(page.queryByRole("dialog",{name:"변경 내용 확인"})).not.toBeInTheDocument());
+  await expect(await canvas.findByText("저장했어요.")).toBeVisible();
+} };
+export const RetryableSaveTest: Story = { args:{saveScenario:"retryable_once"}, tags:["!dev","!autodocs"], play:async({canvasElement})=>{
+  const canvas = await saveFlow(canvasElement);
+  const page = within(canvasElement.ownerDocument.body);
+  const dialog = within(await page.findByRole("dialog",{name:"변경 내용 확인"}));
+  await expect(await dialog.findByRole("alert")).toHaveTextContent("다시 시도해 주세요.");
+  await expect(dialog.getByRole("region",{name:"구성 내용"})).toBeVisible();
+  await expect(dialog.queryByRole("button",{name:"결과 확인"})).not.toBeInTheDocument();
+  await userEvent.dblClick(dialog.getByRole("button",{name:"저장"}));
   await waitFor(() => expect(page.queryByRole("dialog",{name:"변경 내용 확인"})).not.toBeInTheDocument());
   await expect(await canvas.findByText("저장했어요.")).toBeVisible();
 } };
