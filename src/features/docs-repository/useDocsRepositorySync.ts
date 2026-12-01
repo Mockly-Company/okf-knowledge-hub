@@ -19,7 +19,8 @@ export const DOCS_PULL_INTERVAL_MS = BACKGROUND_SYNC_INTERVAL_MS;
 /** 마지막 받기 결과. Documents 화면의 안내가 읽는다. */
 export const docsPullKey = ["docsRepository", "pull"] as const;
 export type DocsPullState = { outcome: PullOutcome | "failed" | null; pending: boolean };
-export type RetryDocsSync = () => Promise<boolean>;
+export type DocsSyncResult = "succeeded" | "failed" | "skipped" | "ignored";
+export type RetryDocsSync = () => Promise<DocsSyncResult>;
 export const DocsSyncRetryContext = createContext<RetryDocsSync | null>(null);
 
 /** 시작할 때, 로그인·프로젝트 전환할 때, 포커스 복귀(60초 쿨다운), 5분마다 문서 저장소를 최신으로 받는다. */
@@ -32,7 +33,7 @@ export function useDocsRepositorySync(gateway: DocsRepositoryGateway): RetryDocs
   const queryClient = useQueryClient();
   const lastPullAtMsRef = useRef<number | null>(null);
   const pullRef = useRef<RetryDocsSync | null>(null);
-  const retry = useCallback(() => pullRef.current?.() ?? Promise.resolve(false), []);
+  const retry = useCallback<RetryDocsSync>(async () => pullRef.current?.() ?? "ignored", []);
 
   useEffect(() => {
     let stopped = false;
@@ -43,12 +44,12 @@ export function useDocsRepositorySync(gateway: DocsRepositoryGateway): RetryDocs
     let pulling = false;
     // A later pull can be up to date even when the reader failed to reload.
     let refreshPending = false;
-    const pull = async () => {
-      if (pulling) return false;
+    const pull: RetryDocsSync = async () => {
+      if (stopped || pulling) return "ignored";
       pulling = true;
       queryClient.setQueryData<DocsPullState>(docsPullKey, previous => ({ outcome: previous?.outcome ?? null, pending: true }));
       lastPullAtMsRef.current = Date.now();
-      let outcome: DocsPullState["outcome"] = "failed";
+      let outcome: PullOutcome | "failed" = "failed";
       try {
         outcome = await gateway.pull();
         if (outcome === "updated") refreshPending = true;
@@ -62,10 +63,12 @@ export function useDocsRepositorySync(gateway: DocsRepositoryGateway): RetryDocs
       } finally {
         pulling = false;
       }
-      if (stopped) return false;
+      if (stopped) return "ignored";
       lastPullAtMsRef.current = Date.now();
       queryClient.setQueryData<DocsPullState>(docsPullKey, { outcome, pending: false });
-      return outcome === "updated" || outcome === "up_to_date";
+      if (outcome === "failed") return "failed";
+      if (outcome === "updated" || outcome === "up_to_date") return "succeeded";
+      return "skipped";
     };
     pullRef.current = pull;
     void pull();
