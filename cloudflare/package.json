@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "deploy:pwa": "pnpm --dir .. build && wrangler deploy",
     "deploy:dev": "wrangler deploy -c wrangler.dev.toml",
+    "deploy:pwa:dev": "pnpm --dir .. build && wrangler deploy -c wrangler.dev.toml",
     "d1:migrate:dev": "wrangler d1 migrations apply DB --remote -c wrangler.dev.toml",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

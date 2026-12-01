@@ -9,7 +9,7 @@ import {
   type PropsWithChildren,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalUrl } from "@/infrastructure/web/webRuntime";
 import { Button } from "@/components/ui/button";
 import {
   StatusFeedback,
@@ -516,7 +516,7 @@ export function RealtimeHubProvider({
       {children}
       {activeToast ? (
         <div
-          className="fixed right-[var(--space-4)] bottom-[var(--space-4)] z-50 w-[min(420px,calc(100vw-32px))]"
+          className="realtime-pr-toast"
           aria-label="실시간 PR 알림"
         >
           <StatusFeedback
@@ -529,7 +529,7 @@ export function RealtimeHubProvider({
                     type="button"
                     variant="secondary"
                     onClick={() => {
-                      void openUrl(activeToast.url).catch(() => undefined);
+                      void openExternalUrl(activeToast.url).catch(() => undefined);
                     }}
                   >
                     PR 열기

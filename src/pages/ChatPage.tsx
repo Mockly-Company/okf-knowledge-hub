@@ -58,6 +58,7 @@ import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider"
 import { resolveWorkspaceDisplayTitle } from "@/features/realtime/workspaceAlias";
 import { useOptionalWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
 import { copyChatImage } from "@/infrastructure/realtime/copyChatImage";
+import { usePwaRuntime } from "@/features/pwa/PwaRuntimeContext";
 
 export interface ChatPageProps {
   workspaceIdOverride?: string | null;
@@ -247,6 +248,7 @@ export function ChatPage({
   projectBoardGateway,
   headerExtraActions,
 }: ChatPageProps = {}) {
+  const { isWebPwa } = usePwaRuntime();
   const queryClient = useQueryClient();
   const activeProject = useOptionalActiveProject();
   const connection = useOptionalWorkspaceConnection();
@@ -1068,6 +1070,7 @@ export function ChatPage({
           <div className="flex flex-wrap items-center gap-[var(--space-2)]">
             {headerExtraActions}
             {!standalone &&
+            !isWebPwa &&
             workspace &&
             realtime &&
             realtime.status.state !== "unconfigured" ? (

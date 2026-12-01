@@ -1,8 +1,8 @@
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { StatusFeedback } from "@/components/ui/status-feedback";
+import { copyToClipboard } from "@/infrastructure/web/webRuntime";
 
 interface DeviceCodeCopyProps {
   code: string;
@@ -13,7 +13,7 @@ type CopyStatus = "idle" | "copied" | "error";
 
 export function DeviceCodeCopy({
   code,
-  writeClipboard = writeText,
+  writeClipboard = copyToClipboard,
 }: DeviceCodeCopyProps) {
   const [status, setStatus] = useState<CopyStatus>("idle");
   const resetTimer = useRef<number | null>(null);

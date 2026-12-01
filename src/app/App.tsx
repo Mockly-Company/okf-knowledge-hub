@@ -23,10 +23,15 @@ import { createPreferencesRepository } from "@/infrastructure/preferences/create
 import { createWorkspaceConnectionGateway } from "@/infrastructure/workspace/createWorkspaceConnectionGateway";
 import { TauriAiGateway } from "@/infrastructure/ai/TauriAiGateway";
 import { TauriProjectBoardGateway } from "@/infrastructure/project-board/TauriProjectBoardGateway";
+import {
+  PwaRuntimeProvider,
+  type AppRuntimeMode,
+} from "@/features/pwa/PwaRuntimeContext";
 import { AppErrorBoundary } from "./AppErrorBoundary";
 import { AppRoutes } from "./AppRoutes";
 
 interface AppProps {
+  runtimeMode?: AppRuntimeMode;
   workspaceGateway?: WorkspaceConnectionGateway;
   preferencesRepository?: PreferencesRepository;
   documentsGateway?: DocumentsGateway;
@@ -59,6 +64,7 @@ function HashApplicationRouter(props:Parameters<typeof AppRoutes>[0]){
   return <RouterProvider router={router}/>;
 }
 export function App({
+  runtimeMode = "desktop",
   workspaceGateway = createWorkspaceConnectionGateway(),
   preferencesRepository = createPreferencesRepository(),
   documentsGateway = createDocumentsGateway(),
@@ -98,34 +104,36 @@ export function App({
         window.location.hash = "#/home";
       }}
     >
-      <QueryClientProvider client={queryClient}>
-        <PreferencesProvider repository={repository}>
-          <WorkspaceConnectionProvider gateway={workspace} onAuthenticated={scopeTerminals}>
-            <ActiveProjectProvider
-              projectGateway={projectBoard}
-              docsRepositoryGateway={docsRepo}
-              aiGateway={ai}
-            >
-              <PersonalDashboardProvider gateway={personalDashboard}>
-                <RealtimeHubProvider gateway={realtimeHubGateway}>
-                  <HashApplicationRouter
-                    documentsGateway={documents}
-                    aiGateway={ai}
-                    projectBoardGateway={projectBoard}
-                    docsRepositoryGateway={docsRepo}
-                    repositoryGateway={workspace}
-                  />
-                </RealtimeHubProvider>
-              </PersonalDashboardProvider>
-            </ActiveProjectProvider>
-          </WorkspaceConnectionProvider>
-        </PreferencesProvider>
-        {ReactQueryDevtools && showQueryDevtools ? (
-          <Suspense fallback={null}>
-            <ReactQueryDevtools initialIsOpen={false} />
-          </Suspense>
-        ) : null}
-      </QueryClientProvider>
+      <PwaRuntimeProvider mode={runtimeMode}>
+        <QueryClientProvider client={queryClient}>
+          <PreferencesProvider repository={repository}>
+            <WorkspaceConnectionProvider gateway={workspace} onAuthenticated={scopeTerminals}>
+              <ActiveProjectProvider
+                projectGateway={projectBoard}
+                docsRepositoryGateway={docsRepo}
+                aiGateway={ai}
+              >
+                <PersonalDashboardProvider gateway={personalDashboard}>
+                  <RealtimeHubProvider gateway={realtimeHubGateway}>
+                    <HashApplicationRouter
+                      documentsGateway={documents}
+                      aiGateway={ai}
+                      projectBoardGateway={projectBoard}
+                      docsRepositoryGateway={docsRepo}
+                      repositoryGateway={workspace}
+                    />
+                  </RealtimeHubProvider>
+                </PersonalDashboardProvider>
+              </ActiveProjectProvider>
+            </WorkspaceConnectionProvider>
+          </PreferencesProvider>
+          {ReactQueryDevtools && showQueryDevtools ? (
+            <Suspense fallback={null}>
+              <ReactQueryDevtools initialIsOpen={false} />
+            </Suspense>
+          ) : null}
+        </QueryClientProvider>
+      </PwaRuntimeProvider>
     </AppErrorBoundary>
   );
 }

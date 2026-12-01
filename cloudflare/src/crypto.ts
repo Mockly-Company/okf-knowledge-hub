@@ -94,6 +94,7 @@ export async function signSessionJwt(
     login: claims.login,
     avatarUrl: claims.avatarUrl,
     installationIds: claims.installationIds,
+    ...(claims.purpose ? { purpose: claims.purpose } : {}),
     iat: claims.iat ?? nowSeconds,
     exp: claims.exp ?? nowSeconds + ttlSeconds,
   };
@@ -116,6 +117,7 @@ export async function verifySessionJwt(
   token: string,
   secret: string,
   nowSeconds = Math.floor(Date.now() / 1000),
+  expectedPurpose: "session" | "ws" = "session",
 ): Promise<SessionClaims | null> {
   if (!secret || !token) {
     return null;
@@ -175,6 +177,12 @@ export async function verifySessionJwt(
     return null;
   }
 
+  const tokenPurpose: "session" | "ws" =
+    claims.purpose === "ws" ? "ws" : "session";
+  if (tokenPurpose !== expectedPurpose) {
+    return null;
+  }
+
   return {
     sub: claims.sub,
     login: claims.login,
@@ -182,6 +190,9 @@ export async function verifySessionJwt(
     installationIds: claims.installationIds.filter(
       (id): id is number => typeof id === "number" && Number.isInteger(id),
     ),
+    ...(claims.purpose === "ws" || claims.purpose === "session"
+      ? { purpose: claims.purpose }
+      : {}),
     iat: typeof claims.iat === "number" ? claims.iat : 0,
     exp: claims.exp,
   };

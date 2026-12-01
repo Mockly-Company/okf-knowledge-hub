@@ -2,6 +2,12 @@ import { Suspense, lazy, type PropsWithChildren } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate, useOutletContext } from "react-router-dom";
 import { AppFallbackScreen } from "@/components/patterns/AppFallbackScreen";
 import { AppShell } from "@/components/patterns/AppShell";
+import { Button } from "@/components/ui/button";
+import {
+  StatusFeedback,
+  StatusFeedbackDescription,
+  StatusFeedbackTitle,
+} from "@/components/ui/status-feedback";
 import { DocumentsPage } from "@/pages/DocumentsPage";
 import { HomePage } from "@/pages/HomePage";
 import { ProjectPage } from "@/pages/ProjectPage";
@@ -24,6 +30,7 @@ import { DocsSyncRetryContext, useDocsRepositorySync } from "@/features/docs-rep
 import type { DocumentsGateway } from "@/features/documents/DocumentsGateway";
 import type { AiGateway } from "@/features/ai/AiGateway";
 import type { ProjectBoardGateway } from "@/features/project-board/ProjectBoardGateway";
+import { usePwaRuntime } from "@/features/pwa/PwaRuntimeContext";
 import { TauriAiGateway } from "@/infrastructure/ai/TauriAiGateway";
 import { TauriProjectBoardGateway } from "@/infrastructure/project-board/TauriProjectBoardGateway";
 
@@ -75,6 +82,37 @@ function ConnectedAiPage({
   docsRepositoryGateway: DocsRepositoryGateway;
   repositoryGateway: ProjectRepositoryGateway;
 }) {
+  const { isWebPwa } = usePwaRuntime();
+  const navigate = useNavigate();
+
+  if (isWebPwa) {
+    return (
+      <section className="min-h-full bg-[var(--color-surface)] px-[var(--page-padding-inline)] pt-[var(--page-block-start)] pb-[var(--space-10)]">
+        <StatusFeedback
+          variant="banner"
+          tone="info"
+          action={
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => navigate("/chat")}
+            >
+              팀 채팅으로 이동
+            </Button>
+          }
+        >
+          <StatusFeedbackTitle>
+            AI 터미널은 데스크톱 OkHub 앱 전용입니다
+          </StatusFeedbackTitle>
+          <StatusFeedbackDescription>
+            모바일 웹앱(PWA)에서는 팀 채팅, 실시간 PR 알림, 내 대시보드, 프로젝트
+            보드 조회·상태 변경, 문서 열람 기능을 사용할 수 있습니다.
+          </StatusFeedbackDescription>
+        </StatusFeedback>
+      </section>
+    );
+  }
+
   return (
     <Suspense fallback={<p role="status">AI 화면을 불러오는 중…</p>}>
       <AiPage
@@ -87,6 +125,7 @@ function ConnectedAiPage({
 }
 
 function IndexRedirect() {
+  const { isWebPwa } = usePwaRuntime();
   const activeProject = useOptionalActiveProject();
   if (activeProject?.isListing) {
     return (
@@ -99,7 +138,7 @@ function IndexRedirect() {
     );
   }
   const target =
-    activeProject && activeProject.workspaces.length > 0
+    isWebPwa || (activeProject && activeProject.workspaces.length > 0)
       ? "/home"
       : "/documents";
   return <Navigate to={target} replace />;
