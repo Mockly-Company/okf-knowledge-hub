@@ -3,9 +3,15 @@ import type {
   Unlisten,
 } from "@/features/realtime/RealtimeHubGateway";
 import type {
+  ChatAttachmentRecord,
   ChatHistoryPage,
+  ChatMessageDeletedEvent,
   ChatMessageRecord,
+  ChatParticipantRecord,
+  ChatSyncResult,
+  ChatTypingEvent,
   PrNotificationEvent,
+  PresenceUser,
   PublishSharedWorkspaceInput,
   RealtimeStatus,
   SharedWorkspaceRecord,
@@ -21,12 +27,21 @@ export class FakeRealtimeHubGateway implements RealtimeHubGateway {
   sharedWorkspaces: SharedWorkspaceRecord[] = [];
   notifications: PrNotificationEvent[] = [];
   chatByWorkspace = new Map<string, ChatMessageRecord[]>();
+  cachedChatByWorkspace = new Map<string, ChatMessageRecord[]>();
+  mediaByAttachmentId = new Map<string, string>();
+  onlineUsers: PresenceUser[] = [];
+  participantsByWorkspace = new Map<string, ChatParticipantRecord[]>();
   unreadCounts: Record<string, number> = {};
+  alwaysOnTop = false;
   calls: Array<{ method: string; args?: unknown }> = [];
 
   private statusListeners = new Set<(status: RealtimeStatus) => void>();
   private prListeners = new Set<(notification: PrNotificationEvent) => void>();
   private chatListeners = new Set<(message: ChatMessageRecord) => void>();
+  private presenceListeners = new Set<(users: PresenceUser[]) => void>();
+  private typingListeners = new Set<(event: ChatTypingEvent) => void>();
+  private chatUpdatedListeners = new Set<(message: ChatMessageRecord) => void>();
+  private chatDeletedListeners = new Set<(event: ChatMessageDeletedEvent) => void>();
 
   static connected(hubUrl = "https://hub.example.workers.dev"): FakeRealtimeHubGateway {
     const gw = new FakeRealtimeHubGateway();
@@ -56,8 +71,52 @@ export class FakeRealtimeHubGateway implements RealtimeHubGateway {
   emitChatMessage(message: ChatMessageRecord): void {
     const existing = this.chatByWorkspace.get(message.workspaceId) ?? [];
     this.chatByWorkspace.set(message.workspaceId, [...existing, message]);
+    this.cachedChatByWorkspace.set(message.workspaceId, [...existing, message]);
     for (const listener of this.chatListeners) {
       listener(message);
+    }
+  }
+
+  emitPresence(users: PresenceUser[]): void {
+    this.onlineUsers = users;
+    for (const listener of this.presenceListeners) {
+      listener(users);
+    }
+  }
+
+  emitTyping(event: ChatTypingEvent): void {
+    for (const listener of this.typingListeners) {
+      listener(event);
+    }
+  }
+
+  emitChatUpdated(message: ChatMessageRecord): void {
+    const existing = this.chatByWorkspace.get(message.workspaceId) ?? [];
+    const next = existing.map((item) => (item.id === message.id ? message : item));
+    this.chatByWorkspace.set(message.workspaceId, next);
+    this.cachedChatByWorkspace.set(message.workspaceId, next);
+    for (const listener of this.chatUpdatedListeners) {
+      listener(message);
+    }
+  }
+
+  emitChatDeleted(event: ChatMessageDeletedEvent): void {
+    const existing = this.chatByWorkspace.get(event.workspaceId) ?? [];
+    const next = existing.map((item) =>
+      item.id === event.id
+        ? {
+            ...item,
+            body: "삭제된 메시지입니다.",
+            deletedAt: event.deletedAt,
+            mentions: [],
+            attachments: [],
+          }
+        : item,
+    );
+    this.chatByWorkspace.set(event.workspaceId, next);
+    this.cachedChatByWorkspace.set(event.workspaceId, next);
+    for (const listener of this.chatDeletedListeners) {
+      listener(event);
     }
   }
 
@@ -175,11 +234,50 @@ export class FakeRealtimeHubGateway implements RealtimeHubGateway {
     return { messages, nextBefore };
   }
 
+  async listCachedChatMessages(workspaceId: string): Promise<ChatMessageRecord[]> {
+    this.calls.push({ method: "listCachedChatMessages", args: { workspaceId } });
+    return [...(this.cachedChatByWorkspace.get(workspaceId) ?? [])];
+  }
+
+  async syncChatMessages(workspaceId: string): Promise<ChatSyncResult> {
+    this.calls.push({ method: "syncChatMessages", args: { workspaceId } });
+    const cached = this.cachedChatByWorkspace.get(workspaceId) ?? [];
+    const server = this.chatByWorkspace.get(workspaceId) ?? [];
+    const byId = new Map<string, ChatMessageRecord>();
+    for (const msg of cached) byId.set(msg.id, msg);
+    let appendedCount = 0;
+    for (const msg of server) {
+      if (!byId.has(msg.id)) appendedCount += 1;
+      byId.set(msg.id, msg);
+    }
+    const merged = Array.from(byId.values()).sort((a, b) =>
+      a.createdAt.localeCompare(b.createdAt),
+    );
+    this.cachedChatByWorkspace.set(workspaceId, merged);
+    return {
+      messages: merged,
+      appendedCount,
+      fromCache: cached.length > 0,
+    };
+  }
+
   async sendChatMessage(
     workspaceId: string,
     body: string,
+    attachments: ChatAttachmentRecord[] = [],
   ): Promise<ChatMessageRecord> {
-    this.calls.push({ method: "sendChatMessage", args: { workspaceId, body } });
+    this.calls.push({
+      method: "sendChatMessage",
+      args: { workspaceId, body, attachments },
+    });
+    const trimmed = body.trim();
+    const mentions = Array.from(
+      new Set(
+        Array.from(trimmed.matchAll(/@([a-zA-Z0-9-]+)/g)).map((m) =>
+          m[1].toLowerCase(),
+        ),
+      ),
+    );
     const message: ChatMessageRecord = {
       id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       workspaceId,
@@ -187,11 +285,140 @@ export class FakeRealtimeHubGateway implements RealtimeHubGateway {
       authorId: 7,
       authorLogin: "hyeeun",
       authorAvatarUrl: "https://example.test/avatar.png",
-      body: body.trim(),
+      body: trimmed,
       createdAt: new Date().toISOString(),
+      editedAt: null,
+      deletedAt: null,
+      mentions,
+      attachments,
     };
     this.emitChatMessage(message);
     return message;
+  }
+
+  async uploadChatImage(
+    workspaceId: string,
+    bytesBase64: string,
+    width: number,
+    height: number,
+  ): Promise<ChatAttachmentRecord> {
+    this.calls.push({
+      method: "uploadChatImage",
+      args: { workspaceId, width, height },
+    });
+    const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    this.mediaByAttachmentId.set(id, `data:image/webp;base64,${bytesBase64}`);
+    return {
+      id,
+      mimeType: "image/webp",
+      width,
+      height,
+      sizeBytes: Math.max(12, Math.floor((bytesBase64.length * 3) / 4)),
+    };
+  }
+
+  async getChatImageDataUrl(
+    workspaceId: string,
+    attachmentId: string,
+  ): Promise<string> {
+    this.calls.push({
+      method: "getChatImageDataUrl",
+      args: { workspaceId, attachmentId },
+    });
+    return (
+      this.mediaByAttachmentId.get(attachmentId) ??
+      "data:image/webp;base64,UklGRhIAAABXRUJQVlA4TAYAAAAvAAAAAAfQ//73v/+BiOh/AAA="
+    );
+  }
+
+  async editChatMessage(
+    workspaceId: string,
+    messageId: string,
+    body: string,
+  ): Promise<ChatMessageRecord> {
+    this.calls.push({
+      method: "editChatMessage",
+      args: { workspaceId, messageId, body },
+    });
+    const list = this.chatByWorkspace.get(workspaceId) ?? [];
+    const found = list.find((item) => item.id === messageId);
+    if (!found) {
+      throw new Error("Message not found");
+    }
+    const updated: ChatMessageRecord = {
+      ...found,
+      body: body.trim(),
+      editedAt: new Date().toISOString(),
+    };
+    this.emitChatUpdated(updated);
+    return updated;
+  }
+
+  async deleteChatMessage(
+    workspaceId: string,
+    messageId: string,
+  ): Promise<ChatMessageDeletedEvent> {
+    this.calls.push({
+      method: "deleteChatMessage",
+      args: { workspaceId, messageId },
+    });
+    const event: ChatMessageDeletedEvent = {
+      id: messageId,
+      workspaceId,
+      deletedAt: new Date().toISOString(),
+    };
+    this.emitChatDeleted(event);
+    return event;
+  }
+
+  async sendTypingIndicator(
+    workspaceId: string,
+    isTyping: boolean,
+  ): Promise<void> {
+    this.calls.push({
+      method: "sendTypingIndicator",
+      args: { workspaceId, isTyping },
+    });
+  }
+
+  async listPresence(): Promise<PresenceUser[]> {
+    this.calls.push({ method: "listPresence" });
+    return [...this.onlineUsers];
+  }
+
+  async listChatParticipants(
+    workspaceId: string,
+  ): Promise<ChatParticipantRecord[]> {
+    this.calls.push({ method: "listChatParticipants", args: { workspaceId } });
+    const explicit = this.participantsByWorkspace.get(workspaceId);
+    if (explicit) {
+      return [...explicit];
+    }
+    const map = new Map<number, ChatParticipantRecord>();
+    for (const msg of this.chatByWorkspace.get(workspaceId) ?? []) {
+      map.set(msg.authorId, {
+        userId: msg.authorId,
+        login: msg.authorLogin,
+        avatarUrl: msg.authorAvatarUrl,
+        lastMessageAt: msg.createdAt,
+      });
+    }
+    return Array.from(map.values());
+  }
+
+  async openChatWindow(workspaceId: string, title?: string): Promise<void> {
+    this.calls.push({
+      method: "openChatWindow",
+      args: { workspaceId, title },
+    });
+  }
+
+  async setChatWindowAlwaysOnTop(alwaysOnTop: boolean): Promise<void> {
+    this.calls.push({
+      method: "setChatWindowAlwaysOnTop",
+      args: { alwaysOnTop },
+    });
+    this.alwaysOnTop = alwaysOnTop;
   }
 
   async markChatRead(
@@ -235,6 +462,42 @@ export class FakeRealtimeHubGateway implements RealtimeHubGateway {
     this.chatListeners.add(listener);
     return () => {
       this.chatListeners.delete(listener);
+    };
+  }
+
+  async onPresence(
+    listener: (users: PresenceUser[]) => void,
+  ): Promise<Unlisten> {
+    this.presenceListeners.add(listener);
+    return () => {
+      this.presenceListeners.delete(listener);
+    };
+  }
+
+  async onTyping(
+    listener: (event: ChatTypingEvent) => void,
+  ): Promise<Unlisten> {
+    this.typingListeners.add(listener);
+    return () => {
+      this.typingListeners.delete(listener);
+    };
+  }
+
+  async onChatUpdated(
+    listener: (message: ChatMessageRecord) => void,
+  ): Promise<Unlisten> {
+    this.chatUpdatedListeners.add(listener);
+    return () => {
+      this.chatUpdatedListeners.delete(listener);
+    };
+  }
+
+  async onChatDeleted(
+    listener: (event: ChatMessageDeletedEvent) => void,
+  ): Promise<Unlisten> {
+    this.chatDeletedListeners.add(listener);
+    return () => {
+      this.chatDeletedListeners.delete(listener);
     };
   }
 }

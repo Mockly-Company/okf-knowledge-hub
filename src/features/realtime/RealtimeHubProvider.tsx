@@ -25,6 +25,7 @@ import type {
   ChatHistoryPage,
   ChatMessageRecord,
   PrNotificationEvent,
+  PresenceUser,
   PublishSharedWorkspaceInput,
   RealtimeStatus,
   SharedWorkspaceRecord,
@@ -37,6 +38,8 @@ export interface RealtimeHubContextValue {
   sharedWorkspaces: SharedWorkspaceRecord[];
   isLoadingSharedWorkspaces: boolean;
   unreadCounts: Record<string, number>;
+  onlineUsers: PresenceUser[];
+  typingUsersByWorkspace: Record<string, string[]>;
   activeToastNotification: PrNotificationEvent | null;
   dismissToast(): void;
   setHubUrl(url: string | null): Promise<RealtimeStatus>;
@@ -111,10 +114,15 @@ export function RealtimeHubProvider({
       : null;
 
   const [status, setStatus] = useState<RealtimeStatus>(DEFAULT_STATUS);
+  const [onlineUsers, setOnlineUsers] = useState<PresenceUser[]>([]);
+  const [typingUsersByWorkspace, setTypingUsersByWorkspace] = useState<
+    Record<string, string[]>
+  >({});
   const [activeToast, setActiveToast] = useState<PrNotificationEvent | null>(
     null,
   );
   const activeChatWorkspaceIdRef = useRef<string | null>(null);
+  const typingTimersRef = useRef<Map<string, number>>(new Map());
   const currentUserIdRef = useRef<number | null>(currentUserId);
   useEffect(() => {
     currentUserIdRef.current = currentUserId;
@@ -128,6 +136,23 @@ export function RealtimeHubProvider({
   useEffect(() => {
     let mounted = true;
     const unlisteners: Array<() => void> = [];
+    const timers = typingTimersRef.current;
+
+    const removeTyper = (workspaceId: string, login: string) => {
+      setTypingUsersByWorkspace((prev) => {
+        const list = prev[workspaceId];
+        if (!list || !list.includes(login)) {
+          return prev;
+        }
+        const nextList = list.filter((item) => item !== login);
+        if (nextList.length === 0) {
+          const rest = { ...prev };
+          delete rest[workspaceId];
+          return rest;
+        }
+        return { ...prev, [workspaceId]: nextList };
+      });
+    };
 
     void gateway.getStatus().then((initial) => {
       if (mounted) {
@@ -139,6 +164,10 @@ export function RealtimeHubProvider({
       gateway.onStatus((next) => {
         if (mounted) {
           setStatus(next);
+          if (next.state !== "connected") {
+            setOnlineUsers([]);
+            setTypingUsersByWorkspace({});
+          }
         }
       }),
       gateway.onPrNotification((notification) => {
@@ -154,6 +183,7 @@ export function RealtimeHubProvider({
         if (!mounted) {
           return;
         }
+        removeTyper(message.workspaceId, message.authorLogin);
         queryClient.setQueryData<ChatHistoryPage | undefined>(
           realtimeKeys.chat(message.workspaceId),
           (current) => {
@@ -170,6 +200,7 @@ export function RealtimeHubProvider({
           },
         );
         if (
+          !message.deletedAt &&
           activeChatWorkspaceIdRef.current !== message.workspaceId &&
           message.authorId !== currentUserIdRef.current
         ) {
@@ -183,6 +214,89 @@ export function RealtimeHubProvider({
           );
         }
       }),
+      gateway.onChatUpdated((message) => {
+        if (!mounted) {
+          return;
+        }
+        queryClient.setQueryData<ChatHistoryPage | undefined>(
+          realtimeKeys.chat(message.workspaceId),
+          (current) => {
+            if (!current) {
+              return current;
+            }
+            return {
+              ...current,
+              messages: current.messages.map((item) =>
+                item.id === message.id ? message : item,
+              ),
+            };
+          },
+        );
+      }),
+      gateway.onChatDeleted((event) => {
+        if (!mounted) {
+          return;
+        }
+        queryClient.setQueryData<ChatHistoryPage | undefined>(
+          realtimeKeys.chat(event.workspaceId),
+          (current) => {
+            if (!current) {
+              return current;
+            }
+            return {
+              ...current,
+              messages: current.messages.map((item) =>
+                item.id === event.id
+                  ? {
+                      ...item,
+                      body: "삭제된 메시지입니다.",
+                      deletedAt: event.deletedAt,
+                      mentions: [],
+                      attachments: [],
+                    }
+                  : item,
+              ),
+            };
+          },
+        );
+      }),
+      gateway.onPresence((users) => {
+        if (mounted) {
+          setOnlineUsers(users);
+        }
+      }),
+      gateway.onTyping((event) => {
+        if (!mounted || event.userId === currentUserIdRef.current) {
+          return;
+        }
+        const timerKey = `${event.workspaceId}::${event.login}`;
+        const prevTimer = timers.get(timerKey);
+        if (prevTimer !== undefined) {
+          window.clearTimeout(prevTimer);
+          timers.delete(timerKey);
+        }
+        if (!event.isTyping) {
+          removeTyper(event.workspaceId, event.login);
+          return;
+        }
+        setTypingUsersByWorkspace((prev) => {
+          const existing = prev[event.workspaceId] ?? [];
+          if (existing.includes(event.login)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [event.workspaceId]: [...existing, event.login],
+          };
+        });
+        const nextTimer = window.setTimeout(() => {
+          timers.delete(timerKey);
+          if (mounted) {
+            removeTyper(event.workspaceId, event.login);
+          }
+        }, 5_000);
+        timers.set(timerKey, nextTimer);
+      }),
     ]).then((registered) => {
       if (!mounted) {
         for (const fn of registered) {
@@ -195,6 +309,10 @@ export function RealtimeHubProvider({
 
     return () => {
       mounted = false;
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
       for (const fn of unlisteners) {
         fn();
       }
@@ -233,6 +351,24 @@ export function RealtimeHubProvider({
 
   const isConnectedAndAuthed =
     authStatus === "authenticated" && status.state === "connected";
+
+  useEffect(() => {
+    if (!isConnectedAndAuthed) {
+      return;
+    }
+    let active = true;
+    void gateway
+      .listPresence()
+      .then((users) => {
+        if (active) {
+          setOnlineUsers(users);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [gateway, isConnectedAndAuthed]);
 
   const sharedWorkspacesQuery = useQuery<SharedWorkspaceRecord[]>({
     queryKey: realtimeKeys.sharedWorkspaces,
@@ -343,6 +479,8 @@ export function RealtimeHubProvider({
       sharedWorkspaces: sharedWorkspacesQuery.data ?? [],
       isLoadingSharedWorkspaces: sharedWorkspacesQuery.isFetching,
       unreadCounts: unreadCountsQuery.data ?? {},
+      onlineUsers,
+      typingUsersByWorkspace,
       activeToastNotification: activeToast,
       dismissToast,
       setHubUrl,
@@ -359,6 +497,7 @@ export function RealtimeHubProvider({
       dismissToast,
       gateway,
       markWorkspaceChatRead,
+      onlineUsers,
       publishSharedWorkspace,
       reconnect,
       refreshSharedWorkspaces,
@@ -367,6 +506,7 @@ export function RealtimeHubProvider({
       sharedWorkspacesQuery.data,
       sharedWorkspacesQuery.isFetching,
       status,
+      typingUsersByWorkspace,
       unreadCountsQuery.data,
     ],
   );

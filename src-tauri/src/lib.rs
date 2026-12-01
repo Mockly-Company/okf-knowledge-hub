@@ -209,6 +209,17 @@ pub fn run() {
             commands::realtime::send_workspace_chat_message,
             commands::realtime::mark_workspace_chat_read,
             commands::realtime::list_workspace_chat_unread_counts,
+            commands::realtime::list_cached_workspace_chat_messages,
+            commands::realtime::sync_workspace_chat_messages,
+            commands::realtime::edit_workspace_chat_message,
+            commands::realtime::delete_workspace_chat_message,
+            commands::realtime::send_workspace_chat_typing,
+            commands::realtime::list_realtime_presence,
+            commands::realtime::list_workspace_chat_participants,
+            commands::realtime::upload_workspace_chat_image,
+            commands::realtime::get_workspace_chat_image_data_url,
+            commands::realtime::open_chat_window,
+            commands::realtime::set_chat_window_always_on_top,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run OkHub");

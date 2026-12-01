@@ -8,6 +8,10 @@ database_name = "mockly-hub"
 database_id = "726bd60d-1f08-4d6f-a73a-9a5fdc3ae807"
 migrations_dir = "migrations"
 
+[[r2_buckets]]
+binding = "CHAT_MEDIA"
+bucket_name = "okhub-chat-media"
+
 [[durable_objects.bindings]]
 name = "REALTIME_HUB"
 class_name = "WorkspaceRealtimeHub"

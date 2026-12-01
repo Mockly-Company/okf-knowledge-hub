@@ -7,6 +7,7 @@ import { HomePage } from "@/pages/HomePage";
 import { ProjectPage } from "@/pages/ProjectPage";
 import { ChatPage } from "@/pages/ChatPage";
 import { SettingsPage } from "@/pages/SettingsPage";
+import { StandaloneChatWindowPage } from "@/pages/StandaloneChatWindowPage";
 import { StandaloneDocumentWindowPage } from "@/pages/StandaloneDocumentWindowPage";
 import { DesignSystemPage } from "@/pages/DesignSystemPage";
 import { WorkspaceGate } from "@/features/workspace-connection/WorkspaceGate";
@@ -139,6 +140,14 @@ export function AppRoutes({
           }
         />
         <Route
+          path="chat-window"
+          element={
+            <StandaloneChatWindowPage
+              projectBoardGateway={projectBoardGateway}
+            />
+          }
+        />
+        <Route
           element={
             <ConnectedAppShell
               documentsGateway={documentsGateway}
@@ -190,7 +199,10 @@ export function AppRoutes({
               />
             }
           />
-          <Route path="chat" element={<ChatPage />} />
+          <Route
+            path="chat"
+            element={<ChatPage projectBoardGateway={projectBoardGateway} />}
+          />
           <Route path="settings" element={<SettingsPage aiGateway={aiGateway} />} />
           <Route path="dev/design-system" element={<DesignSystemPage />} />
           <Route path="*" element={<RouteNotFoundScreen />} />

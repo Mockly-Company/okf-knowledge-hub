@@ -24,6 +24,12 @@ function Probe() {
       <output aria-label="rt-unread">
         {String(realtime.unreadCounts["ws-alpha"] ?? 0)}
       </output>
+      <output aria-label="rt-online">
+        {realtime.onlineUsers.map((u) => u.login).join(",")}
+      </output>
+      <output aria-label="rt-typing">
+        {(realtime.typingUsersByWorkspace["ws-alpha"] ?? []).join(",")}
+      </output>
     </div>
   );
 }
@@ -126,5 +132,89 @@ describe("RealtimeHubProvider", () => {
         realtimeKeys.chat("ws-alpha"),
       )?.messages,
     ).toHaveLength(1);
+  });
+
+  it("tracks presence, typing indicator, and live chat update/delete events", async () => {
+    const queryClient = createTestQueryClient();
+    const realtimeGateway = FakeRealtimeHubGateway.connected();
+    const msg = {
+      id: "m-edit-1",
+      workspaceId: "ws-alpha",
+      installationId: 1001,
+      authorId: 99,
+      authorLogin: "donggeun",
+      authorAvatarUrl: "",
+      body: "초안 확인 중",
+      createdAt: "2026-12-01T10:00:00Z",
+    };
+    queryClient.setQueryData(realtimeKeys.chat("ws-alpha"), {
+      messages: [msg],
+      nextBefore: null,
+    });
+
+    render(
+      <TestQueryProvider client={queryClient}>
+        <WorkspaceConnectionProvider
+          gateway={FakeWorkspaceConnectionGateway.connected()}
+        >
+          <RealtimeHubProvider gateway={realtimeGateway}>
+            <Probe />
+          </RealtimeHubProvider>
+        </WorkspaceConnectionProvider>
+      </TestQueryProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("rt-state")).toHaveTextContent("connected"),
+    );
+
+    act(() => {
+      realtimeGateway.emitPresence([
+        { userId: 99, login: "donggeun", avatarUrl: "" },
+      ]);
+      realtimeGateway.emitTyping({
+        workspaceId: "ws-alpha",
+        userId: 99,
+        login: "donggeun",
+        isTyping: true,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("rt-online")).toHaveTextContent("donggeun");
+      expect(screen.getByLabelText("rt-typing")).toHaveTextContent("donggeun");
+    });
+
+    act(() => {
+      realtimeGateway.emitChatUpdated({
+        ...msg,
+        body: "수정된 초안",
+        editedAt: "2026-12-01T10:01:00Z",
+      });
+    });
+
+    await waitFor(() => {
+      const updated = queryClient.getQueryData<{
+        messages: Array<{ id: string; body: string; editedAt?: string | null }>;
+      }>(realtimeKeys.chat("ws-alpha"))?.messages[0];
+      expect(updated?.body).toBe("수정된 초안");
+      expect(updated?.editedAt).toBe("2026-12-01T10:01:00Z");
+    });
+
+    act(() => {
+      realtimeGateway.emitChatDeleted({
+        id: "m-edit-1",
+        workspaceId: "ws-alpha",
+        deletedAt: "2026-12-01T10:02:00Z",
+      });
+    });
+
+    await waitFor(() => {
+      const deleted = queryClient.getQueryData<{
+        messages: Array<{ id: string; body: string; deletedAt?: string | null }>;
+      }>(realtimeKeys.chat("ws-alpha"))?.messages[0];
+      expect(deleted?.body).toBe("삭제된 메시지입니다.");
+      expect(deleted?.deletedAt).toBe("2026-12-01T10:02:00Z");
+    });
   });
 });

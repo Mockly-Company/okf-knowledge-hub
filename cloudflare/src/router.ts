@@ -1,8 +1,11 @@
 import { signSessionJwt, verifySessionJwt } from "./crypto";
 import { GithubAuthError, verifyGithubUserAndInstallations } from "./github";
 import type {
+  ChatAttachmentRecord,
   ChatMessageRecord,
+  ChatParticipantRecord,
   Env,
+  PresenceUser,
   PrNotificationEvent,
   SessionClaims,
   SharedWorkspaceRecord,
@@ -11,6 +14,134 @@ import { broadcastToInstallation, handleGithubWebhook } from "./webhook";
 
 const MAX_CHAT_BODY_LEN = 2000;
 const MAX_WORKSPACE_META_LEN = 200;
+const MAX_CHAT_ATTACHMENTS = 4;
+const MAX_CHAT_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const ATTACHMENT_ID_RE = /^[a-zA-Z0-9-]{8,64}$/;
+
+export function isWebpMagicBytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 12) {
+    return false;
+  }
+  // RIFF....WEBP
+  return (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  );
+}
+
+function attachmentR2Key(
+  installationId: number,
+  workspaceId: string,
+  attachmentId: string,
+): string {
+  return `chat/${installationId}/${encodeURIComponent(workspaceId)}/${attachmentId}.webp`;
+}
+
+function parseAttachmentsJson(raw: unknown): ChatAttachmentRecord[] {
+  if (typeof raw !== "string" || !raw.trim()) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return sanitizeAttachments(parsed) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function sanitizeAttachments(raw: unknown): ChatAttachmentRecord[] | null {
+  if (raw === undefined || raw === null) {
+    return [];
+  }
+  if (!Array.isArray(raw) || raw.length > MAX_CHAT_ATTACHMENTS) {
+    return null;
+  }
+  const result: ChatAttachmentRecord[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") {
+      return null;
+    }
+    const candidate = item as Record<string, unknown>;
+    const id = typeof candidate.id === "string" ? candidate.id.trim() : "";
+    const mimeType = candidate.mimeType;
+    const width = Number(candidate.width ?? 0);
+    const height = Number(candidate.height ?? 0);
+    const sizeBytes = Number(candidate.sizeBytes ?? 0);
+    if (
+      !ATTACHMENT_ID_RE.test(id) ||
+      seen.has(id) ||
+      mimeType !== "image/webp" ||
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      width < 0 ||
+      height < 0 ||
+      width > 8192 ||
+      height > 8192 ||
+      !Number.isFinite(sizeBytes) ||
+      sizeBytes <= 0 ||
+      sizeBytes > MAX_CHAT_ATTACHMENT_BYTES
+    ) {
+      return null;
+    }
+    seen.add(id);
+    result.push({
+      id,
+      mimeType: "image/webp",
+      width: Math.round(width),
+      height: Math.round(height),
+      sizeBytes: Math.round(sizeBytes),
+    });
+  }
+  return result;
+}
+
+export function extractMentions(body: string): string[] {
+  const seen = new Set<string>();
+  const mentions: string[] = [];
+  const regex = /(?:^|[\s(])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(body)) !== null) {
+    const login = match[1];
+    const key = login.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      mentions.push(login);
+    }
+  }
+  return mentions;
+}
+
+function mapChatRow(row: Record<string, unknown>): ChatMessageRecord {
+  const deletedAt = typeof row.deleted_at === "string" ? row.deleted_at : null;
+  const body = deletedAt ? "" : String(row.body);
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    installationId: Number(row.installation_id),
+    authorId: Number(row.author_id),
+    authorLogin: String(row.author_login),
+    authorAvatarUrl: String(row.author_avatar_url),
+    body,
+    createdAt: String(row.created_at),
+    editedAt: typeof row.edited_at === "string" ? row.edited_at : null,
+    deletedAt,
+    mentions: deletedAt ? [] : extractMentions(body),
+    attachments: deletedAt ? [] : parseAttachmentsJson(row.attachments_json),
+  };
+}
+
+function getHubStub(env: Env, installationId: number): DurableObjectStub {
+  return env.REALTIME_HUB.get(
+    env.REALTIME_HUB.idFromName(`installation:${installationId}`),
+  );
+}
 
 function isValidWorkspaceId(id: string): boolean {
   return (
@@ -163,13 +294,38 @@ export async function handleRequest(
     if (!hasInstallationAccess(session, installationId)) {
       return jsonError(403, "Forbidden installation");
     }
-    const stub = env.REALTIME_HUB.get(
-      env.REALTIME_HUB.idFromName(`installation:${installationId}`),
-    );
+    const stub = getHubStub(env, installationId);
     const forwardUrl = new URL("https://realtime-hub.internal/connect");
     forwardUrl.searchParams.set("installationId", String(installationId));
     forwardUrl.searchParams.set("userId", String(session.sub));
+    forwardUrl.searchParams.set("login", session.login);
+    forwardUrl.searchParams.set("avatarUrl", session.avatarUrl);
     return stub.fetch(new Request(forwardUrl.toString(), request));
+  }
+
+  if (request.method === "GET" && path === "/api/realtime/presence") {
+    const merged = new Map<number, PresenceUser>();
+    await Promise.all(
+      session.installationIds.map(async (installationId) => {
+        const stub = getHubStub(env, installationId);
+        const res = await stub.fetch(
+          `https://realtime-hub.internal/presence?installationId=${installationId}`,
+        );
+        if (!res.ok) {
+          return;
+        }
+        const payload = (await res.json()) as { onlineUsers?: PresenceUser[] };
+        for (const user of payload.onlineUsers ?? []) {
+          if (!merged.has(user.userId)) {
+            merged.set(user.userId, user);
+          }
+        }
+      }),
+    );
+    const onlineUsers = Array.from(merged.values()).sort((a, b) =>
+      a.login.localeCompare(b.login),
+    );
+    return Response.json({ onlineUsers });
   }
 
   if (request.method === "GET" && path === "/api/workspaces") {
@@ -478,8 +634,106 @@ export async function handleRequest(
       return chatGuard;
     }
 
-    const limit = clampLimit(url.searchParams.get("limit"), 50, 100);
+    const limit = clampLimit(url.searchParams.get("limit"), 100, 100);
     const before = url.searchParams.get("before")?.trim() ?? "";
+    const after = url.searchParams.get("after")?.trim() ?? "";
+    if (before && after) {
+      return jsonError(400, "Cannot specify both 'before' and 'after' cursors");
+    }
+    const stub = getHubStub(env, installationId);
+
+    if (!before) {
+      try {
+        const cacheUrl = new URL("https://realtime-hub.internal/cache/recent");
+        cacheUrl.searchParams.set("workspaceId", workspaceId);
+        cacheUrl.searchParams.set("limit", String(limit));
+        if (after) {
+          cacheUrl.searchParams.set("after", after);
+        }
+        const cacheRes = await stub.fetch(cacheUrl.toString());
+        if (cacheRes.ok) {
+          const cached = (await cacheRes.json()) as {
+            warmed?: boolean;
+            hit?: boolean;
+            messages?: ChatMessageRecord[];
+            nextBefore?: string | null;
+          };
+          if (cached.hit && Array.isArray(cached.messages)) {
+            return Response.json({
+              messages: cached.messages,
+              nextBefore: cached.nextBefore ?? null,
+            });
+          }
+          if (!cached.warmed) {
+            const warmSql = `SELECT id, workspace_id, installation_id, author_id, author_login, author_avatar_url, body, created_at, edited_at, deleted_at, attachments_json
+              FROM chat_messages
+              WHERE workspace_id = ? AND installation_id = ?
+              ORDER BY created_at DESC, id DESC
+              LIMIT 101`;
+            const warmResult = await env.DB.prepare(warmSql)
+              .bind(workspaceId, installationId)
+              .all<Record<string, unknown>>();
+            const warmRows = warmResult.results ?? [];
+            const warmHasMore = warmRows.length > 100;
+            const latestHundred = (warmHasMore ? warmRows.slice(0, 100) : warmRows)
+              .map(mapChatRow)
+              .reverse();
+            await stub.fetch("https://realtime-hub.internal/cache/warm", {
+              method: "POST",
+              body: JSON.stringify({
+                workspaceId,
+                messages: latestHundred,
+                hasMoreOlder: warmHasMore,
+              }),
+            });
+            const retryRes = await stub.fetch(cacheUrl.toString());
+            if (retryRes.ok) {
+              const retried = (await retryRes.json()) as {
+                hit?: boolean;
+                messages?: ChatMessageRecord[];
+                nextBefore?: string | null;
+              };
+              if (retried.hit && Array.isArray(retried.messages)) {
+                return Response.json({
+                  messages: retried.messages,
+                  nextBefore: retried.nextBefore ?? null,
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // Fallback to D1 directly if DO cache lookup fails
+      }
+    }
+
+    if (after && !before) {
+      const binds: unknown[] = [workspaceId, installationId];
+      const sep = after.indexOf("|");
+      let afterClause: string;
+      if (sep !== -1) {
+        const afterCreatedAt = after.slice(0, sep);
+        const afterId = after.slice(sep + 1);
+        afterClause = "AND (created_at > ? OR (created_at = ? AND id > ?))";
+        binds.push(afterCreatedAt, afterCreatedAt, afterId);
+      } else {
+        afterClause = "AND created_at > ?";
+        binds.push(after);
+      }
+      binds.push(limit);
+
+      const sql = `SELECT id, workspace_id, installation_id, author_id, author_login, author_avatar_url, body, created_at, edited_at, deleted_at, attachments_json
+        FROM chat_messages
+        WHERE workspace_id = ? AND installation_id = ? ${afterClause}
+        ORDER BY created_at ASC, id ASC
+        LIMIT ?`;
+      const result = await env.DB.prepare(sql)
+        .bind(...binds)
+        .all<Record<string, unknown>>();
+      const messages = (result.results ?? []).map(mapChatRow);
+      return Response.json({ messages, nextBefore: null });
+    }
+
     const binds: unknown[] = [workspaceId, installationId];
     let beforeClause = "";
     if (before) {
@@ -497,7 +751,7 @@ export async function handleRequest(
     }
     binds.push(limit + 1);
 
-    const sql = `SELECT id, workspace_id, installation_id, author_id, author_login, author_avatar_url, body, created_at
+    const sql = `SELECT id, workspace_id, installation_id, author_id, author_login, author_avatar_url, body, created_at, edited_at, deleted_at, attachments_json
       FROM chat_messages
       WHERE workspace_id = ? AND installation_id = ? ${beforeClause}
       ORDER BY created_at DESC, id DESC
@@ -508,18 +762,7 @@ export async function handleRequest(
     const rows = result.results ?? [];
     const hasMore = rows.length > limit;
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
-    const messages: ChatMessageRecord[] = pageRows
-      .map((row) => ({
-        id: String(row.id),
-        workspaceId: String(row.workspace_id),
-        installationId: Number(row.installation_id),
-        authorId: Number(row.author_id),
-        authorLogin: String(row.author_login),
-        authorAvatarUrl: String(row.author_avatar_url),
-        body: String(row.body),
-        createdAt: String(row.created_at),
-      }))
-      .reverse();
+    const messages: ChatMessageRecord[] = pageRows.map(mapChatRow).reverse();
     const nextBefore =
       hasMore && messages.length > 0
         ? `${messages[0].createdAt}|${messages[0].id}`
@@ -533,7 +776,7 @@ export async function handleRequest(
     if (!isValidWorkspaceId(workspaceId)) {
       return jsonError(400, "Invalid workspace id");
     }
-    let body: { installationId?: unknown; body?: unknown };
+    let body: { installationId?: unknown; body?: unknown; attachments?: unknown };
     try {
       body = (await request.json()) as typeof body;
     } catch {
@@ -552,8 +795,12 @@ export async function handleRequest(
       return chatGuard;
     }
     const text = typeof body.body === "string" ? body.body.trim() : "";
-    if (!text) {
-      return jsonError(400, "Message body cannot be empty");
+    const attachments = sanitizeAttachments(body.attachments);
+    if (attachments === null) {
+      return jsonError(400, "Invalid chat attachments payload");
+    }
+    if (!text && attachments.length === 0) {
+      return jsonError(400, "Message body or image attachment is required");
     }
     if (text.length > MAX_CHAT_BODY_LEN) {
       return jsonError(
@@ -571,12 +818,19 @@ export async function handleRequest(
       authorAvatarUrl: session.avatarUrl,
       body: text,
       createdAt: new Date().toISOString(),
+      editedAt: null,
+      deletedAt: null,
+      mentions: extractMentions(text),
+      attachments,
     };
+
+    const attachmentsJson =
+      attachments.length > 0 ? JSON.stringify(attachments) : null;
 
     await env.DB.prepare(
       `INSERT INTO chat_messages (
-        id, workspace_id, installation_id, author_id, author_login, author_avatar_url, body, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, workspace_id, installation_id, author_id, author_login, author_avatar_url, body, created_at, attachments_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         message.id,
@@ -587,6 +841,7 @@ export async function handleRequest(
         message.authorAvatarUrl,
         message.body,
         message.createdAt,
+        attachmentsJson,
       )
       .run();
 
@@ -600,12 +855,313 @@ export async function handleRequest(
       .bind(workspaceId, session.sub, message.id, message.createdAt)
       .run();
 
+    try {
+      await getHubStub(env, installationId).fetch(
+        "https://realtime-hub.internal/cache/append",
+        {
+          method: "POST",
+          body: JSON.stringify({ workspaceId, message }),
+        },
+      );
+    } catch {
+      // Best-effort DO ring buffer update
+    }
+
     await broadcastToInstallation(env, installationId, {
       type: "chat_message",
       message,
     });
 
     return Response.json({ message }, { status: 201 });
+  }
+
+  const chatParticipantsMatch = path.match(
+    /^\/api\/workspaces\/([^/]+)\/chat\/participants$/,
+  );
+  if (chatParticipantsMatch && request.method === "GET") {
+    const workspaceId = decodeURIComponent(chatParticipantsMatch[1]).trim();
+    if (!isValidWorkspaceId(workspaceId)) {
+      return jsonError(400, "Invalid workspace id");
+    }
+    const installationId = Number(url.searchParams.get("installationId") ?? "0");
+    if (!hasInstallationAccess(session, installationId)) {
+      return jsonError(403, "Forbidden installation");
+    }
+    const chatGuard = await ensureChatWorkspaceInstallation(
+      env,
+      workspaceId,
+      installationId,
+    );
+    if (chatGuard) {
+      return chatGuard;
+    }
+
+    const sql = `SELECT author_id, author_login, author_avatar_url, created_at AS last_message_at
+      FROM (
+        SELECT author_id, author_login, author_avatar_url, created_at,
+          ROW_NUMBER() OVER (PARTITION BY author_id ORDER BY created_at DESC, id DESC) AS rn
+        FROM chat_messages
+        WHERE workspace_id = ? AND installation_id = ?
+      )
+      WHERE rn = 1
+      ORDER BY last_message_at DESC`;
+    const result = await env.DB.prepare(sql)
+      .bind(workspaceId, installationId)
+      .all<Record<string, unknown>>();
+    const participants: ChatParticipantRecord[] = (result.results ?? []).map(
+      (row) => ({
+        userId: Number(row.author_id),
+        login: String(row.author_login),
+        avatarUrl: String(row.author_avatar_url ?? ""),
+        lastMessageAt: String(row.last_message_at),
+      }),
+    );
+    return Response.json({ participants });
+  }
+
+  const chatAttachmentsUploadMatch = path.match(
+    /^\/api\/workspaces\/([^/]+)\/chat\/attachments$/,
+  );
+  if (chatAttachmentsUploadMatch && request.method === "POST") {
+    const workspaceId = decodeURIComponent(chatAttachmentsUploadMatch[1]).trim();
+    if (!isValidWorkspaceId(workspaceId)) {
+      return jsonError(400, "Invalid workspace id");
+    }
+    const installationId = Number(url.searchParams.get("installationId") ?? "0");
+    if (!hasInstallationAccess(session, installationId)) {
+      return jsonError(403, "Forbidden installation");
+    }
+    const chatGuard = await ensureChatWorkspaceInstallation(
+      env,
+      workspaceId,
+      installationId,
+    );
+    if (chatGuard) {
+      return chatGuard;
+    }
+    if (!env.CHAT_MEDIA) {
+      return jsonError(503, "Chat media storage is not configured");
+    }
+
+    const contentType = request.headers.get("Content-Type") ?? "";
+    if (!contentType.toLowerCase().startsWith("image/webp")) {
+      return jsonError(400, "Only image/webp attachments are accepted");
+    }
+    const rawContentLength = request.headers.get("Content-Length");
+    if (rawContentLength !== null) {
+      const declaredLength = Number(rawContentLength);
+      if (
+        !Number.isFinite(declaredLength) ||
+        declaredLength > MAX_CHAT_ATTACHMENT_BYTES
+      ) {
+        return jsonError(413, "Attachment exceeds 5MB limit");
+      }
+    }
+    const buf = await request.arrayBuffer();
+    if (buf.byteLength === 0) {
+      return jsonError(400, "Attachment body cannot be empty");
+    }
+    if (buf.byteLength > MAX_CHAT_ATTACHMENT_BYTES) {
+      return jsonError(413, "Attachment exceeds 5MB limit");
+    }
+    const bytes = new Uint8Array(buf);
+    if (!isWebpMagicBytes(bytes)) {
+      return jsonError(400, "Invalid WebP image signature");
+    }
+
+    const rawWidth = Number(url.searchParams.get("width") ?? "0");
+    const rawHeight = Number(url.searchParams.get("height") ?? "0");
+    const width =
+      Number.isFinite(rawWidth) && rawWidth > 0 && rawWidth <= 8192
+        ? Math.round(rawWidth)
+        : 0;
+    const height =
+      Number.isFinite(rawHeight) && rawHeight > 0 && rawHeight <= 8192
+        ? Math.round(rawHeight)
+        : 0;
+
+    const attachment: ChatAttachmentRecord = {
+      id: crypto.randomUUID(),
+      mimeType: "image/webp",
+      width,
+      height,
+      sizeBytes: bytes.byteLength,
+    };
+    const key = attachmentR2Key(installationId, workspaceId, attachment.id);
+    await env.CHAT_MEDIA.put(key, bytes, {
+      httpMetadata: {
+        contentType: "image/webp",
+      },
+    });
+    return Response.json({ attachment }, { status: 201 });
+  }
+
+  const chatAttachmentGetMatch = path.match(
+    /^\/api\/workspaces\/([^/]+)\/chat\/attachments\/([^/]+)$/,
+  );
+  if (chatAttachmentGetMatch && request.method === "GET") {
+    const workspaceId = decodeURIComponent(chatAttachmentGetMatch[1]).trim();
+    const attachmentId = decodeURIComponent(chatAttachmentGetMatch[2]).trim();
+    if (
+      !isValidWorkspaceId(workspaceId) ||
+      !ATTACHMENT_ID_RE.test(attachmentId)
+    ) {
+      return jsonError(400, "Invalid workspace or attachment id");
+    }
+    const installationId = Number(url.searchParams.get("installationId") ?? "0");
+    if (!hasInstallationAccess(session, installationId)) {
+      return jsonError(403, "Forbidden installation");
+    }
+    const chatGuard = await ensureChatWorkspaceInstallation(
+      env,
+      workspaceId,
+      installationId,
+    );
+    if (chatGuard) {
+      return chatGuard;
+    }
+    if (!env.CHAT_MEDIA) {
+      return jsonError(503, "Chat media storage is not configured");
+    }
+    const key = attachmentR2Key(installationId, workspaceId, attachmentId);
+    const object = await env.CHAT_MEDIA.get(key);
+    if (!object) {
+      return jsonError(404, "Attachment not found");
+    }
+    const headers = new Headers();
+    headers.set("Content-Type", "image/webp");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+    headers.set("Content-Disposition", "inline");
+    headers.set("Cache-Control", "private, max-age=31536000, immutable");
+    return new Response(object.body, { status: 200, headers });
+  }
+
+  const chatMessageMatch = path.match(
+    /^\/api\/workspaces\/([^/]+)\/chat\/([^/]+)$/,
+  );
+  if (
+    chatMessageMatch &&
+    chatMessageMatch[2] !== "read" &&
+    chatMessageMatch[2] !== "participants" &&
+    chatMessageMatch[2] !== "attachments"
+  ) {
+    const workspaceId = decodeURIComponent(chatMessageMatch[1]).trim();
+    const messageId = decodeURIComponent(chatMessageMatch[2]).trim();
+    if (!isValidWorkspaceId(workspaceId) || !messageId || messageId === "read") {
+      return jsonError(400, "Invalid workspace or message id");
+    }
+
+    const existing = await env.DB.prepare(
+      `SELECT id, workspace_id, installation_id, author_id, author_login, author_avatar_url, body, created_at, edited_at, deleted_at, attachments_json
+       FROM chat_messages
+       WHERE workspace_id = ? AND id = ?`,
+    )
+      .bind(workspaceId, messageId)
+      .first<Record<string, unknown>>();
+    if (!existing) {
+      return jsonError(404, "Chat message not found");
+    }
+    const installationId = Number(existing.installation_id);
+    if (!hasInstallationAccess(session, installationId)) {
+      return jsonError(403, "Forbidden installation");
+    }
+    if (Number(existing.author_id) !== session.sub) {
+      return jsonError(403, "Only message author can modify this message");
+    }
+
+    if (request.method === "PATCH") {
+      if (existing.deleted_at) {
+        return jsonError(400, "Deleted message cannot be edited");
+      }
+      let body: { body?: unknown };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return jsonError(400, "Invalid JSON request body");
+      }
+      const text = typeof body.body === "string" ? body.body.trim() : "";
+      if (!text) {
+        return jsonError(400, "Message body cannot be empty");
+      }
+      if (text.length > MAX_CHAT_BODY_LEN) {
+        return jsonError(
+          400,
+          `Message body exceeds ${MAX_CHAT_BODY_LEN} characters`,
+        );
+      }
+      const editedAt = new Date().toISOString();
+      await env.DB.prepare(
+        "UPDATE chat_messages SET body = ?, edited_at = ? WHERE workspace_id = ? AND id = ?",
+      )
+        .bind(text, editedAt, workspaceId, messageId)
+        .run();
+
+      const updated: ChatMessageRecord = {
+        ...mapChatRow(existing),
+        body: text,
+        editedAt,
+        deletedAt: null,
+        mentions: extractMentions(text),
+      };
+      try {
+        await getHubStub(env, installationId).fetch(
+          "https://realtime-hub.internal/cache/update",
+          {
+            method: "POST",
+            body: JSON.stringify({ workspaceId, message: updated }),
+          },
+        );
+      } catch {
+        // Best-effort DO ring buffer update
+      }
+      await broadcastToInstallation(env, installationId, {
+        type: "chat_message_updated",
+        message: updated,
+      });
+      return Response.json({ message: updated });
+    }
+
+    if (request.method === "DELETE") {
+      const deletedAt = new Date().toISOString();
+      const existingAttachments = parseAttachmentsJson(existing.attachments_json);
+      await env.DB.prepare(
+        "UPDATE chat_messages SET body = '', deleted_at = ?, attachments_json = NULL WHERE workspace_id = ? AND id = ?",
+      )
+        .bind(deletedAt, workspaceId, messageId)
+        .run();
+
+      if (env.CHAT_MEDIA && existingAttachments.length > 0) {
+        try {
+          await env.CHAT_MEDIA.delete(
+            existingAttachments.map((att) =>
+              attachmentR2Key(installationId, workspaceId, att.id),
+            ),
+          );
+        } catch {
+          // Best-effort R2 media cleanup
+        }
+      }
+
+      try {
+        await getHubStub(env, installationId).fetch(
+          "https://realtime-hub.internal/cache/delete",
+          {
+            method: "POST",
+            body: JSON.stringify({ workspaceId, messageId, deletedAt }),
+          },
+        );
+      } catch {
+        // Best-effort DO ring buffer update
+      }
+      await broadcastToInstallation(env, installationId, {
+        type: "chat_message_deleted",
+        workspaceId,
+        messageId,
+        deletedAt,
+      });
+      return Response.json({ ok: true, workspaceId, messageId, deletedAt });
+    }
   }
 
   const chatReadMatch = path.match(/^\/api\/workspaces\/([^/]+)\/chat\/read$/);
@@ -671,6 +1227,7 @@ export async function handleRequest(
         ON c.workspace_id = m.workspace_id AND c.user_id = ?
       WHERE m.installation_id IN (${placeholders(session.installationIds.length)})
         AND m.author_id != ?
+        AND m.deleted_at IS NULL
         AND (
           c.last_read_at IS NULL
           OR m.created_at > c.last_read_at

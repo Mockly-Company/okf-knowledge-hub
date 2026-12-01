@@ -73,6 +73,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
+          assets=(release-assets/*)
+          if (( ${#assets[@]} == 0 )); then
+            echo "No release assets downloaded" >&2
+            exit 1
+          fi
           ls -la release-assets
 
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
@@ -98,15 +104,15 @@ jobs:
             mapfile -t existing_assets < <(
               gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
             )
-            for asset in "${existing_assets[@]}"; do
+            for asset in "${existing_assets[@]:-}"; do
               if [[ "$asset" == *.dmg || "$asset" == *.exe || "$asset" == *.msi ]]; then
                 gh release delete-asset "$TAG" "$asset" --yes --repo "$GITHUB_REPOSITORY" || true
               fi
             done
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES" "${PRERELEASE_ARGS[@]}"
-            gh release upload "$TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" release-assets/* \
+            gh release create "$TAG" "${assets[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "$TITLE" \

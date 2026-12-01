@@ -927,12 +927,20 @@ impl AppServices {
         mut self,
         sink: Arc<dyn crate::realtime::service::RealtimeEventSink>,
     ) -> Self {
-        self.realtime = Arc::new(crate::realtime::service::RealtimeHubService::new(
-            self.local_settings.clone(),
-            self.auth.clone(),
-            self.github.clone(),
-            sink,
-        ));
+        let cache_dir = self
+            .workspace_save_journal_path
+            .as_ref()
+            .and_then(|path| path.parent())
+            .map(|root| root.join("realtime-chat-cache"));
+        self.realtime = Arc::new(
+            crate::realtime::service::RealtimeHubService::new(
+                self.local_settings.clone(),
+                self.auth.clone(),
+                self.github.clone(),
+                sink,
+            )
+            .with_cache_dir(cache_dir),
+        );
         self
     }
 
