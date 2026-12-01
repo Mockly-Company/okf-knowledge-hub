@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as ActiveProjectModule from "@/features/active-project/ActiveProjectProvider";
 import { DocumentsProvider } from "@/features/documents/DocumentsProvider";
@@ -12,8 +12,8 @@ import {
 } from "./useDocsRepositorySync";
 
 function Sync({ gateway }: { gateway: FakeDocsRepositoryGateway }) {
-  useDocsRepositorySync(gateway);
-  return <DocsPullNotice />;
+  const retry = useDocsRepositorySync(gateway);
+  return <DocsPullNotice retry={retry} />;
 }
 
 function renderSync(gateway: FakeDocsRepositoryGateway, documents = new FakeDocumentsGateway()) {
@@ -35,6 +35,20 @@ function mockActiveProject(id: string) {
 }
 
 describe("useDocsRepositorySync", () => {
+  it("keeps a passive stale status through retries and clears it after success", async () => {
+    const gateway = new FakeDocsRepositoryGateway();
+    const pull = vi.spyOn(gateway, "pull").mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("still offline")).mockResolvedValueOnce("up_to_date");
+    renderSync(gateway);
+    const stale = await screen.findByText("이전 버전 표시 중");
+    expect(stale.closest("button")).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name:"다시 시도"}));
+    await waitFor(() => expect(pull).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("이전 버전 표시 중")).toBeVisible();
+    fireEvent.click(await screen.findByRole("button", {name:"다시 시도"}));
+    expect(await screen.findByText("최신 문서를 불러왔어요.")).toBeVisible();
+    expect(screen.queryByText("이전 버전 표시 중")).toBeNull();
+  });
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
   });

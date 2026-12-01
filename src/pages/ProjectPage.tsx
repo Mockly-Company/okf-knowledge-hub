@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectOption } from "@/components/ui/select";
 import { StatusFeedback } from "@/components/ui/status-feedback";
+import { PageToast, usePageToast } from "@/components/ui/page-toast";
 import { Tooltip } from "@/components/ui/tooltip";
 import {
   Dialog,
@@ -759,21 +760,13 @@ export function ProjectPage({
   }, [resetBoardSync, workspaceResetKey]);
 
   const [teamSettingsOpen, setTeamSettingsOpen] = useState(false);
-  const [teamSaveToast, setTeamSaveToast] = useState<string | null>(null);
+  const {toast:teamSaveToast, setToast:setTeamSaveToast} = usePageToast();
   const [aiStartConfirm, setAiStartConfirm] =
     useState<AiStartConfirmState | null>(null);
   const [assignAndStartError, setAssignAndStartError] = useState<string | null>(
     null,
   );
   const cancelAiConfirmButtonRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    if (!teamSaveToast) {
-      return;
-    }
-    const timer = window.setTimeout(() => setTeamSaveToast(null), 5000);
-    return () => window.clearTimeout(timer);
-  }, [teamSaveToast]);
 
   const teamAssigneesQuery = useQuery<WorkspaceTeamAssigneesSnapshot>({
     queryKey: projectBoardKeys.teamAssignees(workspaceResetKey),
@@ -800,7 +793,7 @@ export function ProjectPage({
         snapshot,
       );
       setTeamSettingsOpen(false);
-      setTeamSaveToast("담당 설정을 저장했습니다.");
+      setTeamSaveToast({tone:"success",text:"담당 설정을 저장했습니다."});
     },
   });
 
@@ -1855,13 +1848,7 @@ export function ProjectPage({
         }}
       />
 
-      {teamSaveToast ? (
-        <div className="fixed right-[var(--space-4)] bottom-[var(--space-4)] z-50 w-max max-w-[min(420px,calc(100vw-32px))]">
-          <StatusFeedback variant="toast" tone="success">
-            {teamSaveToast}
-          </StatusFeedback>
-        </div>
-      ) : null}
+      <PageToast toast={teamSaveToast} />
     </section>
   );
 }

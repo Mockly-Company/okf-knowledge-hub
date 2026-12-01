@@ -639,7 +639,6 @@ export function DocumentsPage({
         />
       ) : null}
       <NotOkfNotice gateway={repositoryGateway} />
-      <DocsPullNotice />
       <PlanningPrReviewSection />
 
       {state.documentNotice ? (
@@ -707,10 +706,10 @@ export function DocumentsPage({
             void openDocumentInNewWindow(path, viewMode, title)
           }
           toolbarAction={
-            <Button className="documents-page__new-document" onClick={() => openNewDocument("docs")}>
+            <div className="documents-page__toolbar-actions"><DocsPullNotice /><Button className="documents-page__new-document" onClick={() => openNewDocument("docs")}>
               <FilePlus2 aria-hidden="true" />
               새 문서
-            </Button>
+            </Button></div>
           }
         />
         </div>

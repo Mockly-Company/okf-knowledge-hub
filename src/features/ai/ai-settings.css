@@ -44,8 +44,7 @@
 .ai-settings .ai-client-selected{background:var(--color-primary-soft);color:var(--color-primary-text);border-color:var(--color-primary-action)}
 .ai-rule-input{resize:vertical;min-height:220px;padding:var(--space-3);border:1px solid var(--color-border);border-radius:var(--radius-md);font-family:monospace}
 .ai-editor-content{overflow:auto;margin-block:var(--space-4)}
-.ai-rule-guidance{margin-block-end:var(--space-3);font-size:var(--font-meta-size);line-height:var(--font-meta-line)}
-.ai-rule-toast{position:absolute;z-index:1;inset-inline-end:var(--dialog-padding);inset-block-end:calc(var(--dialog-padding) + var(--control-height) + var(--space-2));width:max-content;max-width:calc(100% - var(--dialog-padding) - var(--dialog-padding));pointer-events:none}
+.ai-rule-feedback{min-block-size:var(--font-meta-line);text-align:end;color:var(--color-error);font-size:var(--font-meta-size);line-height:var(--font-meta-line)}
 .ai-review{width:min(1000px,calc(100vw - 48px))}
 .ai-diff{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3)}
 .ai-diff h3{margin-bottom:var(--space-2)}

@@ -54,7 +54,9 @@ describe("workspace save flow",()=>{
     const api = gateway(); api.saveScenario="unknown";
     const first=render(<WorkspaceManagementPage gateway={api}/>);
     const dialog=await review(); fireEvent.click(within(dialog).getByRole("button",{name:"저장"}));
-    expect(await screen.findByText("저장 결과를 확인하지 못했어요.")).toBeInTheDocument();
+    expect(await within(dialog).findByText("저장 결과를 확인하지 못했어요.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button",{name:"결과 확인"})).toBeEnabled();
+    expect(within(dialog).queryByRole("button",{name:"저장"})).toBeNull();
     first.unmount(); render(<WorkspaceManagementPage gateway={api}/>);
     fireEvent.click(await screen.findByRole("button",{name:"결과 확인"}));
     expect(await screen.findByText("저장했어요.")).toBeInTheDocument();

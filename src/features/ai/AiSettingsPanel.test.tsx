@@ -134,13 +134,17 @@ describe("AiSettingsPanel", () => {
     await user.click(screen.getByRole("button",{name:"변경 내용 확인"}));
     await user.click(screen.getByRole("button",{name:"저장"}));
     const toast=await screen.findByText("GitHub에 연결하지 못했습니다.");
-    expect(toast.closest("[data-feedback-variant]")).toHaveAttribute("data-feedback-variant","toast");
+    expect(toast.closest(".ai-rule-feedback")).toContainElement(toast);
+    expect(toast.closest("[data-feedback-variant='toast']")).toBeNull();
     expect(screen.getByLabelText("변경 후 규칙")).toHaveTextContent("내 초안");
     expect(screen.getByRole("button",{name:"저장"})).toBeEnabled();
-    await waitFor(()=>expect(toast).not.toBeInTheDocument(),{timeout:6500});
+    await waitFor(()=>expect(screen.queryByText("GitHub에 연결하지 못했습니다.")).not.toBeInTheDocument(),{timeout:6500});
     await user.click(screen.getByRole("button",{name:"저장"}));
     await waitFor(()=>expect(save).toHaveBeenCalledTimes(2));
     expect(save).toHaveBeenLastCalledWith("R_docs","A","내 초안");
+    const result = await screen.findByText("규칙을 저장했어요.");
+    expect(result.closest("[data-feedback-variant='toast']")).not.toBeNull();
+    expect(screen.queryByRole("button",{name:"알림 닫기"})).toBeNull();
   });
 
   it.each([true,false])("checks an uncertain save without sending another write (already reflected: %s)", async (reflected) => {
@@ -225,7 +229,7 @@ describe("AiSettingsPanel", () => {
     await user.type(cliInput, "opencode");
     await user.click(screen.getByRole("button", { name: "저장" }));
 
-    expect(await screen.findByText("저장했습니다.")).toBeInTheDocument();
+    expect(await screen.findByText("실행 명령을 저장했어요.")).toBeInTheDocument();
     expect(gateway.sets).toHaveLength(1);
     expect(gateway.sets[0]).toBe("opencode");
     expect((await gateway.getConfig()).cli_command).toBe("opencode");
@@ -257,7 +261,7 @@ describe("AiSettingsPanel", () => {
     await user.type(cliInput, "opencode");
     await user.click(screen.getByRole("button", { name: "저장" }));
 
-    expect(await screen.findByText("저장했습니다.")).toBeInTheDocument();
+    expect(await screen.findByText("실행 명령을 저장했어요.")).toBeInTheDocument();
     // 저장 후 같은 키 구독자가 새 값을 다시 읽는다.
     expect(await screen.findByText("opencode")).toBeInTheDocument();
   });

@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Tooltip } from "@/components/ui/tooltip";
 import { StatusFeedback } from "@/components/ui/status-feedback";
+import { FEEDBACK_DURATION_MS, PageToast, usePageToast } from "@/components/ui/page-toast";
 import { useOptionalActiveProject } from "@/features/active-project/ActiveProjectProvider";
 import type { AiGateway, TeamRules } from "./AiGateway";
 import { aiKeys } from "./queryKeys";
@@ -31,6 +32,11 @@ const rulesSizeMessage = "규칙은 200 KB 이하로 작성해 주세요.";
 
 function CopyBlock({content, label, action}:{content:string;label:string;action:string}) {
   const [status,setStatus] = useState<"copied"|"failed"|null>(null);
+  useEffect(() => {
+    if (status !== "copied") return;
+    const timer = window.setTimeout(() => setStatus(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [status]);
   async function copy() {
     try {
       await (isTauri() ? writeText(content) : navigator.clipboard.writeText(content));
@@ -87,13 +93,13 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
   const [client,setClient] = useState(0);
   const [command,setCommand] = useState<string|null>(null);
   const [draft,setDraft] = useState<Draft|null>(null);
-  const [notice,setNotice] = useState("");
-  const [ruleToast,setRuleToast] = useState<{text:string}|null>(null);
+  const {toast,setToast} = usePageToast();
+  const [ruleFeedback,setRuleFeedback] = useState<{text:string}|null>(null);
   useEffect(()=>{
-    if(!ruleToast)return;
-    const timeout=window.setTimeout(()=>setRuleToast(null),4000);
+    if(!ruleFeedback)return;
+    const timeout=window.setTimeout(()=>setRuleFeedback(null),FEEDBACK_DURATION_MS);
     return ()=>window.clearTimeout(timeout);
-  },[ruleToast]);
+  },[ruleFeedback]);
   const config = useQuery({queryKey:aiKeys.config,queryFn:()=>gateway.getConfig()});
   const team = useQuery({queryKey:["ai","teamRules",scope],queryFn:async ():Promise<TeamRules>=>{
     if(gateway.loadTeamRules) return gateway.loadTeamRules();
@@ -104,12 +110,13 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
   const commandSave = useMutation({mutationFn:(value:string)=>gateway.setConfig(value),onSuccess:(_,value)=>{
     cache.setQueryData(aiKeys.config,{cli_command:value});
     setCommand(null);
+    setToast({tone:"success",text:"실행 명령을 저장했어요."});
     void cache.invalidateQueries({queryKey:aiKeys.config});
-  }});
+  },onError:()=>setToast({tone:"error",text:"실행 명령을 저장하지 못했어요. 다시 시도해 주세요."})});
   function finishRuleSave(value:Draft, text:string) {
     if(value.scope===scope){
       setDraft(null);
-      setNotice(text);
+      setToast({tone:"success",text});
     }
     if(value.type==="team"){
       void cache.invalidateQueries({queryKey:["ai","teamRules",value.scope]});
@@ -123,15 +130,15 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
     } else if(value.type==="app" && gateway.saveAppRules) {
       await gateway.saveAppRules(value.base,value.text);
     } else throw new Error("이 규칙을 저장할 수 없습니다.");
-  },onMutate:()=>setRuleToast(null),
-  onSuccess:(_,value)=>finishRuleSave(value,"규칙을 저장했습니다."),
+  },onMutate:()=>setRuleFeedback(null),
+  onSuccess:(_,value)=>finishRuleSave(value,"규칙을 저장했어요."),
   onError:(error,value)=>{
     const action=saveRecovery(error);
-    if(value.scope===scope&&(action==="retry"||action==="edit")){
-      setRuleToast({text:message(error,"규칙을 저장하지 못했습니다.")});
+    if(value.scope===scope&&action==="retry"){
+      setRuleFeedback({text:message(error,"규칙을 저장하지 못했습니다.")});
     }
   }});
-  useEffect(()=>{setDraft(null);setNotice("");setRuleToast(null);},[scope]);
+  useEffect(()=>{setDraft(null);setToast(null);setRuleFeedback(null);},[scope,setToast]);
   const recovery = ruleSave.isError?saveRecovery(ruleSave.error):null;
   const refreshReview = useMutation({mutationFn:async ({value,submitted}:{value:Draft;submitted?:string})=>{
     let latestDraft:Draft;
@@ -153,7 +160,7 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
   }});
   function openDraft(type:Draft["type"], text:string) {
     const base=(type==="team"?team.data?.content:common.data?.content)??null;
-    setNotice("");setRuleToast(null);ruleSave.reset();refreshReview.reset();
+    setToast(null);setRuleFeedback(null);ruleSave.reset();refreshReview.reset();
     setDraft({type,base,text,review:false,scope,snapshot:type==="team"?team.data:undefined});
   }
   function rulePanel(type:Draft["type"]) {
@@ -194,6 +201,7 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
   const ruleGuidance=refreshReview.isError?"최신 규칙을 불러오지 못했습니다.":
     recovery==="compare"?"다른 변경이 먼저 반영됐습니다.":recovery==="check"?"저장 결과를 확인하지 못했습니다.":
     recovery==="blocked"?message(ruleSave.error,"지금은 규칙을 저장할 수 없습니다."):
+    recovery==="edit"&&draft?.review?message(ruleSave.error,rulesSizeMessage):
     draft?.type==="team"&&!draft.snapshot?.canEdit?noWrite:null;
   const changed=draft!==null&&draft.text!==(draft.base??"");
   const tooLarge=draft!==null&&new TextEncoder().encode(draft.text).length>rulesLimit;
@@ -213,7 +221,6 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
     <section className="ai-card" aria-label="AI 작업 규칙">
       <h3>AI 작업 규칙</h3>
       <div>{rulePanel("team")}{rulePanel("app")}</div>
-      {notice&&<p role="status" className="ai-help">{notice}</p>}
     </section>
     <section className="ai-card">
       <details className="ai-disclosure ai-custom">
@@ -225,8 +232,7 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
             <Button type="submit" variant="secondary" disabled={!config.isSuccess||commandSave.isPending} loading={commandSave.isPending}>저장</Button>
           </form>
           <p className="ai-help">다른 AI CLI를 사용할 때만 입력하세요.</p>
-          {(config.isError||commandSave.isError)&&<StatusFeedback variant="field" tone="error">{message(config.error??commandSave.error,"AI 설정을 불러오거나 저장하지 못했습니다.")}</StatusFeedback>}
-          {commandSave.isSuccess&&<p role="status">저장했습니다.</p>}
+          {config.isError&&<StatusFeedback variant="field" tone="error">{message(config.error,"AI 설정을 불러오지 못했습니다.")}</StatusFeedback>}
         </div>
       </details>
     </section>
@@ -244,7 +250,10 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
             <p id={inputId+"-rules-limit"} className="ai-help" role={tooLarge?"alert":undefined}>{tooLarge?rulesSizeMessage:"최대 200 KB"}</p>
           </>}
         </div>
-        {ruleGuidance&&<StatusFeedback variant="field" tone="error" className="ai-rule-guidance">{ruleGuidance}</StatusFeedback>}
+        <div className="ai-rule-feedback">
+          {ruleGuidance?<StatusFeedback variant="field" tone="error">{ruleGuidance}</StatusFeedback>:
+            <p role="status" className="m-0">{draft.review?ruleFeedback?.text:null}</p>}
+        </div>
         <div className="flex flex-wrap justify-end gap-2">
           <Button type="button" variant="secondary" disabled={busy} onClick={()=>draft.review?setDraft({...draft,review:false}):setDraft(null)}>{draft.review?"이전":"취소"}</Button>
           {!draft.review?<Button type="button" disabled={!changed||tooLarge} onClick={()=>setDraft({...draft,review:true})}>변경 내용 확인</Button>:
@@ -255,8 +264,8 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
               저장
             </Button>}
         </div>
-        {ruleToast&&<StatusFeedback variant="toast" tone="error" className="ai-rule-toast">{ruleToast.text}</StatusFeedback>}
       </DialogContent>}
     </Dialog>
+    {draft===null&&<PageToast toast={toast}/>}
   </div>;
 }
