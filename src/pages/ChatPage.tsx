@@ -160,6 +160,8 @@ export function ChatPage({
   const listBottomRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lightboxCloseRef = useRef<HTMLButtonElement | null>(null);
+  const lastFocusedBeforeLightboxRef = useRef<HTMLElement | null>(null);
   const lastTypingSentAtRef = useRef<number>(0);
   const typingStopTimerRef = useRef<number | null>(null);
 
@@ -647,11 +649,31 @@ export function ChatPage({
   }
 
   async function handleAttachFiles(fileList: FileList | File[]) {
-    const incoming = Array.from(fileList).filter((file) =>
-      file.type.startsWith("image/") ||
-      /\.(png|jpe?g|webp|gif|svg)$/i.test(file.name),
+    const allFiles = Array.from(fileList);
+    const hasSvg = allFiles.some(
+      (file) =>
+        file.type.trim().toLowerCase() === "image/svg+xml" ||
+        /\.svg$/i.test(file.name),
     );
+    const incoming = allFiles.filter((file) => {
+      const mime = file.type.trim().toLowerCase();
+      if (mime === "image/svg+xml" || /\.svg$/i.test(file.name)) {
+        return false;
+      }
+      return (
+        mime === "image/png" ||
+        mime === "image/jpeg" ||
+        mime === "image/webp" ||
+        mime === "image/gif" ||
+        /\.(png|jpe?g|webp|gif)$/i.test(file.name)
+      );
+    });
     if (incoming.length === 0) {
+      if (hasSvg) {
+        setSendError(
+          "보안상 SVG 이미지는 전송할 수 없습니다. PNG/JPG/WebP/GIF 이미지를 사용해 주세요.",
+        );
+      }
       return;
     }
     const availableSlots = Math.max(0, 4 - pendingImages.length);
@@ -659,7 +681,11 @@ export function ChatPage({
       setSendError("이미지는 한 번에 최대 4장까지 첨부할 수 있습니다.");
       return;
     }
-    if (incoming.length > availableSlots) {
+    if (hasSvg) {
+      setSendError(
+        "보안상 SVG 이미지는 제외되었습니다. PNG/JPG/WebP/GIF 이미지만 첨부할 수 있습니다.",
+      );
+    } else if (incoming.length > availableSlots) {
       setSendError("이미지는 한 번에 최대 4장까지 첨부할 수 있습니다.");
     } else {
       setSendError(null);
@@ -684,6 +710,45 @@ export function ChatPage({
       );
     } finally {
       setCompressingImages(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!lightboxUrl) {
+      return;
+    }
+    const previousFocus = document.activeElement;
+    if (previousFocus instanceof HTMLElement) {
+      lastFocusedBeforeLightboxRef.current = previousFocus;
+    }
+    requestAnimationFrame(() => {
+      lightboxCloseRef.current?.focus();
+    });
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeLightbox();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [lightboxUrl]);
+
+  function openLightbox(url: string) {
+    setLightboxUrl(url);
+  }
+
+  function closeLightbox() {
+    setLightboxUrl(null);
+    const restoreTarget = lastFocusedBeforeLightboxRef.current;
+    lastFocusedBeforeLightboxRef.current = null;
+    if (restoreTarget && restoreTarget.isConnected) {
+      requestAnimationFrame(() => {
+        restoreTarget.focus();
+      });
     }
   }
 
@@ -1073,7 +1138,7 @@ export function ChatPage({
                                     workspaceId={workspaceId}
                                     attachment={attachment}
                                     gateway={realtime.gateway}
-                                    onPreview={setLightboxUrl}
+                                    onPreview={openLightbox}
                                   />
                                 ))}
                               </div>
@@ -1415,7 +1480,13 @@ export function ChatPage({
           role="dialog"
           aria-modal="true"
           aria-label="이미지 확대 보기"
-          onClick={() => setLightboxUrl(null)}
+          onClick={closeLightbox}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              closeLightbox();
+            }
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-[var(--space-6)]"
         >
           <div
@@ -1429,9 +1500,10 @@ export function ChatPage({
             />
             <div className="mt-[var(--space-2)] flex justify-end">
               <Button
+                ref={lightboxCloseRef}
                 type="button"
                 variant="secondary"
-                onClick={() => setLightboxUrl(null)}
+                onClick={closeLightbox}
               >
                 <X aria-hidden="true" strokeWidth={1.75} />
                 닫기

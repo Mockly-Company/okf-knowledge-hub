@@ -880,6 +880,16 @@ describe("Cloudflare Realtime Hub router", () => {
     expect(deltaPayload.messages.map((m) => m.id)).toEqual([m2.id]);
     expect(deltaPayload.messages[0]?.mentions).toEqual(["alice"]);
 
+    // Reject conflicting before+after cursors with 400
+    const conflictRes = await handleRequest(
+      new Request(
+        `https://hub.example/api/workspaces/ws-chat-v2/chat?installationId=1001&before=${encodeURIComponent(m2.id)}&after=${encodeURIComponent(`${m1.createdAt}|${m1.id}`)}`,
+        { headers: { Authorization: `Bearer ${bobToken}` } },
+      ),
+      env,
+    );
+    expect(conflictRes.status).toBe(400);
+
     // Bob cannot edit Alice's message; Alice can
     const forbiddenEdit = await handleRequest(
       new Request(

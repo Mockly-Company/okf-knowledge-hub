@@ -385,11 +385,11 @@ impl RealtimeHubService {
         &self,
         workspace_id: &str,
     ) -> Result<Vec<ChatMessageRecord>, AppError> {
-        self.cache.load_messages(workspace_id)
+        self.cache.load_messages(workspace_id).await
     }
 
     pub async fn sync_chat_messages(&self, workspace_id: &str) -> Result<ChatSyncResult, AppError> {
-        let local_messages = self.cache.load_messages(workspace_id)?;
+        let local_messages = self.cache.load_messages(workspace_id).await?;
         let (hub_url, auth) = match self.require_configured_and_authed() {
             Ok(pair) => pair,
             Err(error) => {
@@ -407,7 +407,7 @@ impl RealtimeHubService {
         let installation_id = self
             .resolve_installation_for_workspace(&hub_url, &auth, workspace_id)
             .await?;
-        let after_cursor = self.cache.last_cursor(workspace_id)?;
+        let after_cursor = self.cache.last_cursor(workspace_id).await?;
         let page = match self
             .client
             .list_chat_messages(
@@ -434,7 +434,10 @@ impl RealtimeHubService {
             }
         };
 
-        let (merged, appended_count) = self.cache.merge_messages(workspace_id, page.messages)?;
+        let (merged, appended_count) = self
+            .cache
+            .merge_messages(workspace_id, page.messages)
+            .await?;
         Ok(ChatSyncResult {
             messages: merged,
             appended_count,
@@ -467,7 +470,8 @@ impl RealtimeHubService {
         if before.is_none() && !page.messages.is_empty() {
             let _ = self
                 .cache
-                .merge_messages(workspace_id, page.messages.clone());
+                .merge_messages(workspace_id, page.messages.clone())
+                .await;
         }
         Ok(page)
     }
@@ -493,7 +497,10 @@ impl RealtimeHubService {
                 &attachments,
             )
             .await?;
-        let _ = self.cache.upsert_message(workspace_id, created.clone());
+        let _ = self
+            .cache
+            .upsert_message(workspace_id, created.clone())
+            .await;
         Ok(created)
     }
 
@@ -535,7 +542,10 @@ impl RealtimeHubService {
                 height,
             )
             .await?;
-        let _ = self.cache.save_media(workspace_id, &record.id, &bytes);
+        let _ = self
+            .cache
+            .save_media(workspace_id, &record.id, &bytes)
+            .await;
         Ok(record)
     }
 
@@ -544,7 +554,7 @@ impl RealtimeHubService {
         workspace_id: &str,
         attachment_id: &str,
     ) -> Result<String, AppError> {
-        if let Some(cached_bytes) = self.cache.load_media(workspace_id, attachment_id)? {
+        if let Some(cached_bytes) = self.cache.load_media(workspace_id, attachment_id).await? {
             if is_webp_magic_bytes(&cached_bytes) {
                 let b64 = base64::engine::general_purpose::STANDARD.encode(cached_bytes);
                 return Ok(format!("data:image/webp;base64,{b64}"));
@@ -571,7 +581,10 @@ impl RealtimeHubService {
                 "유효하지 않은 WebP 이미지 응답입니다.",
             ));
         }
-        let _ = self.cache.save_media(workspace_id, attachment_id, &bytes);
+        let _ = self
+            .cache
+            .save_media(workspace_id, attachment_id, &bytes)
+            .await;
         let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
         Ok(format!("data:image/webp;base64,{b64}"))
     }
@@ -587,7 +600,10 @@ impl RealtimeHubService {
             .client
             .edit_chat_message(&hub_url, &auth, workspace_id, message_id, body)
             .await?;
-        let _ = self.cache.upsert_message(workspace_id, updated.clone());
+        let _ = self
+            .cache
+            .upsert_message(workspace_id, updated.clone())
+            .await;
         Ok(updated)
     }
 
@@ -603,7 +619,8 @@ impl RealtimeHubService {
             .await?;
         let _ = self
             .cache
-            .mark_deleted(workspace_id, message_id, &deleted.deleted_at);
+            .mark_deleted(workspace_id, message_id, &deleted.deleted_at)
+            .await;
         Ok(deleted)
     }
 
@@ -935,14 +952,14 @@ async fn run_ws_loop(
                                                 sink.emit_pr_notification(&notification);
                                             }
                                             RealtimeServerFrame::ChatMessage { message } => {
-                                                let _ = cache.upsert_message(&message.workspace_id, message.clone());
+                                                let _ = cache.upsert_message(&message.workspace_id, message.clone()).await;
                                                 sink.emit_chat_message(&message);
                                                 if should_notify_mention(current_user_login.as_deref(), &message) {
                                                     sink.emit_mention_notification(&message);
                                                 }
                                             }
                                             RealtimeServerFrame::ChatMessageUpdated { message } => {
-                                                let _ = cache.upsert_message(&message.workspace_id, message.clone());
+                                                let _ = cache.upsert_message(&message.workspace_id, message.clone()).await;
                                                 sink.emit_chat_updated(&message);
                                             }
                                             RealtimeServerFrame::ChatMessageDeleted {
@@ -950,7 +967,7 @@ async fn run_ws_loop(
                                                 workspace_id,
                                                 deleted_at,
                                             } => {
-                                                let _ = cache.mark_deleted(&workspace_id, &message_id, &deleted_at);
+                                                let _ = cache.mark_deleted(&workspace_id, &message_id, &deleted_at).await;
                                                 sink.emit_chat_deleted(&ChatMessageDeletedEvent {
                                                     id: message_id,
                                                     workspace_id,

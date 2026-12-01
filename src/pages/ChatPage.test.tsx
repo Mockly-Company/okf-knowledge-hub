@@ -416,7 +416,10 @@ describe("ChatPage", () => {
     expect(
       await screen.findByRole("dialog", { name: "이미지 확대 보기" }),
     ).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "닫기" }));
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "이미지 확대 보기" })).toBeNull(),
+    );
 
     compressSpy.mockRestore();
   });

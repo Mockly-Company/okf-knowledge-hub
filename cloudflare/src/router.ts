@@ -637,6 +637,9 @@ export async function handleRequest(
     const limit = clampLimit(url.searchParams.get("limit"), 100, 100);
     const before = url.searchParams.get("before")?.trim() ?? "";
     const after = url.searchParams.get("after")?.trim() ?? "";
+    if (before && after) {
+      return jsonError(400, "Cannot specify both 'before' and 'after' cursors");
+    }
     const stub = getHubStub(env, installationId);
 
     if (!before) {
