@@ -103,7 +103,9 @@ export function accountSessionReducer(
         : state;
     case "authEventReceived": {
       if (action.event.status === "reauthentication_required") {
-        return { status: "reauthentication_required", error: null };
+        return state.status === "authenticated"
+          ? { status: "reauthentication_required", error: null }
+          : state;
       }
       if (action.event.requestId !== activeLoginRequestId(state)) return state;
       if (action.event.status === "authenticated") {

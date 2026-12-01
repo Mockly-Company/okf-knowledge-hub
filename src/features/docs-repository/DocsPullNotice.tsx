@@ -31,7 +31,7 @@ export function DocsPullNotice({ retry }: { retry?: RetryDocsSync } = {}) {
         <span>{stale ? "이전 버전 표시 중" : skippedLabel}</span>
       </span>}
       {sync && <Button variant="secondary" type="button" className="documents-sync-button" disabled={state?.pending} onClick={async () => {
-        if (await sync()) setToast({tone:"success",text:"최신 문서를 불러왔어요."});
+        if (await sync()) setToast({tone:"success",text:"문서 동기화 요청을 처리했어요."});
       }}>
         <RefreshCw aria-hidden="true"/>{state?.pending ? "동기화 중…" : stale ? "다시 시도" : "동기화"}
       </Button>}

@@ -41,6 +41,8 @@ export function useDocsRepositorySync(gateway: DocsRepositoryGateway): RetryDocs
     lastPullAtMsRef.current = null;
     // 받기가 오래 걸려도 다음 주기와 겹쳐 같은 저장소를 동시에 갱신하지 않는다.
     let pulling = false;
+    // A later pull can be up to date even when the reader failed to reload.
+    let refreshPending = false;
     const pull = async () => {
       if (pulling) return false;
       pulling = true;
@@ -49,7 +51,11 @@ export function useDocsRepositorySync(gateway: DocsRepositoryGateway): RetryDocs
       let outcome: DocsPullState["outcome"] = "failed";
       try {
         outcome = await gateway.pull();
-        if (outcome === "updated" && !stopped) await refresh();
+        if (outcome === "updated") refreshPending = true;
+        if (!stopped && refreshPending && (outcome === "updated" || outcome === "up_to_date")) {
+          refreshPending = !(await refresh());
+          if (refreshPending) outcome = "failed";
+        }
       } catch (error) {
         outcome = "failed";
         console.warn("[docs-repository] pull failed", error);

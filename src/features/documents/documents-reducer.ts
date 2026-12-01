@@ -85,6 +85,14 @@ export type DocumentsAction =
       type: "sessionStarted";
       sessionId: string;
       snapshot: DocumentSessionSnapshot;
+      versionUnavailable?: boolean;
+      resumeSelection?: {
+        path: string;
+        version: SelectedDocumentVersion | null;
+        workspaceId: string | null;
+        repositoryFullName: string | null;
+        branch: string | null;
+      };
     }
   | { type: "sessionFailed"; sessionId: string; error: AppError }
   | { type: "documentEventReceived"; event: DocumentEventEnvelope }
@@ -445,13 +453,29 @@ export function documentsReducer(
             branch: action.snapshot.branch,
           }
         : state;
-      if (action.snapshot.revision <= state.latestRevision) return next;
-      next = applyAuthoritativeSnapshot(
-        next,
-        action.snapshot,
-        action.snapshot.revision,
-        `session:${action.sessionId}:${action.snapshot.revision}`,
-      );
+      const requestId = `session:${action.sessionId}:${action.snapshot.revision}`;
+      if (action.snapshot.revision > state.latestRevision) {
+        next = applyAuthoritativeSnapshot(next, action.snapshot, action.snapshot.revision, requestId);
+      }
+      const resume = action.resumeSelection;
+      if (resume &&
+          resume.workspaceId === next.workspaceId &&
+          resume.repositoryFullName === next.repositoryFullName &&
+          resume.branch === next.branch &&
+          next.catalog.documents.some(document => document.path === resume.path)) {
+        next = openCurrentDocument({ ...next, documentsHomeRequested: false }, resume.path, requestId);
+        if (resume.version) {
+          return documentsReducer(next, {
+            type: "documentVersionRequested",
+            sessionId: action.sessionId,
+            requestId,
+            version: resume.version,
+          });
+        }
+        if (action.versionUnavailable) {
+          return { ...next, documentNotice: "이전에 보던 버전을 다시 열지 못했어요. 현재 문서를 표시해요." };
+        }
+      }
       return next;
     }
 

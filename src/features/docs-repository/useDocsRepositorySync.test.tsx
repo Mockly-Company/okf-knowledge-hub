@@ -35,6 +35,23 @@ function mockActiveProject(id: string) {
 }
 
 describe("useDocsRepositorySync", () => {
+  it("keeps retry available when the document session rejects the refresh request", async () => {
+    const gateway = new FakeDocsRepositoryGateway();
+    vi.spyOn(gateway, "pull").mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce("updated").mockResolvedValueOnce("up_to_date");
+    const files = new FakeDocumentsGateway();
+    const refresh = vi.spyOn(files, "refreshSession")
+      .mockRejectedValueOnce(new Error("index unavailable")).mockResolvedValueOnce(undefined);
+    renderSync(gateway, files);
+    await screen.findByText("이전 버전 표시 중");
+    fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("button", { name: "다시 시도" })).toBeEnabled();
+    expect(screen.queryByText("문서 동기화 요청을 처리했어요.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    expect(await screen.findByText("문서 동기화 요청을 처리했어요.")).toBeVisible();
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
   it("keeps a passive stale status through retries and clears it after success", async () => {
     const gateway = new FakeDocsRepositoryGateway();
     const pull = vi.spyOn(gateway, "pull").mockRejectedValueOnce(new Error("offline"))
@@ -46,7 +63,7 @@ describe("useDocsRepositorySync", () => {
     await waitFor(() => expect(pull).toHaveBeenCalledTimes(2));
     expect(screen.getByText("이전 버전 표시 중")).toBeVisible();
     fireEvent.click(await screen.findByRole("button", {name:"다시 시도"}));
-    expect(await screen.findByText("최신 문서를 불러왔어요.")).toBeVisible();
+    expect(await screen.findByText("문서 동기화 요청을 처리했어요.")).toBeVisible();
     expect(screen.queryByText("이전 버전 표시 중")).toBeNull();
   });
   beforeEach(() => {

@@ -88,6 +88,55 @@ describe("App", () => {
     expect(window.location.hash).toBe("#/documents");
   });
 
+  it("reads the same historical document again after signing back in", async () => {
+    const gateway = FakeWorkspaceConnectionGateway.connected();
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{ id: "docs:guide", title: "Guide workspace", project: null, docsRepository: { repositoryId: "R_GUIDE", fullName: "okf/example-knowledge" } }];
+    docs.activeWorkspaceId = "docs:guide";
+    const files = new FakeDocumentsGateway();
+    const firstPageCursor = { beforeCommitOid: "ffffffffff", trackedPath: "docs/guide.md" };
+    const issuedSessions = new Set<string>();
+    let originalSession: string | undefined;
+    vi.spyOn(files, "listDocumentHistory").mockImplementation(async (sessionId, _path, cursor) => {
+      originalSession ??= sessionId;
+      if (sessionId !== originalSession && cursor === null) {
+        return { items: [], nextCursor: firstPageCursor };
+      }
+      issuedSessions.add(sessionId);
+      return {
+        items: [{ commitOid: "aabbccddeeff", shortOid: "aabbccd", pathAtCommit: "docs/renamed-guide.md", authorName: "Kim", authoredAtUnix: 1_721_000_000, message: "이전 이름" }],
+        nextCursor: null,
+      };
+    });
+    const readVersion = files.readDocumentVersion.bind(files);
+    vi.spyOn(files, "readDocumentVersion").mockImplementation(async (...args) => {
+      if (!issuedSessions.has(args[0])) throw new Error("version not issued for this session");
+      return readVersion(...args);
+    });
+    const startSession = files.startSession.bind(files);
+    vi.spyOn(files, "startSession").mockImplementation(async (sessionId) => {
+      const snapshot = await startSession(sessionId);
+      if (originalSession !== undefined) {
+        files.emit({ type: "tree_changed", sessionId, revision: snapshot.revision + 1, catalog: snapshot.catalog });
+      }
+      return snapshot;
+    });
+    window.location.hash = "#/documents";
+    const user = userEvent.setup();
+    render(<App workspaceGateway={gateway} documentsGateway={files} docsRepositoryGateway={docs} projectBoardGateway={new FakeProjectBoardGateway()} preferencesRepository={new FakePreferencesRepository()} />);
+    await screen.findByRole("region", { name: "Guide" });
+    await user.click(screen.getByRole("tab", { name: "History" }));
+    await user.click(await screen.findByRole("button", { name: /이전 이름/ }));
+    expect(await screen.findByText("커밋 · aabbccd")).toBeVisible();
+    await act(async () => gateway.emitAuth({ status: "reauthentication_required", requestId: "expired" }));
+    expect(screen.queryByText("커밋 · aabbccd")).not.toBeVisible();
+    await user.click(await screen.findByRole("button", { name: "다시 로그인" }));
+    await screen.findByRole("button", { name: "GitHub 인증 페이지 열기" });
+    await act(async () => gateway.approveAuthentication());
+    expect(await screen.findByText("커밋 · aabbccd")).toBeVisible();
+    expect(files.calls.filter(call => call.method === "readDocumentVersion")).toHaveLength(2);
+  });
+
   it("does not reopen the previous account's recoverable draft after signing in as another account", async () => {
     const gateway = FakeWorkspaceConnectionGateway.connected();
     const docs = new FakeDocsRepositoryGateway();

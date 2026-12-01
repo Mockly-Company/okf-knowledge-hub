@@ -440,9 +440,10 @@ impl AuthService {
     pub(crate) async fn valid_access_token(&self) -> Result<AccessToken, AppError> {
         self.ensure_client_id()?;
         let _single_flight = self.refresh.lock().await;
+        // A signed-out caller must be rejected without broadcasting session expiry.
         self.access_token_locked()
             .await?
-            .ok_or_else(|| self.reauthentication_required())
+            .ok_or_else(reauthentication_error)
     }
 
     pub(crate) async fn authenticated_principal(&self) -> Result<GithubUserSummary, AppError> {
@@ -2034,7 +2035,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_credentials_require_reauthentication() {
+    async fn missing_credentials_reject_protected_commands_without_an_expiry_event() {
         let api = FakeDeviceFlowApi::with_polls([]);
         let events = RecordingAuthEvents::default();
         let service = service(
@@ -2051,7 +2052,7 @@ mod tests {
         };
 
         assert_eq!(error.code, ErrorCode::ReauthenticationRequired);
-        assert_eq!(events.statuses(), vec!["reauthentication_required"]);
+        assert!(events.statuses().is_empty());
     }
 
     #[tokio::test]

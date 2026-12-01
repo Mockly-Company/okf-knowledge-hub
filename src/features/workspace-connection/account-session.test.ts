@@ -32,6 +32,16 @@ const error: AppError = {
 };
 
 describe("accountSessionReducer", () => {
+  it.each<AccountSessionState>([
+    { status: "signed_out", error: null },
+    { status: "logging_out", user, error: null },
+  ])("ignores a late expiry event during $status", (state) => {
+    expect(accountSessionReducer(state, {
+      type: "authEventReceived",
+      event: { status: "reauthentication_required", requestId: "stale" },
+    })).toBe(state);
+  });
+
   it.each(["begin failure", "verification failure", "cancel"] as const)(
     "keeps reauthentication required after %s",
     (outcome) => {
