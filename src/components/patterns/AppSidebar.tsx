@@ -14,6 +14,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
   type RefObject,
@@ -145,6 +146,14 @@ export function AppSidebar({
 
   const currentWorkspace = activeProject?.activeWorkspace ?? null;
   const workspaces = activeProject?.workspaces ?? [];
+  const sharedWorkspaces = realtime?.sharedWorkspaces;
+  const currentDisplayTitle = useMemo(
+    () =>
+      currentWorkspace
+        ? resolveWorkspaceDisplayTitle(currentWorkspace, sharedWorkspaces)
+        : "워크스페이스 선택",
+    [currentWorkspace, sharedWorkspaces],
+  );
   const isRootDocumentsAlias = location.pathname === "/" && workspaces.length === 0;
   const isRootDashboardAlias = location.pathname === "/" && workspaces.length > 0;
   const unreadDashboardCount =
@@ -238,12 +247,7 @@ export function AppSidebar({
             <span className="px-[var(--space-1)] text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-muted)]">
               선택된 Project
             </span>
-            {currentWorkspace || workspaces.length > 0 ? (() => {
-              const sharedWorkspaces = realtime?.sharedWorkspaces;
-              const currentDisplayTitle = currentWorkspace
-                ? resolveWorkspaceDisplayTitle(currentWorkspace, sharedWorkspaces)
-                : "워크스페이스 선택";
-              return (
+            {currentWorkspace || workspaces.length > 0 ? (
               <DropdownMenu open={visible && workspaceMenuOpen} onOpenChange={setWorkspaceMenuOpen}>
                 <DropdownMenuTrigger asChild>
                   <UnstyledButton
@@ -349,8 +353,7 @@ export function AppSidebar({
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-              );
-            })() : activeProject.isListing ? (
+            ) : activeProject.isListing ? (
               <div
                 role="status"
                 className="flex min-h-[var(--control-height)] w-full items-center gap-[var(--space-2)] rounded-[var(--radius-md)] border border-dashed border-[var(--color-border)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]"

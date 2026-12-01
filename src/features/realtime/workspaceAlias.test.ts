@@ -171,8 +171,8 @@ describe("workspaceAlias", () => {
     );
   });
 
-  it("does not apply an alias when workspaceId matches but docs repository conflicts", () => {
-    const conflicting = makeRecord({
+  it("does not apply an alias when workspaceId matches but docs repository or project constraint conflicts", () => {
+    const conflictingRepo = makeRecord({
       workspaceId: "PVT_101",
       name: "다른 저장소 별칭",
       baseRepositoryId: "R_other",
@@ -181,9 +181,53 @@ describe("workspaceAlias", () => {
       docsRepositoryFullName: "Mockly-Company/other-docs",
     });
 
-    expect(resolveWorkspaceAlias(projectWorkspace, [conflicting])).toBeNull();
-    expect(resolveWorkspaceDisplayTitle(projectWorkspace, [conflicting])).toBe(
+    const conflictingOwnerNumber = makeRecord({
+      workspaceId: "PVT_101",
+      name: "다른 보드 번호 별칭",
+      projectId: null,
+      projectOwner: "Mockly-Company",
+      projectNumber: 99,
+      projectTitle: "Other Board",
+    });
+
+    const conflictingTitle = makeRecord({
+      workspaceId: "PVT_101",
+      name: "다른 보드 제목 별칭",
+      projectId: null,
+      projectOwner: null,
+      projectNumber: null,
+      projectTitle: "Different Board",
+    });
+
+    const workspaceWithoutDocs: HubWorkspace = {
+      ...projectWorkspace,
+      docsRepository: null,
+    };
+
+    expect(resolveWorkspaceAlias(projectWorkspace, [conflictingRepo])).toBeNull();
+    expect(resolveWorkspaceDisplayTitle(projectWorkspace, [conflictingRepo])).toBe(
       "OkHub Board",
+    );
+    expect(
+      resolveWorkspaceAlias(workspaceWithoutDocs, [conflictingOwnerNumber]),
+    ).toBeNull();
+    expect(
+      resolveWorkspaceAlias(workspaceWithoutDocs, [conflictingTitle]),
+    ).toBeNull();
+  });
+
+  it("matches projectTitle case-insensitively when projectId and owner/number are omitted", () => {
+    const titleOnlyRecord = makeRecord({
+      workspaceId: "preset-title-only",
+      name: "대소문자 무관 별칭",
+      projectId: null,
+      projectOwner: null,
+      projectNumber: null,
+      projectTitle: "  okhub board  ",
+    });
+
+    expect(resolveWorkspaceAlias(projectWorkspace, [titleOnlyRecord])).toBe(
+      "대소문자 무관 별칭",
     );
   });
 

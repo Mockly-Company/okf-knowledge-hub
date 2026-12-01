@@ -11,7 +11,7 @@ function normalizeIdentifier(value: string | null | undefined): string | null {
 
 function normalizeFullName(value: string | null | undefined): string | null {
   const normalized = normalizeIdentifier(value);
-  return normalized ? normalized.toLocaleLowerCase() : null;
+  return normalized ? normalized.toLowerCase() : null;
 }
 
 function parseTimestamp(iso: string | null | undefined): number {
@@ -28,6 +28,44 @@ function recordHasProjectConstraint(record: SharedWorkspaceRecord): boolean {
       (normalizeFullName(record.projectOwner) && record.projectNumber != null) ||
       normalizeIdentifier(record.projectTitle),
   );
+}
+
+/**
+ * 레코드의 프로젝트 제약(id > owner+number > title)이 로컬 워크스페이스와 일치하는지 검사한다.
+ * GitHub 식별자(owner)와 제목(title) 비교 모두 로케일 비의존 대소문자 무시로 통일한다.
+ */
+function matchesProjectConstraint(
+  workspace: HubWorkspace,
+  record: SharedWorkspaceRecord,
+): boolean {
+  if (!recordHasProjectConstraint(record)) {
+    return workspace.project === null;
+  }
+
+  if (!workspace.project) {
+    return false;
+  }
+
+  const recordProjectId = normalizeIdentifier(record.projectId);
+  if (recordProjectId !== null) {
+    return workspace.project.id === recordProjectId;
+  }
+
+  const recordProjectOwner = normalizeFullName(record.projectOwner);
+  const recordProjectNumber = record.projectNumber ?? null;
+  if (recordProjectOwner !== null && recordProjectNumber !== null) {
+    return (
+      normalizeFullName(workspace.project.owner) === recordProjectOwner &&
+      workspace.project.number === recordProjectNumber
+    );
+  }
+
+  const recordProjectTitle = normalizeFullName(record.projectTitle);
+  if (recordProjectTitle !== null) {
+    return normalizeFullName(workspace.project.title) === recordProjectTitle;
+  }
+
+  return false;
 }
 
 /**
@@ -57,35 +95,7 @@ export function isSameWorkspaceCombination(
     return false;
   }
 
-  const recordProjectId = normalizeIdentifier(record.projectId);
-  const recordProjectOwner = normalizeFullName(record.projectOwner);
-  const recordProjectNumber = record.projectNumber ?? null;
-  const recordProjectTitle = normalizeIdentifier(record.projectTitle);
-
-  if (!recordHasProjectConstraint(record)) {
-    return workspace.project === null;
-  }
-
-  if (!workspace.project) {
-    return false;
-  }
-
-  if (recordProjectId !== null) {
-    return workspace.project.id === recordProjectId;
-  }
-
-  if (recordProjectOwner !== null && recordProjectNumber !== null) {
-    return (
-      normalizeFullName(workspace.project.owner) === recordProjectOwner &&
-      workspace.project.number === recordProjectNumber
-    );
-  }
-
-  if (recordProjectTitle !== null) {
-    return workspace.project.title.trim() === recordProjectTitle;
-  }
-
-  return false;
+  return matchesProjectConstraint(workspace, record);
 }
 
 function conflictsWithWorkspace(
@@ -104,16 +114,7 @@ function conflictsWithWorkspace(
     return true;
   }
 
-  const recordProjectId = normalizeIdentifier(record.projectId);
-  if (recordProjectId !== null) {
-    if (!workspace.project || workspace.project.id !== recordProjectId) {
-      return true;
-    }
-  } else if (!recordHasProjectConstraint(record) && workspace.project !== null) {
-    return true;
-  }
-
-  return false;
+  return !matchesProjectConstraint(workspace, record);
 }
 
 /**
