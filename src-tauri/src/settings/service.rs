@@ -29,6 +29,9 @@ pub const HUB_WORKSPACES_KEY: &str = "hub-workspaces";
 pub const ACTIVE_HUB_WORKSPACE_KEY: &str = "active-hub-workspace-id";
 pub const CODE_REPOSITORY_PATHS_KEY: &str = "code-repository-paths";
 pub const TEAM_MEMBERS_CACHE_KEY: &str = "okhub.team_members_cache";
+pub const REALTIME_HUB_URL_KEY: &str = "realtime-hub-url";
+pub const OFFICIAL_REALTIME_HUB_URL: &str = "https://okhub-realtime-hub.ehdrmsdl9999.workers.dev";
+const DISABLED_REALTIME_HUB_SENTINEL: &str = "__disabled__";
 const INVALIDATED_PENDING_INITIALIZATION: &str = r#"{"state":"invalidated"}"#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1070,6 +1073,67 @@ impl LocalSettingsService {
         }
         Ok(())
     }
+
+    pub fn get_realtime_hub_url(&self) -> Result<Option<String>, AppError> {
+        if let Some(raw) = self.store.read(REALTIME_HUB_URL_KEY)? {
+            let trimmed = raw.trim();
+            if trimmed == DISABLED_REALTIME_HUB_SENTINEL {
+                return Ok(None);
+            }
+            if !trimmed.is_empty() {
+                return normalize_realtime_hub_url(trimmed).map(Some);
+            }
+        }
+        let runtime = std::env::var("OKHUB_REALTIME_HUB_URL").ok();
+        let env_url = runtime
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                option_env!("OKHUB_REALTIME_HUB_URL")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let resolved = env_url.unwrap_or(OFFICIAL_REALTIME_HUB_URL);
+        normalize_realtime_hub_url(resolved).map(Some)
+    }
+
+    pub fn set_realtime_hub_url(&self, url: Option<&str>) -> Result<Option<String>, AppError> {
+        let Some(raw) = url.map(str::trim).filter(|s| !s.is_empty()) else {
+            self.store
+                .write(REALTIME_HUB_URL_KEY, DISABLED_REALTIME_HUB_SENTINEL)?;
+            return Ok(None);
+        };
+        let normalized = normalize_realtime_hub_url(raw)?;
+        self.store.write(REALTIME_HUB_URL_KEY, &normalized)?;
+        Ok(Some(normalized))
+    }
+}
+
+pub(crate) fn normalize_realtime_hub_url(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    let parsed = url::Url::parse(trimmed).map_err(|_| {
+        AppError::new(
+            ErrorCode::LocalSettingsUnavailable,
+            "올바른 Cloudflare Worker URL을 입력해 주세요.",
+        )
+    })?;
+    let host = parsed.host_str().unwrap_or_default();
+    let is_local_http = parsed.scheme() == "http" && matches!(host, "localhost" | "127.0.0.1");
+    if parsed.scheme() != "https" && !is_local_http {
+        return Err(AppError::new(
+            ErrorCode::LocalSettingsUnavailable,
+            "실시간 허브 URL은 https:// (또는 로컬 개발용 http://localhost)만 허용됩니다.",
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::new(
+            ErrorCode::LocalSettingsUnavailable,
+            "URL에 인증 정보를 포함할 수 없습니다.",
+        ));
+    }
+    let normalized = parsed.as_str().trim_end_matches('/').to_owned();
+    Ok(normalized)
 }
 
 fn document_workspace_missing() -> AppError {
@@ -2261,5 +2325,43 @@ mod tests {
         // The oldest timestamp (2026-10-01T00:00:00Z -> idx 0) must be evicted.
         assert!(!capped.contains_key("ws-1:open:000"));
         assert!(capped.contains_key("ws-1:open:504"));
+    }
+
+    #[test]
+    fn realtime_hub_url_normalizes_and_rejects_insecure_schemes() {
+        let store = MemoryLocalSettingsStore::default();
+        let service = LocalSettingsService::new(store);
+
+        assert_eq!(
+            service.get_realtime_hub_url().unwrap().as_deref(),
+            Some(OFFICIAL_REALTIME_HUB_URL)
+        );
+
+        let saved = service
+            .set_realtime_hub_url(Some(" https://okhub-hub.example.workers.dev/ "))
+            .unwrap();
+        assert_eq!(
+            saved.as_deref(),
+            Some("https://okhub-hub.example.workers.dev")
+        );
+        assert_eq!(
+            service.get_realtime_hub_url().unwrap().as_deref(),
+            Some("https://okhub-hub.example.workers.dev")
+        );
+
+        let local = service
+            .set_realtime_hub_url(Some("http://localhost:8787/"))
+            .unwrap();
+        assert_eq!(local.as_deref(), Some("http://localhost:8787"));
+
+        assert!(service
+            .set_realtime_hub_url(Some("http://insecure.example.com"))
+            .is_err());
+        assert!(service
+            .set_realtime_hub_url(Some("https://user:pass@okhub.example.com"))
+            .is_err());
+
+        assert_eq!(service.set_realtime_hub_url(Some("   ")).unwrap(), None);
+        assert_eq!(service.get_realtime_hub_url().unwrap(), None);
     }
 }

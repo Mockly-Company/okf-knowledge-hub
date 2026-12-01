@@ -4,6 +4,7 @@ pub mod dashboard;
 pub mod docs_repository;
 pub mod documents;
 pub mod project_board;
+pub mod realtime;
 pub mod workspace;
 pub(crate) mod workspace_activation;
 pub mod workspace_management;

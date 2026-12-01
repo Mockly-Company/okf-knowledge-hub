@@ -29,6 +29,7 @@ import { useOptionalDocuments } from "@/features/documents/DocumentsProvider";
 import type { ResolvedGithubProject } from "@/features/project-board/model";
 import { DeviceCodeCopy } from "@/features/workspace-connection/components/DeviceCodeCopy";
 import { useWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
+import { SharedWorkspacesPanel } from "@/features/realtime/SharedWorkspacesPanel";
 import { ProjectPickerList } from "./ProjectPickerList";
 
 export type WorkspaceSetupMode = "project-with-docs" | "docs-only";
@@ -200,6 +201,14 @@ export function WorkspaceSetupFlow({
           문서 워크스페이스 연결
         </h2>
       </div>
+
+      <SharedWorkspacesPanel
+        listRepositories={(cursor) => repositoryGateway.listRepositories(cursor)}
+        onComboApplied={() => {
+          setSelectedProject(null);
+          onComplete?.();
+        }}
+      />
 
       <TabsList
         aria-label="워크스페이스 시작 방식"

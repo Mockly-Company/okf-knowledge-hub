@@ -5,6 +5,7 @@ import { AppShell } from "@/components/patterns/AppShell";
 import { DocumentsPage } from "@/pages/DocumentsPage";
 import { HomePage } from "@/pages/HomePage";
 import { ProjectPage } from "@/pages/ProjectPage";
+import { ChatPage } from "@/pages/ChatPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { StandaloneDocumentWindowPage } from "@/pages/StandaloneDocumentWindowPage";
 import { DesignSystemPage } from "@/pages/DesignSystemPage";
@@ -191,6 +192,7 @@ export function AppRoutes({
               />
             }
           />
+          <Route path="chat" element={<ChatPage />} />
           <Route path="settings" element={<SettingsPage aiGateway={aiGateway} />} />
           <Route path="dev/design-system" element={<DesignSystemPage />} />
           <Route path="*" element={<RouteNotFoundScreen />} />

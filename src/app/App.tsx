@@ -12,6 +12,8 @@ import type { DocsRepositoryGateway } from "@/features/docs-repository/DocsRepos
 import type { ProjectBoardGateway } from "@/features/project-board/ProjectBoardGateway";
 import { PersonalDashboardProvider } from "@/features/dashboard/PersonalDashboardProvider";
 import type { PersonalDashboardGateway } from "@/features/dashboard/PersonalDashboardGateway";
+import { RealtimeHubProvider } from "@/features/realtime/RealtimeHubProvider";
+import type { RealtimeHubGateway } from "@/features/realtime/RealtimeHubGateway";
 import { WorkspaceConnectionProvider } from "@/features/workspace-connection/WorkspaceConnectionProvider";
 import type { WorkspaceConnectionGateway } from "@/features/workspace-connection/WorkspaceConnectionGateway";
 import { createDocumentsGateway } from "@/infrastructure/documents/createDocumentsGateway";
@@ -32,6 +34,7 @@ interface AppProps {
   docsRepositoryGateway?: DocsRepositoryGateway;
   aiGateway?: AiGateway;
   personalDashboardGateway?: PersonalDashboardGateway;
+  realtimeHubGateway?: RealtimeHubGateway;
 }
 
 // React Query devtools는 dev 웹뷰에서만 띄운다. 테스트에서는 DOM 오염 방지.
@@ -63,6 +66,7 @@ export function App({
   docsRepositoryGateway,
   aiGateway,
   personalDashboardGateway,
+  realtimeHubGateway,
 }: AppProps) {
   const [repository] = useState(() => preferencesRepository);
   const [workspace] = useState(() => workspaceGateway);
@@ -103,6 +107,7 @@ export function App({
               aiGateway={ai}
             >
               <PersonalDashboardProvider gateway={personalDashboard}>
+                <RealtimeHubProvider gateway={realtimeHubGateway}>
                   <HashApplicationRouter
                     documentsGateway={documents}
                     aiGateway={ai}
@@ -110,6 +115,7 @@ export function App({
                     docsRepositoryGateway={docsRepo}
                     repositoryGateway={workspace}
                   />
+                </RealtimeHubProvider>
               </PersonalDashboardProvider>
             </ActiveProjectProvider>
           </WorkspaceConnectionProvider>

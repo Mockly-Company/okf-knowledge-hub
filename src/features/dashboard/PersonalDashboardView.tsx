@@ -13,6 +13,8 @@ import {
 import { UnstyledButton } from "@/components/ui/unstyled-button";
 import { useOptionalActiveProject } from "@/features/active-project/ActiveProjectProvider";
 import type { BoardStatus } from "@/features/project-board/model";
+import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider";
+import { resolveWorkspaceTitleById } from "@/features/realtime/workspaceAlias";
 import { useOptionalPersonalDashboard } from "./PersonalDashboardProvider";
 import type { DashboardNotificationItem, DashboardTaskItem } from "./model";
 
@@ -61,6 +63,17 @@ function PersonalDashboardInner({
 }) {
   const dashboardContext = useOptionalPersonalDashboard();
   const activeProject = useOptionalActiveProject();
+  const realtime = useOptionalRealtimeHub();
+  const resolveWorkspaceLabel = useCallback(
+    (workspaceId: string, fallbackTitle: string) =>
+      resolveWorkspaceTitleById(
+        workspaceId,
+        fallbackTitle,
+        activeProject?.workspaces,
+        realtime?.sharedWorkspaces,
+      ),
+    [activeProject?.workspaces, realtime?.sharedWorkspaces],
+  );
   const [page, setPage] = useState(0);
   const [unreadOnlyNotifications, setUnreadOnlyNotifications] = useState(false);
   const [actionError, setActionError] = useState<{
@@ -351,7 +364,7 @@ function PersonalDashboardInner({
                 }
               >
                 <StatusFeedbackTitle>
-                  {`${failure.workspaceTitle} (${failure.scope === "board" ? "보드" : "문서 저장소"}) 동기화 일부 실패`}
+                  {`${resolveWorkspaceLabel(failure.workspaceId, failure.workspaceTitle)} (${failure.scope === "board" ? "보드" : "문서 저장소"}) 동기화 일부 실패`}
                 </StatusFeedbackTitle>
                 <StatusFeedbackDescription>
                   {failure.message}
@@ -445,7 +458,7 @@ function PersonalDashboardInner({
                       >
                         <div className="flex flex-wrap items-center gap-[var(--space-2)]">
                           <span className="text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-muted)]">
-                            {`[${task.workspaceTitle}]`}
+                            {`[${resolveWorkspaceLabel(task.workspaceId, task.workspaceTitle)}]`}
                           </span>
                           <StatusBadge tone={statusMeta.tone}>
                             {statusMeta.label}
@@ -550,7 +563,7 @@ function PersonalDashboardInner({
                       >
                         <div className="flex flex-wrap items-center gap-[var(--space-2)]">
                           <span className="text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-muted)]">
-                            {`[${item.workspaceTitle}]`}
+                            {`[${resolveWorkspaceLabel(item.workspaceId, item.workspaceTitle)}]`}
                           </span>
                           <StatusBadge
                             tone={item.kind === "open_pr" ? "warning" : "success"}
