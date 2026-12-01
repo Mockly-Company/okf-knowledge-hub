@@ -408,14 +408,17 @@ export function DocumentsProvider({
       queryClient.fetchQuery({
         queryKey: documentsKeys.templates(sessionId),
         queryFn: () => gateway.listDocumentTemplates(sessionId),
+        networkMode: "always",
       }),
       queryClient.fetchQuery({
         queryKey: documentsKeys.drafts(sessionId),
         queryFn: () => gateway.listLocalDocumentDrafts(sessionId),
+        networkMode: "always",
       }),
       suppressDraftRecovery ? Promise.resolve(null) : queryClient.fetchQuery({
         queryKey: documentsKeys.recovery(sessionId),
         queryFn: () => gateway.getActiveDraftRecovery(sessionId),
+        networkMode: "always",
       }),
     ]).then(
       ([catalog, drafts, recovery]) => {
