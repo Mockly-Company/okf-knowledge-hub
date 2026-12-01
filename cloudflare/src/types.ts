@@ -2,9 +2,13 @@ export interface Env {
   DB: D1Database;
   REALTIME_HUB: DurableObjectNamespace;
   CHAT_MEDIA?: R2Bucket;
+  ASSETS?: Fetcher;
   GITHUB_WEBHOOK_SECRET: string;
   SESSION_JWT_SECRET: string;
   GITHUB_API_BASE_URL?: string;
+  GITHUB_OAUTH_BASE_URL?: string;
+  GITHUB_CLIENT_ID?: string;
+  ALLOWED_ORIGINS?: string;
 }
 
 interface AttachmentMetadata {
@@ -42,11 +46,14 @@ export interface ChatParticipantRecord {
   lastMessageAt: string;
 }
 
+export type SessionTokenPurpose = "session" | "ws";
+
 export interface SessionClaims {
   sub: number;
   login: string;
   avatarUrl: string;
   installationIds: number[];
+  purpose?: SessionTokenPurpose;
   iat: number;
   exp: number;
 }

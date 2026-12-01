@@ -1,5 +1,12 @@
 import { signSessionJwt, verifySessionJwt } from "./crypto";
-import { GithubAuthError, verifyGithubUserAndInstallations } from "./github";
+import {
+  GithubAuthError,
+  OFFICIAL_GITHUB_CLIENT_ID,
+  pollGithubDeviceToken,
+  refreshGithubAccessToken,
+  requestGithubDeviceCode,
+  verifyGithubUserAndInstallations,
+} from "./github";
 import chatEmojiCatalog from "./chat-emoji-ko.json";
 import type {
   ChatAttachmentRecord,
@@ -26,6 +33,7 @@ const BINARY_ID_PREFIX = "file-";
 const BINARY_MIME = "application/octet-stream";
 const MAX_REACTION_MESSAGE_IDS = 80;
 const REACTION_EMOJI = new Set(chatEmojiCatalog.map(([emoji]) => emoji));
+const WS_TICKET_TTL_SECONDS = 30;
 
 export function isWebpMagicBytes(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 12) {
@@ -360,6 +368,85 @@ function clampLimit(raw: string | null, defaultVal: number, maxVal: number): num
   return Math.min(Math.floor(parsed), maxVal);
 }
 
+function resolveAllowedCorsOrigin(request: Request, env: Env): string | null {
+  const origin = request.headers.get("Origin");
+  if (!origin) {
+    return null;
+  }
+  const raw = env.ALLOWED_ORIGINS?.trim();
+  if (!raw) {
+    return null;
+  }
+  const allowed = raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (allowed.includes("*")) {
+    return origin;
+  }
+  return allowed.includes(origin) ? origin : null;
+}
+
+function withCorsHeaders(response: Response, allowOrigin: string | null): Response {
+  if (!allowOrigin || response.status === 101) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set("Access-Control-Allow-Origin", allowOrigin);
+  headers.set("Vary", "Origin");
+  headers.set(
+    "Access-Control-Allow-Methods",
+    "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+  );
+  headers.set(
+    "Access-Control-Allow-Headers",
+    "Authorization, Content-Type",
+  );
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+async function requireWebSocketSession(
+  request: Request,
+  url: URL,
+  env: Env,
+): Promise<SessionClaims | Response> {
+  const bearer = parseBearerToken(request);
+  if (bearer) {
+    const claims = await verifySessionJwt(
+      bearer,
+      env.SESSION_JWT_SECRET,
+      Math.floor(Date.now() / 1000),
+      "session",
+    );
+    if (!claims) {
+      return jsonError(401, "Invalid or expired session token");
+    }
+    return claims;
+  }
+  const ticket = url.searchParams.get("ticket")?.trim() ?? "";
+  if (!ticket) {
+    return jsonError(401, "Missing Bearer session token or WebSocket ticket");
+  }
+  const claims = await verifySessionJwt(
+    ticket,
+    env.SESSION_JWT_SECRET,
+    Math.floor(Date.now() / 1000),
+    "ws",
+  );
+  if (!claims) {
+    return jsonError(401, "Invalid or expired WebSocket ticket");
+  }
+  return claims;
+}
+
+function resolveGithubClientId(env: Env): string {
+  return env.GITHUB_CLIENT_ID?.trim() || OFFICIAL_GITHUB_CLIENT_ID;
+}
+
 export async function handleRequest(
   request: Request,
   env: Env,
@@ -367,13 +454,116 @@ export async function handleRequest(
 ): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
+  const allowOrigin = resolveAllowedCorsOrigin(request, env);
 
+  if (request.method === "OPTIONS" && (path.startsWith("/api/") || path === "/health")) {
+    if (!allowOrigin) {
+      return new Response(null, { status: 204 });
+    }
+    return withCorsHeaders(new Response(null, { status: 204 }), allowOrigin);
+  }
+
+  const isWorkerRoute =
+    path === "/health" ||
+    path === "/webhooks/github" ||
+    path.startsWith("/api/");
+
+  if (!isWorkerRoute) {
+    if (env.ASSETS) {
+      return env.ASSETS.fetch(request);
+    }
+    return jsonError(404, "Not found");
+  }
+
+  const response = await handleWorkerRoute(request, url, path, env, fetchImpl);
+  return withCorsHeaders(response, allowOrigin);
+}
+
+async function handleWorkerRoute(
+  request: Request,
+  url: URL,
+  path: string,
+  env: Env,
+  fetchImpl: typeof fetch,
+): Promise<Response> {
   if (request.method === "GET" && path === "/health") {
     return Response.json({ ok: true, service: "okhub-realtime-hub" });
   }
 
   if (request.method === "POST" && path === "/webhooks/github") {
     return handleGithubWebhook(request, env);
+  }
+
+  if (request.method === "POST" && path === "/api/auth/github/device-code") {
+    try {
+      const result = await requestGithubDeviceCode(
+        resolveGithubClientId(env),
+        env.GITHUB_OAUTH_BASE_URL,
+        fetchImpl,
+      );
+      return Response.json(result);
+    } catch (error) {
+      if (error instanceof GithubAuthError) {
+        return jsonError(error.status, error.message);
+      }
+      return jsonError(502, "Failed to initiate GitHub device flow");
+    }
+  }
+
+  if (request.method === "POST" && path === "/api/auth/github/device-token") {
+    let body: { deviceCode?: unknown };
+    try {
+      body = (await request.json()) as { deviceCode?: unknown };
+    } catch {
+      return jsonError(400, "Invalid JSON request body");
+    }
+    const deviceCode =
+      typeof body.deviceCode === "string" ? body.deviceCode.trim() : "";
+    if (!deviceCode) {
+      return jsonError(400, "deviceCode is required");
+    }
+    try {
+      const result = await pollGithubDeviceToken(
+        deviceCode,
+        resolveGithubClientId(env),
+        env.GITHUB_OAUTH_BASE_URL,
+        fetchImpl,
+      );
+      return Response.json(result);
+    } catch (error) {
+      if (error instanceof GithubAuthError) {
+        return jsonError(error.status, error.message);
+      }
+      return jsonError(502, "Failed to poll GitHub device token");
+    }
+  }
+
+  if (request.method === "POST" && path === "/api/auth/github/refresh") {
+    let body: { refreshToken?: unknown };
+    try {
+      body = (await request.json()) as { refreshToken?: unknown };
+    } catch {
+      return jsonError(400, "Invalid JSON request body");
+    }
+    const refreshToken =
+      typeof body.refreshToken === "string" ? body.refreshToken.trim() : "";
+    if (!refreshToken) {
+      return jsonError(400, "refreshToken is required");
+    }
+    try {
+      const result = await refreshGithubAccessToken(
+        refreshToken,
+        resolveGithubClientId(env),
+        env.GITHUB_OAUTH_BASE_URL,
+        fetchImpl,
+      );
+      return Response.json(result);
+    } catch (error) {
+      if (error instanceof GithubAuthError) {
+        return jsonError(error.status, error.message);
+      }
+      return jsonError(502, "Failed to refresh GitHub access token");
+    }
   }
 
   if (request.method === "POST" && path === "/api/auth/exchange") {
@@ -405,6 +595,7 @@ export async function handleRequest(
           login: verified.user.login,
           avatarUrl: verified.user.avatarUrl,
           installationIds: verified.installationIds,
+          purpose: "session",
         },
         env.SESSION_JWT_SECRET,
         ttlSeconds,
@@ -424,13 +615,12 @@ export async function handleRequest(
     }
   }
 
-  const sessionOrResponse = await requireSession(request, env);
-  if (sessionOrResponse instanceof Response) {
-    return sessionOrResponse;
-  }
-  const session = sessionOrResponse;
-
   if (request.method === "GET" && path === "/api/realtime/ws") {
+    const wsSessionOrResponse = await requireWebSocketSession(request, url, env);
+    if (wsSessionOrResponse instanceof Response) {
+      return wsSessionOrResponse;
+    }
+    const session = wsSessionOrResponse;
     const installationId = Number(url.searchParams.get("installationId") ?? "0");
     if (!hasInstallationAccess(session, installationId)) {
       return jsonError(403, "Forbidden installation");
@@ -442,6 +632,32 @@ export async function handleRequest(
     forwardUrl.searchParams.set("login", session.login);
     forwardUrl.searchParams.set("avatarUrl", session.avatarUrl);
     return stub.fetch(new Request(forwardUrl.toString(), request));
+  }
+
+  const sessionOrResponse = await requireSession(request, env);
+  if (sessionOrResponse instanceof Response) {
+    return sessionOrResponse;
+  }
+  const session = sessionOrResponse;
+
+  if (request.method === "POST" && path === "/api/realtime/ws-ticket") {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const ticket = await signSessionJwt(
+      {
+        sub: session.sub,
+        login: session.login,
+        avatarUrl: session.avatarUrl,
+        installationIds: session.installationIds,
+        purpose: "ws",
+      },
+      env.SESSION_JWT_SECRET,
+      WS_TICKET_TTL_SECONDS,
+      nowSeconds,
+    );
+    return Response.json({
+      ticket,
+      expiresAt: new Date((nowSeconds + WS_TICKET_TTL_SECONDS) * 1000).toISOString(),
+    });
   }
 
   if (request.method === "GET" && path === "/api/realtime/presence") {

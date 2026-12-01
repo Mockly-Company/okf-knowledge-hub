@@ -4,6 +4,7 @@ import { GuardedLink as Link, NavigationGuardProvider } from "@/features/navigat
 import { PanelLeftOpen } from "lucide-react";
 import { AppErrorBoundary } from "@/app/AppErrorBoundary";
 import { Button, IconButton } from "@/components/ui/button";
+import { UnstyledButton } from "@/components/ui/unstyled-button";
 import {
   StatusFeedback,
   StatusFeedbackDescription,
@@ -19,6 +20,8 @@ import {
   type ProjectRepositoryGateway,
 } from "@/features/docs-repository/ProjectDocsRepository";
 import { AppSidebar } from "./AppSidebar";
+import { MobileBottomNav, MobileTopBar } from "./MobileCompanionChrome";
+import { usePwaRuntime } from "@/features/pwa/PwaRuntimeContext";
 
 function AppShellContent({
   docsRepositoryGateway,
@@ -29,6 +32,7 @@ function AppShellContent({
   repositoryGateway?: ProjectRepositoryGateway;
   aiGateway?: AiGateway;
 }) {
+  const { isWebPwa } = usePwaRuntime();
   const location = useLocation();
   const navigate = useNavigate();
   const { account } = useWorkspaceConnection();
@@ -43,7 +47,8 @@ function AppShellContent({
   const isDocumentsLanding =
     location.pathname === "/" || location.pathname === "/documents";
   const inlineOnboardingActive = Boolean(
-    isDocumentsLanding &&
+    !isWebPwa &&
+      isDocumentsLanding &&
       activeProject &&
       Array.isArray(activeProject.workspaces) &&
       activeProject.workspaces.length === 0 &&
@@ -73,6 +78,13 @@ function AppShellContent({
     return () => media.removeEventListener?.("change", followViewport);
   }, []);
 
+  // 모바일 뷰포트에서 탭 전환 시 오버레이 사이드바를 자동으로 닫는다.
+  useEffect(() => {
+    if (isWebPwa && window.matchMedia?.("(max-width: 767px)").matches) {
+      setSidebarOpen(false);
+    }
+  }, [isWebPwa, location.pathname]);
+
   const updateSidebar = (isOpen: boolean) => {
     shouldMoveFocus.current = true;
     setSidebarOpen(isOpen);
@@ -98,7 +110,18 @@ function AppShellContent({
   }, []);
 
   return (
-    <div className="app-shell">
+    <div className={isWebPwa ? "app-shell app-shell--pwa-mobile" : "app-shell"}>
+      {isWebPwa ? (
+        <MobileTopBar onOpenSidebar={() => updateSidebar(true)} />
+      ) : null}
+      {isWebPwa && isSidebarOpen ? (
+        <UnstyledButton
+          type="button"
+          className="mobile-sidebar-backdrop"
+          aria-label="사이드바 닫기"
+          onClick={() => updateSidebar(false)}
+        />
+      ) : null}
       <div style={{ display: isSidebarOpen ? "contents" : "none" }}>
         <AppSidebar
           visible={isSidebarOpen}
@@ -152,6 +175,7 @@ function AppShellContent({
           <Outlet />
         </AppErrorBoundary>
       </main>
+      {isWebPwa ? <MobileBottomNav /> : null}
     </div>
   );
 }

@@ -57,6 +57,7 @@ import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider"
 import { resolveWorkspaceDisplayTitle } from "@/features/realtime/workspaceAlias";
 import { WorkspaceConnectDialog } from "@/features/workspace-setup/WorkspaceConnectDialog";
 import { WorkspaceManageDialog } from "@/features/workspace-setup/WorkspaceManageDialog";
+import { usePwaRuntime } from "@/features/pwa/PwaRuntimeContext";
 import { cn } from "@/lib/utils";
 
 const workspaceNavigationItems = [
@@ -107,6 +108,7 @@ export function AppSidebar({
   repositoryGateway = sharedRepositoryGateway,
   aiGateway,
 }: AppSidebarProps) {
+  const { isWebPwa } = usePwaRuntime();
   const location = useLocation();
   const navigate = useNavigate();
   const navigation = useNavigationGuard();
@@ -123,6 +125,9 @@ export function AppSidebar({
   const isWorkAliasPath =
     location.pathname === "/work" ||
     location.pathname.startsWith("/work/");
+  const visibleNavigationItems = isWebPwa
+    ? workspaceNavigationItems.filter((item) => item.to !== "/ai")
+    : workspaceNavigationItems;
 
   // 실패한 아바타 URL을 기억한다. 계정·URL이 바뀌면 자연히 다시 시도한다.
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
@@ -409,7 +414,7 @@ export function AppSidebar({
         ) : null}
 
         <nav aria-label="주 메뉴" className="app-sidebar__nav">
-          {workspaceNavigationItems.map(({ to, label, icon: Icon, end }) => (
+          {visibleNavigationItems.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
               to={to}

@@ -1486,4 +1486,207 @@ describe("Cloudflare Realtime Hub router", () => {
     expect((await react(bob, true)).status).toBe(404);
     expect(await (await get(bob)).json()).toEqual({ reactionsByMessage: {} });
   });
+
+  it("proxies GitHub Device Flow code, token poll, and refresh for browser PWA clients", async () => {
+    const db = new InMemoryD1();
+    const env: Env = {
+      DB: db as unknown as D1Database,
+      REALTIME_HUB: {
+        idFromName: (name: string) => name as unknown as DurableObjectId,
+        get: () =>
+          ({
+            fetch: async () => Response.json({ ok: true }),
+          }) as unknown as DurableObjectStub,
+      } as unknown as DurableObjectNamespace,
+      GITHUB_WEBHOOK_SECRET: "whsec",
+      SESSION_JWT_SECRET: "jwtsec",
+      GITHUB_CLIENT_ID: "Iv23testclient",
+    };
+
+    const requests: Array<{ url: string; body: string }> = [];
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const body = typeof init?.body === "string" ? init.body : "";
+      requests.push({ url, body });
+
+      if (url.endsWith("/login/device/code")) {
+        return Response.json({
+          device_code: "dev_code_123",
+          user_code: "ABCD-1234",
+          verification_uri: "https://github.com/login/device",
+          expires_in: 900,
+          interval: 5,
+        });
+      }
+      if (url.endsWith("/login/oauth/access_token")) {
+        if (body.includes("grant_type=refresh_token")) {
+          return Response.json({
+            access_token: "ghu_refreshed",
+            refresh_token: "ghr_next",
+            expires_in: 28800,
+          });
+        }
+        if (body.includes("device_code=pending_code")) {
+          return Response.json({ error: "authorization_pending" });
+        }
+        return Response.json({
+          access_token: "ghu_authorized",
+          refresh_token: "ghr_initial",
+          expires_in: 28800,
+          refresh_token_expires_in: 15897600,
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const codeRes = await handleRequest(
+      new Request("https://hub.example/api/auth/github/device-code", {
+        method: "POST",
+      }),
+      env,
+      fakeFetch,
+    );
+    expect(codeRes.status).toBe(200);
+    const codeJson = (await codeRes.json()) as {
+      deviceCode: string;
+      userCode: string;
+      verificationUri: string;
+    };
+    expect(codeJson.deviceCode).toBe("dev_code_123");
+    expect(codeJson.userCode).toBe("ABCD-1234");
+    expect(requests[0]?.body).toContain("client_id=Iv23testclient");
+
+    const pendingRes = await handleRequest(
+      new Request("https://hub.example/api/auth/github/device-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceCode: "pending_code" }),
+      }),
+      env,
+      fakeFetch,
+    );
+    expect(pendingRes.status).toBe(200);
+    expect(await pendingRes.json()).toEqual({ status: "pending" });
+
+    const authRes = await handleRequest(
+      new Request("https://hub.example/api/auth/github/device-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceCode: "dev_code_123" }),
+      }),
+      env,
+      fakeFetch,
+    );
+    expect(authRes.status).toBe(200);
+    expect(await authRes.json()).toEqual({
+      status: "authorized",
+      accessToken: "ghu_authorized",
+      refreshToken: "ghr_initial",
+      expiresIn: 28800,
+      refreshTokenExpiresIn: 15897600,
+    });
+
+    const refreshRes = await handleRequest(
+      new Request("https://hub.example/api/auth/github/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: "ghr_initial" }),
+      }),
+      env,
+      fakeFetch,
+    );
+    expect(refreshRes.status).toBe(200);
+    expect(await refreshRes.json()).toEqual({
+      accessToken: "ghu_refreshed",
+      refreshToken: "ghr_next",
+      expiresIn: 28800,
+      refreshTokenExpiresIn: null,
+    });
+  });
+
+  it("issues short-lived WS tickets accepted only on /api/realtime/ws, handles CORS, and falls back to ASSETS", async () => {
+    const db = new InMemoryD1();
+    const wsConnectCalls: string[] = [];
+    const env: Env = {
+      DB: db as unknown as D1Database,
+      REALTIME_HUB: {
+        idFromName: (name: string) => name as unknown as DurableObjectId,
+        get: () =>
+          ({
+            fetch: async (req: Request | string) => {
+              const url = typeof req === "string" ? req : req.url;
+              wsConnectCalls.push(url);
+              return new Response("connected-ok", { status: 200 });
+            },
+          }) as unknown as DurableObjectStub,
+      } as unknown as DurableObjectNamespace,
+      ASSETS: {
+        fetch: async (req: Request) =>
+          new Response(`SPA:${new URL(req.url).pathname}`, {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          }),
+      } as unknown as Fetcher,
+      GITHUB_WEBHOOK_SECRET: "whsec",
+      SESSION_JWT_SECRET: "jwtsec",
+      ALLOWED_ORIGINS: "https://pwa.example",
+    };
+
+    const sessionToken = await signSessionJwt(
+      {
+        sub: 1,
+        login: "alice",
+        avatarUrl: "https://avatars/alice",
+        installationIds: [1001],
+        purpose: "session",
+      },
+      env.SESSION_JWT_SECRET,
+      900,
+    );
+
+    const ticketRes = await handleRequest(
+      new Request("https://hub.example/api/realtime/ws-ticket", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${sessionToken}`,
+          Origin: "https://pwa.example",
+        },
+      }),
+      env,
+    );
+    expect(ticketRes.status).toBe(200);
+    expect(ticketRes.headers.get("Access-Control-Allow-Origin")).toBe(
+      "https://pwa.example",
+    );
+    const { ticket } = (await ticketRes.json()) as { ticket: string };
+    expect(ticket).toBeTruthy();
+
+    // WS ticket must be rejected by normal REST endpoints
+    const rejectedRest = await handleRequest(
+      new Request("https://hub.example/api/workspaces", {
+        headers: { Authorization: `Bearer ${ticket}` },
+      }),
+      env,
+    );
+    expect(rejectedRest.status).toBe(401);
+
+    // WS ticket succeeds on /api/realtime/ws?ticket=...
+    const wsRes = await handleRequest(
+      new Request(
+        `https://hub.example/api/realtime/ws?installationId=1001&ticket=${encodeURIComponent(ticket)}`,
+      ),
+      env,
+    );
+    expect(wsRes.status).toBe(200);
+    expect(wsConnectCalls[0]).toContain("login=alice");
+
+    // Non-API path falls back to Workers Static Assets
+    const assetRes = await handleRequest(
+      new Request("https://hub.example/manifest.webmanifest"),
+      env,
+    );
+    expect(assetRes.status).toBe(200);
+    expect(await assetRes.text()).toBe("SPA:/manifest.webmanifest");
+  });
 });
+

@@ -1,0 +1,102 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { App } from "@/app/App";
+import { FakeAiGateway } from "@/test/FakeAiGateway";
+import { FakeDocsRepositoryGateway } from "@/test/FakeDocsRepositoryGateway";
+import { FakeDocumentsGateway } from "@/test/FakeDocumentsGateway";
+import { FakePersonalDashboardGateway } from "@/test/FakePersonalDashboardGateway";
+import { FakePreferencesRepository } from "@/test/FakePreferencesRepository";
+import { FakeProjectBoardGateway } from "@/test/FakeProjectBoardGateway";
+import { FakeRealtimeHubGateway } from "@/test/FakeRealtimeHubGateway";
+import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGateway";
+
+describe("Mobile PWA companion mode", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  beforeEach(() => {
+    window.location.hash = "#/home";
+    localStorage.clear();
+  });
+
+  function renderWebPwaApp(initialHash = "#/home") {
+    window.location.hash = initialHash;
+    const workspaceGateway = new FakeWorkspaceConnectionGateway();
+    workspaceGateway.authState = {
+      status: "authenticated",
+      user: {
+        id: 7,
+        login: "hyeeun",
+        avatarUrl: "https://example.test/avatar.png",
+      },
+    };
+    const docsRepositoryGateway = new FakeDocsRepositoryGateway();
+    const projectBoardGateway = new FakeProjectBoardGateway();
+    const documentsGateway = new FakeDocumentsGateway();
+    const realtimeHubGateway = FakeRealtimeHubGateway.connected();
+    const personalDashboardGateway = new FakePersonalDashboardGateway();
+
+    return render(
+      <App
+        runtimeMode="web-pwa"
+        workspaceGateway={workspaceGateway}
+        preferencesRepository={new FakePreferencesRepository()}
+        documentsGateway={documentsGateway}
+        projectBoardGateway={projectBoardGateway}
+        docsRepositoryGateway={docsRepositoryGateway}
+        aiGateway={new FakeAiGateway()}
+        personalDashboardGateway={personalDashboardGateway}
+        realtimeHubGateway={realtimeHubGateway}
+      />,
+    );
+  }
+
+  it("renders mobile top bar and bottom tab navigation while hiding desktop-only AI nav tab", async () => {
+    renderWebPwaApp("#/home");
+
+    const bottomNav = await screen.findByRole("navigation", {
+      name: "모바일 하단 메뉴",
+    });
+    expect(bottomNav).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "홈" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "채팅" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "보드" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "문서" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "설정" })).toBeInTheDocument();
+
+    expect(
+      screen.getByRole("banner", { name: "모바일 상단 바" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^AI$/ })).not.toBeInTheDocument();
+  });
+
+  it("shows desktop-only guidance when visiting /ai directly in web-pwa mode", async () => {
+    renderWebPwaApp("#/ai");
+
+    expect(
+      await screen.findByText("AI 터미널은 데스크톱 OkHub 앱 전용입니다"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "팀 채팅으로 이동" }),
+    ).toBeInTheDocument();
+  });
+
+  it("defaults Settings to 외부 연결 and renders the PWA install card", async () => {
+    const user = userEvent.setup();
+    renderWebPwaApp("#/home");
+
+    await user.click(await screen.findByRole("link", { name: "설정" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "모바일 홈 화면 설치 (PWA)" }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole("heading", { name: "GitHub 계정" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "AI 연동" }),
+    ).not.toBeInTheDocument();
+  });
+});

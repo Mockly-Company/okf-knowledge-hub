@@ -22,6 +22,8 @@ import type { WorkspaceManagementGateway } from "@/features/workspace-management
 import { TauriWorkspaceManagementGateway } from "@/infrastructure/workspace-management/TauriWorkspaceManagementGateway";
 import { useOptionalActiveProject } from "@/features/active-project/ActiveProjectProvider";
 import { NavigationGuardProvider, useNavigationGuard, useOptionalNavigationGuard } from "@/features/navigation/NavigationGuard";
+import { PwaInstallCard } from "@/features/pwa/PwaInstallCard";
+import { usePwaRuntime } from "@/features/pwa/PwaRuntimeContext";
 
 const settingsCategories = [
   "Workspaces",
@@ -32,10 +34,16 @@ const settingsCategories = [
   "앱 정보",
 ];
 
+const webPwaSettingsCategories = [
+  "외부 연결",
+  "화면",
+  "앱 정보",
+];
+
 /** `#/settings?category=...` 딥링크를 초기 카테고리로 매핑한다. 없으면 기존 기본 "화면". */
-function resolveSettingsCategory(value: string | null): string {
+function resolveSettingsCategory(value: string | null, fallback = "화면"): string {
   if (!value) {
-    return "화면";
+    return fallback;
   }
   const key = value.trim().toLowerCase();
   if (key === "workspaces") return "Workspaces";
@@ -71,7 +79,7 @@ function resolveSettingsCategory(value: string | null): string {
   ) {
     return "앱 정보";
   }
-  return "화면";
+  return fallback;
 }
 
 function categoryToParam(category: string): string {
@@ -96,17 +104,17 @@ function categoryToParam(category: string): string {
  * HashRouter(`#/settings?category=...`) query를 읽는다.
  * Router 밖(단위 테스트)에서도 기본값으로 동작하도록 hook 없이 hash를 직접 파싱한다.
  */
-function readInitialSettingsCategory(): string {
+function readInitialSettingsCategory(fallback = "화면"): string {
   try {
     const hash = window.location.hash;
     const queryIndex = hash.indexOf("?");
     if (queryIndex === -1) {
-      return "화면";
+      return fallback;
     }
     const params = new URLSearchParams(hash.slice(queryIndex + 1));
-    return resolveSettingsCategory(params.get("category"));
+    return resolveSettingsCategory(params.get("category"), fallback);
   } catch {
-    return "화면";
+    return fallback;
   }
 }
 
@@ -151,19 +159,21 @@ function SettingsPageContent(props: SettingsPageProps) {
 }
 
 function RouterSettingsPage(props: SettingsPageProps) {
+  const { isWebPwa } = usePwaRuntime();
+  const defaultCategory = isWebPwa ? "외부 연결" : "화면";
   const [searchParams, setSearchParams] = useSearchParams();
   const rawCategory = searchParams.get("category");
   const [activeCategory, setActiveCategory] = useState(() =>
     rawCategory !== null
-      ? resolveSettingsCategory(rawCategory)
-      : readInitialSettingsCategory(),
+      ? resolveSettingsCategory(rawCategory, defaultCategory)
+      : readInitialSettingsCategory(defaultCategory),
   );
 
   useEffect(() => {
     if (rawCategory !== null) {
-      setActiveCategory(resolveSettingsCategory(rawCategory));
+      setActiveCategory(resolveSettingsCategory(rawCategory, defaultCategory));
     }
-  }, [rawCategory]);
+  }, [defaultCategory, rawCategory]);
 
   const handleCategorySelect = (nextCategory: string) => {
     setActiveCategory(nextCategory);
@@ -187,7 +197,11 @@ function RouterSettingsPage(props: SettingsPageProps) {
 }
 
 function StandaloneSettingsPage(props: SettingsPageProps) {
-  const [activeCategory, setActiveCategory] = useState(readInitialSettingsCategory);
+  const { isWebPwa } = usePwaRuntime();
+  const defaultCategory = isWebPwa ? "외부 연결" : "화면";
+  const [activeCategory, setActiveCategory] = useState(() =>
+    readInitialSettingsCategory(defaultCategory),
+  );
   return (
     <SettingsPageView
       {...props}
@@ -208,9 +222,13 @@ function SettingsPageView({
   activeCategory: string;
   onSelectCategory: (category: string) => void;
 }) {
+  const { isWebPwa } = usePwaRuntime();
   const { displayDensity, isLoading, setDisplayDensity } = usePreferences();
   const navigation = useNavigationGuard();
   const activeProject = useOptionalActiveProject();
+  const visibleCategories = isWebPwa
+    ? webPwaSettingsCategories
+    : settingsCategories;
 
   return (
     <section
@@ -227,7 +245,7 @@ function SettingsPageView({
             설정 카테고리
           </h2>
           <ul className="m-0 grid list-none content-start gap-1 p-0">
-            {settingsCategories.map((item) => (
+            {visibleCategories.map((item) => (
               <li key={item}>
                 <Button
                   type="button"
@@ -250,6 +268,7 @@ function SettingsPageView({
           <WorkspaceManagementPage embedded gateway={workspaceManagementGateway} titleId="workspace-settings-title" onRegistrationChange={() => activeProject?.listLinkedProjects()} />
         ) : activeCategory === "외부 연결" ? (
           <div className="grid gap-[var(--space-8)]">
+            <PwaInstallCard />
             <GitHubAccountPanel />
             <RealtimeHubSettingsPanel />
           </div>
