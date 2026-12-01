@@ -135,7 +135,7 @@ export function useWorkspaceEditor(gateway: WorkspaceManagementGateway, authorit
           return acceptOutcome({ status, requestId: previous.requestId, message: describe(failure) }, previous.requestId);
         }
         if (!stillCurrent()) return null;
-        if (!matchesEdit(fresh, latest) || fresh.previewId === prepared.previewId || fresh.baseBranch !== prepared.baseBranch || fresh.proposedDigest !== prepared.proposedDigest) {
+        if (!matchesEdit(fresh, latest) || fresh.baseBranch !== prepared.baseBranch || fresh.proposedDigest !== prepared.proposedDigest) {
           return acceptOutcome({ status: "conflict", requestId: previous.requestId, message: changedReview }, previous.requestId);
         }
         validated = fresh;

@@ -68,6 +68,31 @@ describe("workspace save flow",()=>{
     },
   );
 
+  it("rechecks unchanged content even when preparation returns the same preview identifier", async () => {
+    const api = gateway();
+    const prepare = api.prepareChange.bind(api);
+    const prepareSpy = vi.spyOn(api, "prepareChange");
+    let reviewedId: string | undefined;
+    prepareSpy.mockImplementation(async (...args) => {
+      const preview = await prepare(...args);
+      reviewedId ??= preview.previewId;
+      return { ...preview, previewId: reviewedId };
+    });
+    const apply = vi.spyOn(api, "applyChange")
+      .mockImplementationOnce(async (_previewId, requestId) => ({ status: "retryable_not_started", requestId, message: "다시 시도해 주세요." }))
+      .mockImplementationOnce(async (_previewId, requestId) => ({ status: "saved", requestId, workspaceId: managementDefinition.id, commit: "c".repeat(40), localRegistrationPending: false, error: null }));
+    render(<WorkspaceManagementPage gateway={api}/>);
+    const dialog = await review();
+    const save = within(dialog).getByRole("button", { name: "저장" });
+    fireEvent.click(save);
+    await within(dialog).findByRole("alert");
+    fireEvent.click(save);
+    expect(await screen.findByText("저장했어요.")).toBeVisible();
+    expect(prepareSpy).toHaveBeenCalledTimes(2);
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(apply.mock.calls[1][1]).not.toBe(apply.mock.calls[0][1]);
+  });
+
   it.each(["denied", "failed"] as const)(
     "does not offer the same save for a %s result even when its message suggests retry",
     async status => {
