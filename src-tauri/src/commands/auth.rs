@@ -150,6 +150,7 @@ async fn begin_github_auth_with_publication_hook(
     before_publication: impl FnOnce(),
     before_run: impl FnOnce() + Send + 'static,
 ) -> CommandResult<DeviceAuthorization> {
+    let _access = services.authenticated_commands.write().await;
     let auth = services.auth.clone().ok_or_else(auth_unavailable)?;
     let cancellation = CancellationToken::new();
     services
@@ -165,6 +166,9 @@ async fn begin_github_auth_with_publication_hook(
     let _ =
         crate::commands::workspace::remove_pending_initialization_tombstone_locked(services).await;
     let authorization = auth.begin(request_id).await?;
+    // A fresh device grant can sign into a different account. Retire the old
+    // document session before the grant can finish and authorize any reads.
+    let _ = clear_authenticated_document_sessions(services).await;
     before_publication();
     tauri::async_runtime::spawn(async move {
         before_run();
@@ -213,6 +217,10 @@ pub(crate) async fn logout_github_inner(services: &AppServices) -> CommandResult
         crate::commands::workspace::remove_pending_initialization_tombstone_locked(services).await;
     auth_result?;
     services.realtime.disconnect_and_clear().await;
+    clear_authenticated_document_sessions(services).await
+}
+
+async fn clear_authenticated_document_sessions(services: &AppServices) -> CommandResult<()> {
     if let Some(active) = services.document_sessions.clear_for_logout() {
         active.listener.cancel();
         let result = services
@@ -959,6 +967,10 @@ mod tests {
             .initialization_contexts
             .insert(context.clone())
             .unwrap();
+        let previous_documents = state
+            .document_sessions
+            .reserve_pending(Uuid::new_v4())
+            .unwrap();
         let generation_before = state
             .auth
             .as_ref()
@@ -989,6 +1001,7 @@ mod tests {
                 > generation_before
         );
         assert_eq!(settings.load_pending_initialization().unwrap(), None);
+        assert!(!state.document_sessions.is_pending(&previous_documents));
         assert!(state
             .initialization_contexts
             .claim(context.preview_id)

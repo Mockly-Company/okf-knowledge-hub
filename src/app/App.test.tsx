@@ -137,7 +137,7 @@ describe("App", () => {
     expect(files.calls.filter(call => call.method === "readDocumentVersion")).toHaveLength(2);
   });
 
-  it("does not reopen the previous account's recoverable draft after signing in as another account", async () => {
+  it("requests the new account's recovery and restores the first account's draft when it returns", async () => {
     const gateway = FakeWorkspaceConnectionGateway.connected();
     const docs = new FakeDocsRepositoryGateway();
     docs.workspaces = [{ id: "docs:guide", title: "Guide workspace", project: null, docsRepository: { repositoryId: "R_GUIDE", fullName: "okf/example-knowledge" } }];
@@ -151,18 +151,27 @@ describe("App", () => {
     await screen.findByRole("textbox", { name: "Markdown 원문" });
     const recoveryRequest = files.calls.find((call) => call.method === "editExistingDocumentDraft")!.args[0] as Parameters<typeof files.editExistingDocumentDraft>[0];
     const { document } = await files.editExistingDocumentDraft(recoveryRequest);
-    files.activeRecovery = { document: { ...document, markdown: "# Previous account's draft" }, hasUnsavedRecovery: true, conflict: null };
+    const aliceRecovery = { document: { ...document, markdown: "# First account's draft" }, hasUnsavedRecovery: true, conflict: null };
     const previousRecoveryCalls = files.calls.filter((call) => call.method === "getActiveDraftRecovery").length;
     await act(async () => gateway.emitAuth({ status: "reauthentication_required", requestId: "expired" }));
     await user.click(await screen.findByRole("button", { name: "다시 로그인" }));
     await screen.findByRole("button", { name: "GitHub 인증 페이지 열기" });
     const requestId = gateway.calls.find(call => call.method === "beginGithubAuth")!.args[0] as string;
+    files.activeRecovery = null;
     await act(async () => gateway.emitAuth({ status: "authenticated", requestId, user: {
       id: 99, login: "other-account", avatarUrl: "https://example.test/avatar.png",
     } }));
     await screen.findByText("@other-account");
-    expect(files.calls.filter((call) => call.method === "getActiveDraftRecovery")).toHaveLength(previousRecoveryCalls);
+    await waitFor(() => expect(files.calls.filter((call) => call.method === "getActiveDraftRecovery")).toHaveLength(previousRecoveryCalls + 1));
     expect(screen.queryByRole("textbox", { name: "Markdown 원문" })).not.toBeInTheDocument();
+
+    await act(async () => gateway.emitAuth({ status: "reauthentication_required", requestId: "expired-again" }));
+    await user.click(await screen.findByRole("button", { name: "다시 로그인" }));
+    await screen.findByRole("button", { name: "GitHub 인증 페이지 열기" });
+    files.activeRecovery = aliceRecovery;
+    await act(async () => gateway.approveAuthentication());
+    await user.click(await screen.findByRole("tab", { name: "Markdown 원문" }));
+    expect(await screen.findByRole("textbox", { name: "Markdown 원문" })).toHaveValue("# First account's draft");
   });
   it("keeps routing alive and replaces the displayed account after signing in as another user", async () => {
     const gateway = FakeWorkspaceConnectionGateway.connected();

@@ -252,6 +252,14 @@ impl DraftManager {
         }
     }
 
+    /// Legacy workspace directories sit beside, never inside, the account scopes.
+    pub(crate) fn for_account(&self, github_user_id: u64) -> Self {
+        Self {
+            root: self.root.join("accounts").join(github_user_id.to_string()),
+            mutations: Arc::clone(&self.mutations),
+        }
+    }
+
     pub fn create_change(
         &self,
         source_repository_root: &Path,
@@ -1320,6 +1328,95 @@ mod tests {
         fn manager(&self) -> DraftManager {
             DraftManager::new(self.storage.path().to_path_buf())
         }
+    }
+
+    #[test]
+    fn scopes_drafts_by_github_account_and_leaves_legacy_unassigned() {
+        let fixture = Fixture::new();
+        let root = fixture.manager();
+        let create = |manager: &DraftManager, login, title| {
+            manager
+                .create_change(
+                    fixture.repository.path(),
+                    fixture.workspace_id,
+                    login,
+                    title,
+                    Uuid::new_v4(),
+                    vec!["docs".to_owned()],
+                )
+                .unwrap()
+        };
+        let legacy = create(&root, "old-login", "Legacy");
+        let legacy_record =
+            fs::read(root.metadata_path(fixture.workspace_id, legacy.change_id)).unwrap();
+        let alice = root.for_account(42);
+        let bob = root.for_account(93);
+        assert!(alice.list_changes(fixture.workspace_id).unwrap().is_empty());
+        let alice_draft = create(&alice, "old-login", "Alice");
+        let alice_document = alice
+            .add_existing_document(
+                fixture.workspace_id,
+                alice_draft.change_id,
+                "docs/README.md",
+                "Alice",
+                Uuid::new_v4(),
+            )
+            .unwrap();
+        alice
+            .save_document(
+                fixture.workspace_id,
+                alice_draft.change_id,
+                alice_document.document_id,
+                &alice_document.path,
+                &alice_document.content_hash,
+                "# Alice private draft\n",
+            )
+            .unwrap();
+        assert!(bob.active_recovery(fixture.workspace_id).unwrap().is_none());
+        assert!(bob
+            .commit_active_change(fixture.workspace_id, "bob", 93, "publish")
+            .is_err());
+        let bob_draft = create(&bob, "bob", "Bob");
+        assert!(bob
+            .switch_change(fixture.workspace_id, alice_draft.change_id)
+            .is_err());
+        assert!(bob
+            .discard_change(fixture.workspace_id, alice_draft.change_id)
+            .is_err());
+        assert_eq!(
+            bob.active_change(fixture.workspace_id).unwrap(),
+            Some(bob_draft)
+        );
+        assert!(bob
+            .save_document(
+                fixture.workspace_id,
+                alice_draft.change_id,
+                alice_document.document_id,
+                &alice_document.path,
+                &alice_document.content_hash,
+                "# Not Bob's draft\n",
+            )
+            .is_err());
+        let reopened = fixture.manager().for_account(42);
+        assert_eq!(
+            reopened.list_changes(fixture.workspace_id).unwrap()[0].change_id,
+            alice_draft.change_id
+        );
+        assert!(reopened
+            .active_recovery(fixture.workspace_id)
+            .unwrap()
+            .unwrap()
+            .document
+            .markdown
+            .contains("Alice private draft"));
+        assert_eq!(
+            fs::read(root.metadata_path(fixture.workspace_id, legacy.change_id)).unwrap(),
+            legacy_record
+        );
+        assert_eq!(
+            root.active_change(fixture.workspace_id).unwrap(),
+            Some(legacy)
+        );
     }
 
     #[test]
