@@ -261,13 +261,13 @@ describe("TeamAssigneeSettingsDialog", () => {
         members: [],
         memberFetchFailed: true,
       }),
-      saveError: "담당 설정을 저장하지 못했습니다.",
+      saveError: "담당 설정을 저장하지 못했어요.",
       onRefreshMembers,
     });
     expect(
       screen.getByText("멤버 목록을 불러오지 못했습니다. 현재 설정만 표시합니다."),
     ).toBeVisible();
-    expect(screen.getByText("담당 설정을 저장하지 못했습니다.")).toBeVisible();
+    expect(screen.getByText("담당 설정을 저장하지 못했어요.")).toBeVisible();
     // Configured members still shown under current config
     expect(screen.getByText("@alice")).toBeVisible();
 

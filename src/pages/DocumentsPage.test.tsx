@@ -642,7 +642,7 @@ describe("DocumentsPage", () => {
     expect(
       await screen.findByRole("region", { name: "현재 작업 공간" }),
     ).toBeVisible();
-    expect(screen.getByText("선택된 Project · Mockly 기획 보드")).toBeVisible();
+    expect(screen.getByText("선택한 프로젝트 · Mockly 기획 보드")).toBeVisible();
     expect(screen.getByText("문서 저장소 · Mockly-Company/Mockly")).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "워크스페이스 설정" }),

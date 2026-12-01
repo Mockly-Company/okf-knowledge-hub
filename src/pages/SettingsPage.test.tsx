@@ -89,11 +89,11 @@ describe("SettingsPage", () => {
       </PreferencesProvider>,
     );
 
-    expect(await screen.findByRole("radio", { name: "Default" })).toBeChecked();
+    expect(await screen.findByRole("radio", { name: "기본" })).toBeChecked();
 
-    await userEvent.click(screen.getByRole("radio", { name: "Compact" }));
+    await userEvent.click(screen.getByRole("radio", { name: "촘촘하게" }));
 
-    expect(screen.getByRole("radio", { name: "Compact" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "촘촘하게" })).toBeChecked();
     expect(repository.writes).toEqual(["compact"]);
   });
 
@@ -117,8 +117,8 @@ describe("SettingsPage", () => {
       </PreferencesProvider>,
     );
 
-    const defaultRadio = await screen.findByRole("radio", { name: "Default" });
-    const defaultLabel = screen.getByText("Default").closest("label");
+    const defaultRadio = await screen.findByRole("radio", { name: "기본" });
+    const defaultLabel = screen.getByText("기본").closest("label");
 
     defaultRadio.focus();
 
@@ -131,7 +131,7 @@ describe("SettingsPage", () => {
 
     await user.keyboard("{ArrowRight}");
 
-    expect(screen.getByRole("radio", { name: "Compact" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "촘촘하게" })).toBeChecked();
     await waitFor(() => expect(repository.writes).toEqual(["compact"]));
   });
 
@@ -159,8 +159,8 @@ describe("SettingsPage", () => {
       </PreferencesProvider>,
     );
 
-    expect(screen.getByRole("radio", { name: "Default" })).toBeDisabled();
-    expect(screen.getByRole("radio", { name: "Compact" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "기본" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "촘촘하게" })).toBeDisabled();
   });
 
   it("does not expose a workspace category", async () => {

@@ -377,7 +377,6 @@ export function DocumentsPage({
         <PageHeader
           titleId="documents-title"
           title="Documents"
-          description="Project와 문서 저장소를 연결하거나, 문서 저장소만 단독으로 관리합니다."
           actions={headerActions}
         />
         <WorkspaceSetupFlow
@@ -395,7 +394,6 @@ export function DocumentsPage({
         <PageHeader
           titleId="documents-title"
           title="Documents"
-          description="프로젝트 문서를 찾고 최근 읽던 문서로 돌아갑니다."
         />
         <StatusFeedback
           variant="banner"
@@ -410,7 +408,7 @@ export function DocumentsPage({
             ) : undefined
           }
         >
-          <strong>{state.recoverableError?.message ?? "문서를 불러오지 못했습니다."}</strong>
+          <strong>{state.recoverableError?.message ?? "문서를 불러오지 못했어요."}</strong>
         </StatusFeedback>
         {invalidRoot ? connectOrChooseProject : null}
       </section>
@@ -423,7 +421,6 @@ export function DocumentsPage({
         <PageHeader
           titleId="documents-title"
           title="Documents"
-          description="프로젝트 문서를 찾고 최근 읽던 문서로 돌아갑니다."
           actions={headerActions}
         />
         {activeWorkspace?.project ? (
@@ -627,7 +624,6 @@ export function DocumentsPage({
       <PageHeader
         titleId="documents-title"
         title="Documents"
-        description="프로젝트 문서를 찾고 최근 읽던 문서로 돌아갑니다."
         actions={headerActions}
       />
 

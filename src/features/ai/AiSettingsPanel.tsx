@@ -135,7 +135,7 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
   onError:(error,value)=>{
     const action=saveRecovery(error);
     if(value.scope===scope&&action==="retry"){
-      setRuleFeedback({text:message(error,"규칙을 저장하지 못했습니다.")});
+      setRuleFeedback({text:message(error,"규칙을 저장하지 못했어요.")});
     }
   }});
   useEffect(()=>{setDraft(null);setToast(null);setRuleFeedback(null);},[scope,setToast]);
@@ -239,7 +239,7 @@ export function AiSettingsPanel({gateway=sharedGateway}:{gateway?:AiGateway}) {
     <Dialog open={draft!==null&&draft.scope===scope} onOpenChange={open=>{if(!open&&!busy)setDraft(null);}}>
       {draft&&<DialogContent size={draft.review?"wide":"default"} aria-label={draft.review?"변경 내용 확인":"규칙 편집"} className={draft.review?"ai-settings-dialog ai-review":"ai-settings-dialog"} onCloseAutoFocus={event=>{if(document.activeElement instanceof HTMLElement&&document.activeElement.closest(".ai-settings"))return;event.preventDefault(); const el=document.getElementById(draft.type==="team"?"ai-team-disclosure":"ai-common-disclosure");el?.focus();}}>
         <DialogTitle>{draft.review?"변경 내용 확인":draft.type==="team"?"워크스페이스 규칙 편집":"앱 공통 규칙 편집"}</DialogTitle>
-        <DialogDescription>{draft.type==="team"?"저장하면 팀 저장소의 규칙이 바로 변경됩니다.":"이 기기에만 저장합니다."}</DialogDescription>
+        <DialogDescription>{draft.type==="team"?"저장하면 팀 규칙이 바로 바뀌어요.":"이 기기에만 저장해요."}</DialogDescription>
         <div className="ai-editor-content">
           {draft.review?<RuleDiff before={draft.base??""} after={draft.text}/>:<>
             <label htmlFor={inputId+"-rules"}>규칙 내용</label>

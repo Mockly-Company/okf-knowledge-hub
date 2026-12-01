@@ -171,7 +171,7 @@ describe("App", () => {
       screen.getByRole("button", { name: "GitHub로 로그인" }),
     ).toBeVisible();
     expect(
-      screen.queryByRole("link", { name: "Settings에서 로그인" }),
+      screen.queryByRole("link", { name: "설정에서 로그인" }),
     ).toBeNull();
     expect(
       screen.queryByRole("button", { name: "워크스페이스 연결" }),
@@ -300,7 +300,7 @@ describe("App", () => {
     await user.click(screen.getByRole("tab", { name: "History" }));
     await user.click(await screen.findByRole("button", { name: /Add portal flow/ }));
     expect(await screen.findByText("Historical API")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "현재 문서로 돌아가기" }));
+    await user.click(screen.getByRole("button", { name: "현재 문서 보기" }));
     expect(await screen.findByText("Mermaid rendered")).toBeVisible();
 
     const sessionId = documentsGateway.calls.find(
@@ -382,7 +382,7 @@ describe("App", () => {
       expect(switcher).toHaveTextContent("문서 · Mockly-Company/Mockly");
     });
     expect(
-      await screen.findByText("선택된 Project · Mockly Board"),
+      await screen.findByText("선택한 프로젝트 · Mockly Board"),
     ).toBeVisible();
     expect(screen.getByText("Mockly-Company #1")).toBeVisible();
 
@@ -485,7 +485,7 @@ describe("App", () => {
       name: "현재 작업 공간",
     });
     await waitFor(() =>
-      expect(within(contextBar).getByText("선택된 Project · Beta Project")).toBeInTheDocument(),
+      expect(within(contextBar).getByText("선택한 프로젝트 · Beta Project")).toBeInTheDocument(),
     );
     expect(
       within(contextBar).getByText("문서 저장소 · Mockly-Company/beta-docs"),
@@ -504,7 +504,7 @@ describe("App", () => {
       await screen.findByRole("menuitemradio", { name: /Alpha Project/ }),
     );
     await waitFor(() =>
-      expect(within(contextBar).getByText("선택된 Project · Alpha Project")).toBeInTheDocument(),
+      expect(within(contextBar).getByText("선택한 프로젝트 · Alpha Project")).toBeInTheDocument(),
     );
     expect(
       await screen.findByRole("tab", { name: /Antigravity/ }),
@@ -543,14 +543,14 @@ describe("App", () => {
     );
 
     const dashboardLink = await screen.findByRole("link", {
-      name: /내 대시보드/,
+      name: /Dashboard/,
     });
     await waitFor(() =>
       expect(dashboardLink).toHaveAttribute("aria-current", "page"),
     );
   });
 
-  it("renders shared not-found screen with 홈으로 돌아가기 for unmatched hash routes instead of a blank white screen", async () => {
+  it("renders shared not-found screen with 홈으로 이동 for unmatched hash routes instead of a blank white screen", async () => {
     const docsRepoGateway = new FakeDocsRepositoryGateway();
     await docsRepoGateway.createProjectWorkspace(
       {
@@ -580,7 +580,7 @@ describe("App", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "요청한 화면을 찾을 수 없습니다" }),
     ).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "홈으로 돌아가기" }));
+    await user.click(screen.getByRole("button", { name: "홈으로 이동" }));
     expect(
       await screen.findByRole("heading", { level: 1, name: "내 대시보드" }),
     ).toBeVisible();
@@ -652,7 +652,7 @@ describe("App", () => {
     expect(screen.queryByRole("heading", { name: "요청한 화면을 찾을 수 없습니다" })).toBeNull();
   });
 
-  it("catches route render errors via AppErrorBoundary and recovers cleanly on 홈으로 돌아가기", async () => {
+  it("catches route render errors via AppErrorBoundary and recovers cleanly on 홈으로 이동", async () => {
     const docsRepoGateway = new FakeDocsRepositoryGateway();
     await docsRepoGateway.createProjectWorkspace(
       {
@@ -701,7 +701,7 @@ describe("App", () => {
         }),
       ).toBeVisible();
       shouldCrash = false;
-      await user.click(screen.getByRole("button", { name: "홈으로 돌아가기" }));
+      await user.click(screen.getByRole("button", { name: "홈으로 이동" }));
       expect(
         await screen.findByRole("heading", { level: 1, name: "내 대시보드" }),
       ).toBeVisible();

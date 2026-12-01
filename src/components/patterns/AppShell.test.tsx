@@ -189,7 +189,7 @@ describe("AppShell", () => {
     const banner = await screen.findByRole("status");
     expect(banner).toHaveTextContent("GitHub 로그인 필요");
     expect(
-      screen.getByRole("link", { name: "Settings에서 로그인" }),
+      screen.getByRole("link", { name: "설정에서 로그인" }),
     ).toHaveAttribute("href", "/settings");
   });
 
@@ -198,7 +198,7 @@ describe("AppShell", () => {
 
     await screen.findByRole("main", { name: "OkHub" });
     await waitFor(() =>
-      expect(screen.queryByRole("link", { name: "Settings에서 로그인" })).toBeNull(),
+      expect(screen.queryByRole("link", { name: "설정에서 로그인" })).toBeNull(),
     );
   });
 
@@ -247,12 +247,12 @@ describe("AppShell", () => {
 
     await screen.findByText("연결된 워크스페이스 없음");
     expect(
-      screen.queryByRole("link", { name: "Settings에서 로그인" }),
+      screen.queryByRole("link", { name: "설정에서 로그인" }),
     ).toBeNull();
 
     await userEvent.click(screen.getByRole("link", { name: "Board" }));
     expect(
-      await screen.findByRole("link", { name: "Settings에서 로그인" }),
+      await screen.findByRole("link", { name: "설정에서 로그인" }),
     ).toHaveAttribute("href", "/settings");
   });
 });

@@ -46,7 +46,7 @@ function describeSetupError(error: unknown): string {
   ) {
     return (error as { message: string }).message;
   }
-  return "워크스페이스 연결에 실패했습니다.";
+  return "워크스페이스를 연결하지 못했어요.";
 }
 
 export function WorkspaceSetupFlow({
@@ -113,7 +113,7 @@ export function WorkspaceSetupFlow({
               GitHub에 로그인하고 문서 워크스페이스를 시작하세요
             </h2>
             <p className="m-0 text-[var(--color-text-muted)]">
-              로그인하면 접근 가능한 GitHub Project 보드와 문서 관리용 저장소를 한 흐름으로 연결할 수 있습니다.
+              프로젝트 보드와 저장소를 연결하려면 GitHub에 로그인해 주세요.
             </p>
           </div>
         </div>
@@ -199,9 +199,6 @@ export function WorkspaceSetupFlow({
         <h2 className="m-0 text-[length:var(--font-section-size)] leading-[var(--font-section-line)] font-[number:var(--font-weight-section-title)] text-[var(--color-text-strong)]">
           문서 워크스페이스 연결
         </h2>
-        <p className="m-0 text-[var(--color-text-muted)]">
-          GitHub Project와 소속 문서 저장소를 함께 묶어 시작하거나, Project 없이 문서 저장소만 단독으로 관리할 수 있습니다.
-        </p>
       </div>
 
       <TabsList
@@ -238,7 +235,7 @@ export function WorkspaceSetupFlow({
           selected={mode === "project-with-docs"}
           onClick={() => selectMode("project-with-docs")}
         >
-          Project와 함께 시작
+          프로젝트와 함께 시작
         </TabsTrigger>
         <TabsTrigger
           ref={docsTabRef}
@@ -260,13 +257,13 @@ export function WorkspaceSetupFlow({
           selectedProject === null ? (
             <div className="grid gap-[var(--space-3)]">
               <div className="flex flex-wrap items-center gap-[var(--space-2)] text-[length:var(--font-meta-size)]">
-                <StatusBadge tone="info">1단계 · Project 선택</StatusBadge>
+                <StatusBadge tone="info">1단계 · 프로젝트 선택</StatusBadge>
                 <span className="text-[var(--color-text-muted)]">
                   → 2단계 · 소속 문서 저장소 연결
                 </span>
               </div>
               <p className="m-0 text-[var(--color-text-muted)]">
-                칸반 보드로 사용할 GitHub Project를 선택하면, 이어서 그 Project의 기획·명세를 관리할 문서 저장소를 연결합니다.
+                보드를 선택한 뒤 기획과 화면명세를 보관할 저장소를 연결해요.
               </p>
               <ProjectPickerList
                 disabledProjectIds={linkedProjectIds}
@@ -290,10 +287,10 @@ export function WorkspaceSetupFlow({
                   />
                   <div className="min-w-0">
                     <div className="truncate font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-                      선택한 Project: {selectedProject.title}
+                      선택한 프로젝트: {selectedProject.title}
                     </div>
                     <div className="truncate text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-                      {selectedProject.owner} #{selectedProject.number} · 이 Project에 속할 문서 저장소를 고르세요
+                      {selectedProject.owner} #{selectedProject.number}
                     </div>
                   </div>
                 </div>
@@ -306,7 +303,7 @@ export function WorkspaceSetupFlow({
                   }}
                 >
                   <ArrowLeft aria-hidden="true" strokeWidth={1.75} />
-                  Project 다시 선택
+                  프로젝트 보드 다시 선택
                 </Button>
               </div>
 
@@ -314,7 +311,7 @@ export function WorkspaceSetupFlow({
                 key={selectedProject.id}
                 projectId={selectedProject.id}
                 preferredOwner={selectedProject.owner}
-                description={`"${selectedProject.title}" 프로젝트의 기획과 명세를 관리할 GitHub 저장소를 선택하세요. 같은 소유자의 저장소를 먼저 보여 줍니다.`}
+                description={"문서를 저장할 GitHub 저장소를 선택해 주세요."}
                 gateway={docsRepositoryGateway}
                 repositoryGateway={repositoryGateway}
                 onConnectRepository={async (repository) => {
@@ -364,12 +361,12 @@ export function WorkspaceSetupFlow({
             <div className="flex items-center gap-[var(--space-2)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
               <FolderGit2 aria-hidden="true" strokeWidth={1.75} />
               <span>
-                GitHub Project 보드 없이 문서 저장소만 단독으로 연결합니다. 필요해지면 나중에 보드를 연결할 수 있습니다.
+                필요하면 나중에 프로젝트 보드를 연결할 수 있어요.
               </span>
             </div>
             <DocsRepositoryPicker
               key="standalone"
-              description="기획·명세 문서를 관리할 GitHub 저장소를 선택하세요. 앱이 자동으로 받아 최신 상태로 유지합니다."
+              description="문서를 저장할 GitHub 저장소를 선택해 주세요."
               gateway={docsRepositoryGateway}
               repositoryGateway={repositoryGateway}
               onConnectRepository={async (repository) => {

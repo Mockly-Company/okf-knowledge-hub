@@ -179,7 +179,7 @@ export const AllMarkdownSyntaxInteractionTest: Story = {
     await userEvent.click(dialog.getByRole("tab", { name: "문서 미리보기" }));
     await expect(dialog.getByText("좌표의 기준은 WGS84입니다.")).toBeInTheDocument();
     await expect(dialog.getByText("오류 응답 예시 보기")).toBeInTheDocument();
-    await userEvent.click(dialog.getByRole("button", { name: "작성으로 돌아가기" }));
+    await userEvent.click(dialog.getByRole("button", { name: "취소" }));
     await expect(await canvas.findByRole("textbox", { name: "Markdown 원문" })).toHaveValue(allEditorMarkdown);
   },
 };
@@ -362,7 +362,7 @@ export const ReviewApprovedInteractionTest: Story = {
     const dialog = within(await within(canvasElement.ownerDocument.body).findByRole("dialog", { name: "발행" }));
     await waitFor(() => expect(dialog.getByRole("region", { name: "원문 변경사항" })).toBeVisible());
     await expect(dialog.queryByRole("textbox", { name: /변경 설명/ })).not.toBeInTheDocument();
-    await userEvent.click(dialog.getByRole("button", { name: "작성으로 돌아가기" }));
+    await userEvent.click(dialog.getByRole("button", { name: "취소" }));
   },
 };
 

@@ -2,7 +2,6 @@ import { useNavigate } from "react-router-dom";
 import { useRef, useState } from "react";
 import { PageHeader } from "@/components/patterns/PageHeader";
 import { PersonalDashboardView } from "@/features/dashboard/PersonalDashboardView";
-import { useWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
 import {
   HomeTasks,
   unavailableHomeTasks,
@@ -52,15 +51,10 @@ function HomePreviewPage({
   onOpenReview?: (id: string) => void;
   onOpenDocuments?: () => void;
 }) {
-  const { account } = useWorkspaceConnection();
   const navigate = useNavigate();
   const workspace = useRef<HTMLDivElement>(null);
   const [panelHost, setPanelHost] = useState<HTMLDivElement | null>(null);
   const [panelWidth, setPanelWidth] = useState<number | null>(null);
-  const accountUser =
-    account.status === "authenticated" || account.status === "logging_out"
-      ? account.user
-      : null;
 
   return (
     <div
@@ -80,9 +74,6 @@ function HomePreviewPage({
           <PageHeader
             titleId="home-title"
             title="내 작업"
-            description={
-              accountUser ? `안녕하세요, @${accountUser.login}님` : "안녕하세요"
-            }
           />
           <HomeInsights
             data={insights}

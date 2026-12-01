@@ -158,7 +158,7 @@ export function AppFallbackScreen({
         <div className="flex flex-wrap items-center gap-[var(--space-2)] pt-[var(--space-1)]">
           <Button type="button" onClick={onGoHome}>
             <Home aria-hidden="true" />
-            홈으로 돌아가기
+            홈으로 이동
           </Button>
           {onRetry ? (
             <Button type="button" variant="secondary" onClick={onRetry}>
@@ -169,7 +169,7 @@ export function AppFallbackScreen({
           {onGoDocuments ? (
             <Button type="button" variant="secondary" onClick={onGoDocuments}>
               <FileText aria-hidden="true" />
-              문서로 이동
+              문서 목록
             </Button>
           ) : null}
         </div>

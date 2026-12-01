@@ -41,7 +41,7 @@ export function WorkspaceContextBar({
             {`${workspace.project.owner} #${workspace.project.number}`}
           </StatusBadge>
           <strong className="truncate font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-            {`선택된 Project · ${workspace.title}`}
+            {`선택한 프로젝트 · ${workspace.title}`}
           </strong>
           <span aria-hidden="true" className="text-[var(--color-text-muted)]">
             ·

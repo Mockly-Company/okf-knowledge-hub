@@ -202,7 +202,7 @@ export function TeamAssigneeSettingsDialog({
 
           {saveError ? (
             <StatusFeedback variant="banner" tone="error">
-              담당 설정을 저장하지 못했습니다.
+              담당 설정을 저장하지 못했어요.
             </StatusFeedback>
           ) : null}
 

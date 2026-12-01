@@ -95,6 +95,6 @@ export const FetchErrorAndSaveError: Story = {
       memberFetchFailed: true,
     },
     fetchError: null,
-    saveError: "담당 설정을 저장하지 못했습니다.",
+    saveError: "담당 설정을 저장하지 못했어요.",
   },
 };

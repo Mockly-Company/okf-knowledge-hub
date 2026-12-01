@@ -414,7 +414,7 @@ function BoardColumn({
       <div className="grid gap-[var(--space-3)] pt-[var(--space-2)]">
         {issues.length === 0 ? (
           <div className="grid min-h-24 place-items-center rounded-[var(--radius-lg)] border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface)] px-[var(--space-3)] text-center text-[var(--color-text-muted)]">
-            연결된 Issue 없음
+            연결된 이슈 없음
           </div>
         ) : (
           issues.map((issue) => {
@@ -793,7 +793,7 @@ export function ProjectPage({
         snapshot,
       );
       setTeamSettingsOpen(false);
-      setTeamSaveToast({tone:"success",text:"담당 설정을 저장했습니다."});
+      setTeamSaveToast({tone:"success",text:"담당 설정을 저장했어요."});
     },
   });
 
@@ -970,7 +970,7 @@ export function ProjectPage({
       },
       label: `#${issue.number} ${issue.title}`,
       layer: issue.layer,
-      targetDescription: `문서 저장소 격리 worktree (${resolveLayerName(issue.layer)} — PRD·화면명세서 작성 전용, 코드 구현 비수행)`,
+      targetDescription: `문서 저장소의 별도 작업 폴더 (${resolveLayerName(issue.layer)} — 기획·화면명세 작성 전용)`,
     });
     const latestBoard =
       overrideBoard ??
@@ -1278,7 +1278,7 @@ export function ProjectPage({
             문서 저장소 단독으로 관리 중인 워크스페이스입니다
           </h2>
           <p className="m-0 text-[var(--color-text-muted)]">
-            현재는 상위 Project 보드 없이 문서만 단독으로 관리하고 있습니다. 칸반 보드와 이슈 흐름이 필요해지면 언제든 GitHub Project 보드를 이 워크스페이스에 연결할 수 있습니다.
+            현재 문서만 연결되어 있어요. 작업을 관리하려면 보드를 연결하세요.
           </p>
           <Button
             type="button"
@@ -1307,8 +1307,8 @@ export function ProjectPage({
                   <DialogTitle>GitHub Project 보드 연결</DialogTitle>
                   <DialogDescription>
                     {activeWorkspace.docsRepository
-                      ? `${activeWorkspace.docsRepository.fullName} 문서 저장소와 연결할 GitHub Project 보드를 선택하세요.`
-                      : "이 워크스페이스에 연결할 GitHub Project 보드를 선택하세요."}
+                      ? `${activeWorkspace.docsRepository.fullName} 문서 저장소와 연결할 보드를 선택하세요.`
+                      : "연결할 보드를 선택하세요."}
                   </DialogDescription>
                 </div>
                 <DialogCloseButton label="GitHub Project 보드 연결 닫기" />
@@ -1339,7 +1339,7 @@ export function ProjectPage({
           !activeProject.isListError ? (
             <>
               <p role="status" className="m-0 text-[var(--color-text-muted)]">
-                아직 연결된 워크스페이스가 없습니다. 먼저 워크스페이스를 시작해 GitHub Project 보드를 연결하세요.
+                연결된 워크스페이스가 없어요. 멤버와 작업을 보려면 워크스페이스를 연결하세요.
               </p>
               <Button asChild variant="secondary">
                 {inRouterContext ? (
@@ -1471,7 +1471,7 @@ export function ProjectPage({
           {board && board.skipped > 0 ? (
             <p className="m-0 mt-[var(--space-3)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
               {board.skipped}개 항목은 레이어·상태를 판별할 수 없어 제외됐습니다.
-              Project의 영역 값과 상태 값을 확인해 주세요.
+              보드의 영역과 상태를 확인해 주세요.
             </p>
           ) : null}
 
@@ -1491,7 +1491,7 @@ export function ProjectPage({
       {boardLoading ? (
         <div className="mt-[var(--space-4)]">
           <StatusFeedback variant="content" tone="info">
-            {switchingTitle ? `"${switchingTitle}" 보드 가져오는 중` : "Project 불러오는 중"}
+            {switchingTitle ? `"${switchingTitle}" 보드 가져오는 중` : "프로젝트 불러오는 중"}
           </StatusFeedback>
         </div>
       ) : (
@@ -1518,7 +1518,7 @@ export function ProjectPage({
                 className="mt-[var(--space-6)] grid max-w-2xl justify-items-start gap-[var(--space-3)] rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-[var(--space-6)]"
               >
                 <p className="m-0 text-[var(--color-text-muted)]">
-                  아직 등록된 백로그가 없습니다. AI 화면에서 구현하고 싶은 아이디어를 이야기하면 PRD·화면명세서와 담당자별 백로그가 자동으로 준비됩니다.
+                  등록된 작업이 없어요. AI에서 아이디어를 입력해 작업을 만들 수 있어요.
                 </p>
                 <Button asChild variant="primary">
                   {inRouterContext ? (
@@ -1831,7 +1831,7 @@ export function ProjectPage({
         isSaving={saveTeamAssigneesMutation.isPending}
         saveError={
           saveTeamAssigneesMutation.isError
-            ? "담당 설정을 저장하지 못했습니다."
+            ? "담당 설정을 저장하지 못했어요."
             : null
         }
         onRefreshMembers={() => {

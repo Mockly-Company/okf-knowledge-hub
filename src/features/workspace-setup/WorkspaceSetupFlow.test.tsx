@@ -206,7 +206,7 @@ describe("WorkspaceSetupFlow & WorkspaceManageDialog", () => {
     });
     expect(
       within(dialog).getByText(
-        "문서 전용 워크스페이스 · 연결된 GitHub Project가 없습니다.",
+        "문서 전용 워크스페이스 · 연결된 프로젝트가 없어요.",
       ),
     ).toBeInTheDocument();
     expect(
@@ -247,7 +247,7 @@ describe("WorkspaceSetupFlow & WorkspaceManageDialog", () => {
     );
 
     const projectTab = await screen.findByRole("tab", {
-      name: "Project와 함께 시작",
+      name: "프로젝트와 함께 시작",
     });
     const docsTab = screen.getByRole("tab", { name: "문서 저장소만 관리" });
     const panel = screen.getByRole("tabpanel");
@@ -263,7 +263,7 @@ describe("WorkspaceSetupFlow & WorkspaceManageDialog", () => {
     expect(docsTab).toHaveAttribute("aria-selected", "true");
     expect(panel).toHaveAttribute("aria-labelledby", docsTab.id);
     expect(
-      await screen.findByText(/GitHub Project 보드 없이 문서 저장소만 단독으로 연결합니다/),
+      await screen.findByText(/필요하면 나중에 프로젝트 보드를 연결할 수 있어요/),
     ).toBeInTheDocument();
 
     await user.keyboard("{Home}");
@@ -275,7 +275,7 @@ describe("WorkspaceSetupFlow & WorkspaceManageDialog", () => {
     expect(docsTab).toHaveAttribute("aria-selected", "true");
   });
 
-  it("renders flat WorkspaceContextBar labels without hierarchy glyphs and read-only 선택된 Project in WorkspaceManageDialog", async () => {
+  it("renders flat WorkspaceContextBar labels without hierarchy glyphs and read-only 선택한 프로젝트 in WorkspaceManageDialog", async () => {
     const { useState } = await import("react");
     const user = userEvent.setup();
     const workspaceGateway = FakeWorkspaceConnectionGateway.connected();
@@ -363,7 +363,7 @@ describe("WorkspaceSetupFlow & WorkspaceManageDialog", () => {
     await user.click(projectTab);
     expect(projectTab).toHaveAttribute("aria-selected", "true");
     const projectSection = within(dialog).getByRole("region", {
-      name: "선택된 Project",
+      name: "선택한 프로젝트",
     });
     expect(projectSection).toHaveTextContent("Mockly-Company #7");
     expect(projectSection).toHaveTextContent("제품 로드맵");

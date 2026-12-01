@@ -38,7 +38,7 @@ export function WorkspaceConnectDialog({
           <div className="grid gap-[var(--space-1)]">
             <DialogTitle>새 워크스페이스 추가</DialogTitle>
             <DialogDescription>
-              새 GitHub Project + 문서 저장소 묶음이나 단독 문서 저장소를 추가합니다.
+              GitHub 프로젝트와 문서 저장소를 함께 연결하거나, 문서 저장소만 연결할 수 있어요.
             </DialogDescription>
           </div>
           <DialogCloseButton label="닫기" />

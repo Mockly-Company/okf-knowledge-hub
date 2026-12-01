@@ -135,6 +135,6 @@ describe("DocumentPublicationDialog", () => {
     show({ baselineMarkdown: "# 지도 API\n\n새 내용" });
     await user.type(screen.getByRole("textbox", { name: /변경 설명/ }), "변경 없음");
     expect(screen.getByRole("button", { name: "발행하기" })).toBeDisabled();
-    expect(screen.getByText("확정본과 다른 변경 내용이 없습니다.")).toBeVisible();
+    expect(screen.getByText("확정본과 다른 내용이 없어요.")).toBeVisible();
   });
 });

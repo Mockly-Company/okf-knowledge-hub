@@ -203,7 +203,7 @@ export function DocumentReader({
       },
       label: `${document.summary.title} (${document.summary.path})`,
       layer: "planning",
-      targetDescription: "문서 저장소 격리 worktree",
+      targetDescription: "문서 저장소의 별도 작업 폴더",
     });
     if (inRouterContext) {
       setNavigateTarget("/ai");
@@ -489,7 +489,7 @@ export function DocumentReader({
         <div className="document-reader__historical-version">
           <span>과거 버전 · {state.selectedVersion.commitOid.slice(0, 7)}</span>
           <Button variant="secondary" onClick={selectCurrentVersion}>
-            현재 문서로 돌아가기
+            현재 문서 보기
           </Button>
         </div>
       ) : null}
