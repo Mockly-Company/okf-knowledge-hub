@@ -1516,6 +1516,24 @@ export function ChatPage({
   );
 }
 
+function computeAttachmentPlaceholderStyle(attachment: ChatAttachmentRecord): {
+  width: number;
+  height: number;
+} {
+  if (!attachment.width || !attachment.height) {
+    return { width: 160, height: 112 };
+  }
+  const scale = Math.min(
+    320 / attachment.width,
+    224 / attachment.height,
+    1,
+  );
+  return {
+    width: Math.max(80, Math.round(attachment.width * scale)),
+    height: Math.max(56, Math.round(attachment.height * scale)),
+  };
+}
+
 function ChatAttachmentImage({
   workspaceId,
   attachment,
@@ -1527,42 +1545,80 @@ function ChatAttachmentImage({
   gateway: RealtimeHubGateway;
   onPreview: (url: string) => void;
 }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [isVisible, setIsVisible] = useState(
+    () => typeof IntersectionObserver === "undefined",
+  );
+
+  useEffect(() => {
+    if (isVisible || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+    const target = containerRef.current;
+    if (!target) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setIsVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "240px 0px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [isVisible]);
+
   const imageQuery = useQuery({
     queryKey: ["realtime", "media", workspaceId, attachment.id],
     queryFn: () => gateway.getChatImageDataUrl(workspaceId, attachment.id),
+    enabled: isVisible,
     staleTime: Infinity,
     retry: 1,
   });
 
-  if (imageQuery.isLoading) {
+  const placeholderStyle = computeAttachmentPlaceholderStyle(attachment);
+
+  if (!isVisible || imageQuery.isLoading) {
     return (
-      <span className="inline-flex h-28 w-40 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
+      <div
+        ref={containerRef}
+        style={placeholderStyle}
+        className="inline-flex items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]"
+      >
         이미지 불러오는 중…
-      </span>
+      </div>
     );
   }
 
   if (imageQuery.isError || !imageQuery.data) {
     return (
-      <span className="inline-flex h-16 items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] px-[var(--space-3)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
+      <div
+        ref={containerRef}
+        className="inline-flex h-16 items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] px-[var(--space-3)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]"
+      >
         이미지를 불러오지 못했습니다.
-      </span>
+      </div>
     );
   }
 
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      aria-label="채팅 첨부 이미지 확대 보기"
-      onClick={() => onPreview(imageQuery.data)}
-      className="h-auto overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-border)] p-0"
-    >
-      <img
-        src={imageQuery.data}
-        alt="채팅 첨부 이미지"
-        className="max-h-56 max-w-xs object-contain"
-      />
-    </Button>
+    <div ref={containerRef}>
+      <Button
+        type="button"
+        variant="ghost"
+        aria-label="채팅 첨부 이미지 확대 보기"
+        onClick={() => onPreview(imageQuery.data)}
+        className="h-auto overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-border)] p-0"
+      >
+        <img
+          src={imageQuery.data}
+          alt="채팅 첨부 이미지"
+          className="max-h-56 max-w-xs object-contain"
+        />
+      </Button>
+    </div>
   );
 }

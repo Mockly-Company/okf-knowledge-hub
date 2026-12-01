@@ -423,4 +423,103 @@ describe("ChatPage", () => {
 
     compressSpy.mockRestore();
   });
+
+  it("lazy-loads image attachments only when entering the viewport", async () => {
+    const originalObserver = globalThis.IntersectionObserver;
+    let observerCallback:
+      | ((entries: Array<{ isIntersecting: boolean }>) => void)
+      | null = null;
+
+    class MockIntersectionObserver {
+      constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+        observerCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+
+    globalThis.IntersectionObserver =
+      MockIntersectionObserver as unknown as typeof IntersectionObserver;
+
+    try {
+      const docsGateway = new FakeDocsRepositoryGateway();
+      docsGateway.workspaces = [
+        {
+          id: "ws-alpha",
+          title: "Alpha Workspace",
+          project: null,
+          docsRepository: {
+            repositoryId: "repo-1",
+            fullName: "Mockly-Company/alpha-docs",
+          },
+        },
+      ];
+      docsGateway.activeWorkspaceId = "ws-alpha";
+
+      const realtimeGateway = FakeRealtimeHubGateway.connected();
+      realtimeGateway.chatByWorkspace.set("ws-alpha", [
+        {
+          id: "m-lazy-1",
+          workspaceId: "ws-alpha",
+          installationId: 1001,
+          authorId: 99,
+          authorLogin: "donggeun",
+          authorAvatarUrl: "",
+          body: "스크린샷 첨부",
+          createdAt: "2026-12-01T11:00:00Z",
+          attachments: [
+            {
+              id: "att-lazy-1",
+              mimeType: "image/webp",
+              width: 800,
+              height: 600,
+              sizeBytes: 1234,
+            },
+          ],
+        },
+      ]);
+
+      render(
+        <TestQueryProvider>
+          <MemoryRouter>
+            <WorkspaceConnectionProvider
+              gateway={FakeWorkspaceConnectionGateway.connected()}
+            >
+              <ActiveProjectProvider
+                projectGateway={FakeProjectBoardGateway.empty()}
+                docsRepositoryGateway={docsGateway}
+              >
+                <RealtimeHubProvider gateway={realtimeGateway}>
+                  <ChatPage />
+                </RealtimeHubProvider>
+              </ActiveProjectProvider>
+            </WorkspaceConnectionProvider>
+          </MemoryRouter>
+        </TestQueryProvider>,
+      );
+
+      expect(await screen.findByText("스크린샷 첨부")).toBeVisible();
+      expect(
+        realtimeGateway.calls.some(
+          (call) => call.method === "getChatImageDataUrl",
+        ),
+      ).toBe(false);
+
+      act(() => {
+        observerCallback?.([{ isIntersecting: true }]);
+      });
+
+      await waitFor(() =>
+        expect(
+          realtimeGateway.calls.some(
+            (call) => call.method === "getChatImageDataUrl",
+          ),
+        ).toBe(true),
+      );
+      expect(await screen.findByAltText("채팅 첨부 이미지")).toBeVisible();
+    } finally {
+      globalThis.IntersectionObserver = originalObserver;
+    }
+  });
 });
