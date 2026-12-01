@@ -73,13 +73,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          assets=(release-assets/*)
+          mapfile -d '' assets < <(find release-assets -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -print0 | sort -z)
           if (( ${#assets[@]} == 0 )); then
             echo "No release assets downloaded" >&2
             exit 1
           fi
-          ls -la release-assets
+          ls -lh "${assets[@]}"
 
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             TAG="$GITHUB_REF_NAME"
@@ -109,7 +108,7 @@ jobs:
                 gh release delete-asset "$TAG" "$asset" --yes --repo "$GITHUB_REPOSITORY" || true
               fi
             done
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES" "${PRERELEASE_ARGS[@]}"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES" ${PRERELEASE_ARGS[@]+"${PRERELEASE_ARGS[@]}"}
             gh release upload "$TAG" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" "${assets[@]}" \
@@ -117,5 +116,5 @@ jobs:
               --target "$GITHUB_SHA" \
               --title "$TITLE" \
               --notes "$NOTES" \
-              "${PRERELEASE_ARGS[@]}"
+              ${PRERELEASE_ARGS[@]+"${PRERELEASE_ARGS[@]}"}
           fi
