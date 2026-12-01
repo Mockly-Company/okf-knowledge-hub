@@ -32,6 +32,32 @@ const error: AppError = {
 };
 
 describe("accountSessionReducer", () => {
+  it.each(["begin failure", "verification failure", "cancel"] as const)(
+    "keeps reauthentication required after %s",
+    (outcome) => {
+      const { requestId } = authorization;
+      const beginning = accountSessionReducer(
+        { status: "reauthentication_required", error: null },
+        { type: "loginBeginStarted", requestId },
+      );
+      const waiting = accountSessionReducer(beginning, {
+        type: "loginStarted", requestId, authorization,
+      });
+      const result = outcome === "begin failure"
+        ? accountSessionReducer(beginning, { type: "loginBeginFailed", requestId, error })
+        : accountSessionReducer(waiting, {
+            type: "authEventReceived",
+            event: outcome === "cancel"
+              ? { status: "cancelled", requestId }
+              : { status: "failed", requestId, error },
+          });
+      expect(result).toEqual({
+        status: "reauthentication_required",
+        error: outcome === "cancel" ? null : error,
+      });
+    },
+  );
+
   it("loads the authenticated GitHub identity for application-wide display", () => {
     const state = accountSessionReducer(createInitialAccountSessionState(), {
       type: "authLoaded",

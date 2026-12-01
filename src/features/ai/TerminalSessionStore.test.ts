@@ -7,6 +7,7 @@ import {
   closeWorkspaceTerminals,
   getRunningTerminalCounts,
   migrateWorkspaceTerminals,
+  setTerminalAccount,
   subscribeRunningTerminalCounts,
   terminalStoreFor,
 } from "./TerminalSessionStore";
@@ -18,6 +19,16 @@ function setup() {
 }
 
 describe("TerminalSessionStore", () => {
+  it("never attaches another GitHub account to existing terminal output", async () => {
+    const gateway = new FakeAiGateway();
+    setTerminalAccount(gateway, 7);
+    const original = terminalStoreFor(gateway, FakeTerminalRenderer.create, "workspace");
+    await original.open("claude");
+    setTerminalAccount(gateway, 99);
+    expect(terminalStoreFor(gateway, FakeTerminalRenderer.create, "workspace").getSnapshot()).toEqual([]);
+    setTerminalAccount(gateway, 7);
+    expect(terminalStoreFor(gateway, FakeTerminalRenderer.create, "workspace").getSnapshot()).toHaveLength(1);
+  });
   beforeEach(() => {
     FakeTerminalRenderer.created = [];
   });

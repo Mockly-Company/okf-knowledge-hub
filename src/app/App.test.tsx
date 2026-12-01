@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeAiGateway } from "@/test/FakeAiGateway";
@@ -41,6 +41,80 @@ afterEach(() => {
 });
 
 describe("App", () => {
+  it("hides Settings and its open dialog on expiry, then returns to Settings", async () => {
+    const gateway = FakeWorkspaceConnectionGateway.connected();
+    const user = userEvent.setup();
+    window.location.hash = "#/settings";
+    render(<App workspaceGateway={gateway} documentsGateway={new FakeDocumentsGateway()} docsRepositoryGateway={new FakeDocsRepositoryGateway()} projectBoardGateway={new FakeProjectBoardGateway()} preferencesRepository={new FakePreferencesRepository()} />);
+    await user.click(await screen.findByRole("button", { name: "외부 연결" }));
+    await user.click(await screen.findByRole("button", { name: "로그아웃" }));
+    expect(screen.getByRole("alertdialog")).toBeVisible();
+    const previousRoute = window.location.hash;
+
+    await act(async () => gateway.emitAuth({ status: "reauthentication_required", requestId: "expired" }));
+    const login = await screen.findByRole("button", { name: "다시 로그인" });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "주 메뉴" })).not.toBeInTheDocument();
+    await user.click(login);
+    await screen.findByRole("button", { name: "GitHub 인증 페이지 열기" });
+    await act(async () => gateway.approveAuthentication());
+    expect(window.location.hash).toBe(previousRoute);
+    await user.keyboard("{Escape}");
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeVisible();
+  });
+
+  it("returns to an open document draft with its unsaved text after reauthentication", async () => {
+    const gateway = FakeWorkspaceConnectionGateway.connected();
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{ id: "docs:guide", title: "Guide workspace", project: null, docsRepository: { repositoryId: "R_GUIDE", fullName: "okf/example-knowledge" } }];
+    docs.activeWorkspaceId = "docs:guide";
+    window.location.hash = "#/documents";
+    const user = userEvent.setup();
+    render(<App workspaceGateway={gateway} documentsGateway={new FakeDocumentsGateway()} docsRepositoryGateway={docs} projectBoardGateway={new FakeProjectBoardGateway()} preferencesRepository={new FakePreferencesRepository()} />);
+
+    await user.click(await screen.findByRole("button", { name: "편집" }));
+    await user.click(await screen.findByRole("tab", { name: "Markdown 원문" }));
+    const editor = await screen.findByRole("textbox", { name: "Markdown 원문" });
+    await act(async () => {
+      fireEvent.change(editor, { target: { value: "# Unsaved reauthentication draft" } });
+      gateway.emitAuth({ status: "reauthentication_required", requestId: "expired" });
+    });
+    expect(screen.queryByRole("textbox", { name: "Markdown 원문" })).not.toBeInTheDocument();
+
+    await user.click(await screen.findByRole("button", { name: "다시 로그인" }));
+    await screen.findByRole("button", { name: "GitHub 인증 페이지 열기" });
+    await act(async () => gateway.approveAuthentication());
+    expect(await screen.findByRole("textbox", { name: "Markdown 원문" })).toHaveValue("# Unsaved reauthentication draft");
+    expect(window.location.hash).toBe("#/documents");
+  });
+
+  it("does not reopen the previous account's recoverable draft after signing in as another account", async () => {
+    const gateway = FakeWorkspaceConnectionGateway.connected();
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{ id: "docs:guide", title: "Guide workspace", project: null, docsRepository: { repositoryId: "R_GUIDE", fullName: "okf/example-knowledge" } }];
+    docs.activeWorkspaceId = "docs:guide";
+    const files = new FakeDocumentsGateway();
+    window.location.hash = "#/documents";
+    const user = userEvent.setup();
+    render(<App workspaceGateway={gateway} documentsGateway={files} docsRepositoryGateway={docs} projectBoardGateway={new FakeProjectBoardGateway()} preferencesRepository={new FakePreferencesRepository()} />);
+    await user.click(await screen.findByRole("button", { name: "편집" }));
+    await user.click(await screen.findByRole("tab", { name: "Markdown 원문" }));
+    await screen.findByRole("textbox", { name: "Markdown 원문" });
+    const recoveryRequest = files.calls.find((call) => call.method === "editExistingDocumentDraft")!.args[0] as Parameters<typeof files.editExistingDocumentDraft>[0];
+    const { document } = await files.editExistingDocumentDraft(recoveryRequest);
+    files.activeRecovery = { document: { ...document, markdown: "# Previous account's draft" }, hasUnsavedRecovery: true, conflict: null };
+    const previousRecoveryCalls = files.calls.filter((call) => call.method === "getActiveDraftRecovery").length;
+    await act(async () => gateway.emitAuth({ status: "reauthentication_required", requestId: "expired" }));
+    await user.click(await screen.findByRole("button", { name: "다시 로그인" }));
+    await screen.findByRole("button", { name: "GitHub 인증 페이지 열기" });
+    const requestId = gateway.calls.find(call => call.method === "beginGithubAuth")!.args[0] as string;
+    await act(async () => gateway.emitAuth({ status: "authenticated", requestId, user: {
+      id: 99, login: "other-account", avatarUrl: "https://example.test/avatar.png",
+    } }));
+    await screen.findByText("@other-account");
+    expect(files.calls.filter((call) => call.method === "getActiveDraftRecovery")).toHaveLength(previousRecoveryCalls);
+    expect(screen.queryByRole("textbox", { name: "Markdown 원문" })).not.toBeInTheDocument();
+  });
   it("keeps routing alive and replaces the displayed account after signing in as another user", async () => {
     const gateway = FakeWorkspaceConnectionGateway.connected();
     const user = userEvent.setup();

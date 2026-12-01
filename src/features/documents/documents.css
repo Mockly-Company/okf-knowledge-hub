@@ -49,7 +49,7 @@
 }
 
 .app-shell__main:has(.documents-page--reader) { display: flex; flex-direction: column; overflow: hidden; }
-.app-shell__main:has(.documents-page--reader) > .app-shell__reauthentication-banner { flex-shrink: 0; }
+.app-shell__main:has(.documents-page--reader) > .app-shell__sign-in-banner { flex-shrink: 0; }
 
 .documents-page__notice {
   margin-top: var(--documents-space-group);

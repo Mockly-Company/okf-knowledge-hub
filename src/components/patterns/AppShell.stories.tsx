@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useMemo } from "react";
-import { expect } from "storybook/test";
+import { expect, within } from "storybook/test";
 import { Route, Routes } from "react-router-dom";
 import { AppShell } from "./AppShell";
 import { withAppProviders } from "@/stories/decorators/AppProviders";
@@ -8,6 +8,7 @@ import { ActiveProjectProvider } from "@/features/active-project/ActiveProjectPr
 import { FakeDocsRepositoryGateway } from "@/test/FakeDocsRepositoryGateway";
 import { FakeProjectBoardGateway } from "@/test/FakeProjectBoardGateway";
 import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGateway";
+import { WorkspaceGate } from "@/features/workspace-connection/WorkspaceGate";
 
 function SidebarDialogPreview() {
   const gateways = useMemo(() => {
@@ -22,18 +23,20 @@ function SidebarDialogPreview() {
 function ShellPreview() {
   return (
     <Routes>
-      <Route element={<AppShell />}>
-        <Route
-          index
-          element={(
-            <div className="p-[var(--page-padding-inline)]">
-              <section aria-label="Shell content" className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-[var(--space-5)]">
-                <h2 className="m-0 text-[length:var(--font-h1-size)] leading-[var(--font-h1-line)] text-[var(--color-text-strong)]">Main content</h2>
-                <p className="mb-0 mt-[var(--space-2)] text-[var(--color-text-muted)]">페이지 조합 없이 Shell의 main 영역만 검수합니다.</p>
-              </section>
-            </div>
-          )}
-        />
+      <Route element={<WorkspaceGate />}>
+        <Route element={<AppShell />}>
+          <Route
+            index
+            element={(
+              <div className="p-[var(--page-padding-inline)]">
+                <section aria-label="Shell content" className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-[var(--space-5)]">
+                  <h2 className="m-0 text-[length:var(--font-h1-size)] leading-[var(--font-h1-line)] text-[var(--color-text-strong)]">Main content</h2>
+                  <p className="mb-0 mt-[var(--space-2)] text-[var(--color-text-muted)]">페이지 조합 없이 Shell의 main 영역만 검수합니다.</p>
+                </section>
+              </div>
+            )}
+          />
+        </Route>
       </Route>
     </Routes>
   );
@@ -74,10 +77,9 @@ export const ReauthenticationRequired: Story = {
     }),
   ],
   render: () => <ShellPreview />,
-  play: async ({ canvas }) => {
-    await expect(canvas.getByRole("status")).toHaveTextContent("GitHub 재로그인 필요");
-    await expect(
-      canvas.getByRole("link", { name: "Settings에서 다시 연결" }),
-    ).toHaveAttribute("href", "/settings");
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    await expect(await page.findByRole("button", { name: "다시 로그인" })).toBeVisible();
+    await expect(page.queryByRole("navigation", { name: "주 메뉴" })).not.toBeInTheDocument();
   },
 };

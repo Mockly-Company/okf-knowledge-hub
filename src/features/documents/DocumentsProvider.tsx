@@ -196,6 +196,7 @@ const DocumentsContext = createContext<DocumentsContextValue | null>(null);
 
 export interface DocumentsProviderProps extends PropsWithChildren {
   gateway: DocumentsGateway;
+  suppressDraftRecovery?: boolean;
   createId?: () => string;
   initialSearchQuery?: string;
   searchDebounceMs?: number;
@@ -204,6 +205,7 @@ export interface DocumentsProviderProps extends PropsWithChildren {
 
 export function DocumentsProvider({
   gateway,
+  suppressDraftRecovery = false,
   createId = createOperationId,
   initialSearchQuery = "",
   searchDebounceMs = DEFAULT_SEARCH_DEBOUNCE_MS,
@@ -358,7 +360,7 @@ export function DocumentsProvider({
         queryKey: documentsKeys.drafts(sessionId),
         queryFn: () => gateway.listLocalDocumentDrafts(sessionId),
       }),
-      queryClient.fetchQuery({
+      suppressDraftRecovery ? Promise.resolve(null) : queryClient.fetchQuery({
         queryKey: documentsKeys.recovery(sessionId),
         queryFn: () => gateway.getActiveDraftRecovery(sessionId),
       }),
@@ -379,7 +381,7 @@ export function DocumentsProvider({
     return () => {
       active = false;
     };
-  }, [dispatchAuthoringAccepted, gateway, queryClient, state.activeSessionId, state.status]);
+  }, [dispatchAuthoringAccepted, gateway, queryClient, state.activeSessionId, state.status, suppressDraftRecovery]);
 
   const creationRequestId = authoringState.creation.requestId;
   const creationStatus = authoringState.creation.status;

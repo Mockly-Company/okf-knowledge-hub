@@ -1,5 +1,5 @@
 import { Suspense, lazy } from "react";
-import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useNavigate, useOutletContext } from "react-router-dom";
 import { AppFallbackScreen } from "@/components/patterns/AppFallbackScreen";
 import { AppShell } from "@/components/patterns/AppShell";
 import { DocumentsPage } from "@/pages/DocumentsPage";
@@ -41,8 +41,9 @@ function ConnectedAppShell({
   repositoryGateway: ProjectRepositoryGateway;
   aiGateway: AiGateway;
 }) {
+  const suppressDraftRecovery = useOutletContext<boolean | undefined>();
   return (
-    <DocumentsProvider gateway={documentsGateway}>
+    <DocumentsProvider gateway={documentsGateway} suppressDraftRecovery={suppressDraftRecovery}>
       <DocumentsFollowActiveProject />
       <DocsRepositorySync gateway={docsRepositoryGateway} />
       <AppShell

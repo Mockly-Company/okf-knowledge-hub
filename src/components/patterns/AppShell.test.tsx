@@ -181,22 +181,6 @@ describe("AppShell", () => {
     expect(screen.getByRole("link", { name: "Documents" })).toBeVisible();
   });
 
-  it.each(["/", "/documents", "/project", "/settings"])(
-    "shows the GitHub reauthentication banner on %s",
-    async (initialEntry) => {
-      const gateway = FakeWorkspaceConnectionGateway.connected();
-      gateway.authState = { status: "reauthentication_required" };
-      renderShell(initialEntry, gateway);
-
-      const banner = await screen.findByRole("status");
-      expect(banner).toHaveTextContent("GitHub 재로그인 필요");
-      expect(banner).toHaveTextContent("GitHub 인증이 만료되었습니다.");
-      expect(
-        screen.getByRole("link", { name: "Settings에서 다시 연결" }),
-      ).toHaveAttribute("href", "/settings");
-    },
-  );
-
   it("asks a signed-out user to sign in from Settings", async () => {
     const gateway = FakeWorkspaceConnectionGateway.connected();
     gateway.authState = { status: "signed_out" };
