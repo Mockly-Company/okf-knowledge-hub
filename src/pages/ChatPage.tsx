@@ -1554,6 +1554,7 @@ function ChatAttachmentImage({
     <Button
       type="button"
       variant="ghost"
+      aria-label="채팅 첨부 이미지 확대 보기"
       onClick={() => onPreview(imageQuery.data)}
       className="h-auto overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-border)] p-0"
     >

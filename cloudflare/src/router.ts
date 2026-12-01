@@ -896,10 +896,14 @@ export async function handleRequest(
       return chatGuard;
     }
 
-    const sql = `SELECT author_id, author_login, author_avatar_url, MAX(created_at) AS last_message_at
-      FROM chat_messages
-      WHERE workspace_id = ? AND installation_id = ?
-      GROUP BY author_id
+    const sql = `SELECT author_id, author_login, author_avatar_url, created_at AS last_message_at
+      FROM (
+        SELECT author_id, author_login, author_avatar_url, created_at,
+          ROW_NUMBER() OVER (PARTITION BY author_id ORDER BY created_at DESC, id DESC) AS rn
+        FROM chat_messages
+        WHERE workspace_id = ? AND installation_id = ?
+      )
+      WHERE rn = 1
       ORDER BY last_message_at DESC`;
     const result = await env.DB.prepare(sql)
       .bind(workspaceId, installationId)
@@ -942,6 +946,16 @@ export async function handleRequest(
     const contentType = request.headers.get("Content-Type") ?? "";
     if (!contentType.toLowerCase().startsWith("image/webp")) {
       return jsonError(400, "Only image/webp attachments are accepted");
+    }
+    const rawContentLength = request.headers.get("Content-Length");
+    if (rawContentLength !== null) {
+      const declaredLength = Number(rawContentLength);
+      if (
+        !Number.isFinite(declaredLength) ||
+        declaredLength > MAX_CHAT_ATTACHMENT_BYTES
+      ) {
+        return jsonError(413, "Attachment exceeds 5MB limit");
+      }
     }
     const buf = await request.arrayBuffer();
     if (buf.byteLength === 0) {

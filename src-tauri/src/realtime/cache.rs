@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
@@ -13,14 +14,14 @@ pub const CHAT_LOCAL_CACHE_MAX_MESSAGES: usize = 500;
 /// Per-workspace persistent chat history & WebP media cache backed by `tokio::fs` under `app_data_dir/realtime-chat-cache`.
 pub struct ChatLocalCache {
     cache_dir: Option<PathBuf>,
-    write_guard: Mutex<()>,
+    workspace_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl ChatLocalCache {
     pub fn new(cache_dir: Option<PathBuf>) -> Self {
         Self {
             cache_dir,
-            write_guard: Mutex::new(()),
+            workspace_locks: Mutex::new(HashMap::new()),
         }
     }
 
@@ -28,11 +29,20 @@ impl ChatLocalCache {
         self.cache_dir.as_deref()
     }
 
+    async fn workspace_lock(&self, workspace_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.workspace_locks.lock().await;
+        locks
+            .entry(workspace_id.trim().to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
     pub async fn load_messages(
         &self,
         workspace_id: &str,
     ) -> Result<Vec<ChatMessageRecord>, AppError> {
-        let _guard = self.write_guard.lock().await;
+        let ws_lock = self.workspace_lock(workspace_id).await;
+        let _guard = ws_lock.lock().await;
         let Some(path) = self.file_path(workspace_id) else {
             return Ok(Vec::new());
         };
@@ -51,7 +61,8 @@ impl ChatLocalCache {
         workspace_id: &str,
         incoming: Vec<ChatMessageRecord>,
     ) -> Result<(Vec<ChatMessageRecord>, usize), AppError> {
-        let _guard = self.write_guard.lock().await;
+        let ws_lock = self.workspace_lock(workspace_id).await;
+        let _guard = ws_lock.lock().await;
         let Some(path) = self.file_path(workspace_id) else {
             let mut deduped = HashMap::<String, ChatMessageRecord>::new();
             for msg in incoming {
@@ -99,7 +110,8 @@ impl ChatLocalCache {
         message_id: &str,
         deleted_at: &str,
     ) -> Result<Option<ChatMessageRecord>, AppError> {
-        let _guard = self.write_guard.lock().await;
+        let ws_lock = self.workspace_lock(workspace_id).await;
+        let _guard = ws_lock.lock().await;
         let Some(path) = self.file_path(workspace_id) else {
             return Ok(None);
         };

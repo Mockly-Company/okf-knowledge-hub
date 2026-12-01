@@ -247,7 +247,11 @@ class InMemoryStatement {
       return { results: results as T[] };
     }
 
-    if (q.includes("FROM chat_messages") && q.includes("GROUP BY author_id")) {
+    if (
+      q.includes("FROM chat_messages") &&
+      (q.includes("GROUP BY author_id") ||
+        q.includes("PARTITION BY author_id"))
+    ) {
       const workspaceId = String(this.args[0]);
       const installationId = Number(this.args[1]);
       const byAuthor = new Map<number, Record<string, unknown>>();
@@ -1038,6 +1042,23 @@ describe("Cloudflare Realtime Hub router", () => {
     );
 
     // Reject disguised/invalid WebP bytes (e.g. HTML or SVG payload)
+    const oversizedRes = await handleRequest(
+      new Request(
+        "https://hub.example/api/workspaces/ws-media/chat/attachments?installationId=1001&width=100&height=100",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${aliceToken}`,
+            "Content-Type": "image/webp",
+            "Content-Length": String(6 * 1024 * 1024),
+          },
+          body: new Uint8Array([0x52, 0x49]),
+        },
+      ),
+      env,
+    );
+    expect(oversizedRes.status).toBe(413);
+
     const badRes = await handleRequest(
       new Request(
         "https://hub.example/api/workspaces/ws-media/chat/attachments?installationId=1001&width=100&height=100",
