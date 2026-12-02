@@ -61,6 +61,7 @@ export interface PrNotificationEvent {
 
 export interface ChatAttachmentRecord {
   id: string;
+  fileName?: string;
   mimeType: "image/webp" | string;
   width: number;
   height: number;

@@ -113,6 +113,8 @@ pub struct PrNotificationEvent {
 pub struct ChatAttachmentRecord {
     pub id: String,
     pub mime_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
     pub width: u32,
     pub height: u32,
     pub size_bytes: u64,
@@ -304,6 +306,33 @@ pub struct UnreadCountsResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn round_trips_the_file_name_on_chat_attachments() {
+        let payload = serde_json::json!({
+            "id": "attachment-1",
+            "mimeType": "application/octet-stream",
+            "fileName": "회의록 + 참고.pdf",
+            "width": 0,
+            "height": 0,
+            "sizeBytes": 257
+        });
+        let attachment: ChatAttachmentRecord = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&attachment).unwrap(), payload);
+    }
+
+    #[test]
+    fn still_round_trips_legacy_images_without_file_names() {
+        let payload = serde_json::json!({
+            "id": "attachment-1",
+            "mimeType": "image/webp",
+            "width": 64,
+            "height": 48,
+            "sizeBytes": 256
+        });
+        let attachment: ChatAttachmentRecord = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&attachment).unwrap(), payload);
+    }
 
     #[test]
     fn deserializes_realtime_server_frames() {

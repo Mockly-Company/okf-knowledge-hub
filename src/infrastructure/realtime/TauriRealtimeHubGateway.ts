@@ -178,6 +178,36 @@ export class TauriRealtimeHubGateway implements RealtimeHubGateway {
     });
   }
 
+  async uploadChatFile(
+    workspaceId: string,
+    fileName: string,
+    dataBase64: string,
+  ): Promise<ChatAttachmentRecord> {
+    if (!isTauriRuntime()) {
+      throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
+    }
+    return invoke<ChatAttachmentRecord>("realtime_upload_chat_file", {
+      workspaceId,
+      fileName,
+      dataBase64,
+    });
+  }
+
+  async saveChatFile(
+    workspaceId: string,
+    attachmentId: string,
+    fileName: string,
+  ): Promise<boolean> {
+    if (!isTauriRuntime()) {
+      throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
+    }
+    return invoke<boolean>("realtime_save_chat_file", {
+      workspaceId,
+      attachmentId,
+      fileName,
+    });
+  }
+
   async editChatMessage(
     workspaceId: string,
     messageId: string,

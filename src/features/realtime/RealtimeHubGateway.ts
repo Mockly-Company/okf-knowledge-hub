@@ -44,6 +44,16 @@ export interface RealtimeHubGateway {
     height: number,
   ): Promise<ChatAttachmentRecord>;
   getChatImageDataUrl(workspaceId: string, attachmentId: string): Promise<string>;
+  uploadChatFile(
+    workspaceId: string,
+    fileName: string,
+    dataBase64: string,
+  ): Promise<ChatAttachmentRecord>;
+  saveChatFile(
+    workspaceId: string,
+    attachmentId: string,
+    fileName: string,
+  ): Promise<boolean>;
   editChatMessage(
     workspaceId: string,
     messageId: string,

@@ -331,6 +331,34 @@ export class FakeRealtimeHubGateway implements RealtimeHubGateway {
     );
   }
 
+  async uploadChatFile(
+    workspaceId: string,
+    fileName: string,
+    dataBase64: string,
+  ): Promise<ChatAttachmentRecord> {
+    this.calls.push({ method: "uploadChatFile", args: { workspaceId, fileName } });
+    return {
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      fileName,
+      mimeType: "application/octet-stream",
+      width: 0,
+      height: 0,
+      sizeBytes: Math.floor((dataBase64.replace(/=+$/, "").length * 3) / 4),
+    };
+  }
+
+  async saveChatFile(
+    workspaceId: string,
+    attachmentId: string,
+    fileName: string,
+  ): Promise<boolean> {
+    this.calls.push({
+      method: "saveChatFile",
+      args: { workspaceId, attachmentId, fileName },
+    });
+    return true;
+  }
+
   async editChatMessage(
     workspaceId: string,
     messageId: string,

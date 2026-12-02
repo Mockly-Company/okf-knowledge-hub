@@ -7,13 +7,15 @@ export interface Env {
   GITHUB_API_BASE_URL?: string;
 }
 
-export interface ChatAttachmentRecord {
+interface AttachmentMetadata {
   id: string;
-  mimeType: "image/webp";
-  width: number;
-  height: number;
   sizeBytes: number;
 }
+
+export type ChatAttachmentRecord = AttachmentMetadata & (
+  | { mimeType: "image/webp"; width: number; height: number }
+  | { mimeType: "application/octet-stream"; fileName: string; width: 0; height: 0 }
+);
 
 export interface GithubUser {
   id: number;
