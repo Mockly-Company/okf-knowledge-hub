@@ -30,7 +30,20 @@ pub const ACTIVE_HUB_WORKSPACE_KEY: &str = "active-hub-workspace-id";
 pub const CODE_REPOSITORY_PATHS_KEY: &str = "code-repository-paths";
 pub const TEAM_MEMBERS_CACHE_KEY: &str = "okhub.team_members_cache";
 pub const REALTIME_HUB_URL_KEY: &str = "realtime-hub-url";
-pub const OFFICIAL_REALTIME_HUB_URL: &str = "https://okhub-realtime-hub.ehdrmsdl9999.workers.dev";
+pub const OFFICIAL_REALTIME_HUB_URL: &str = "https://okhub-realtime-hub.okhub-realtime-hub.workers.dev";
+pub const DEV_REALTIME_HUB_URL: &str = "https://okhub-realtime-hub-dev.okhub-realtime-hub.workers.dev";
+
+pub const fn default_realtime_hub_url() -> &'static str {
+    default_realtime_hub_url_for_mode(cfg!(debug_assertions))
+}
+
+pub const fn default_realtime_hub_url_for_mode(is_dev: bool) -> &'static str {
+    if is_dev {
+        DEV_REALTIME_HUB_URL
+    } else {
+        OFFICIAL_REALTIME_HUB_URL
+    }
+}
 const DISABLED_REALTIME_HUB_SENTINEL: &str = "__disabled__";
 const INVALIDATED_PENDING_INITIALIZATION: &str = r#"{"state":"invalidated"}"#;
 
@@ -1094,7 +1107,7 @@ impl LocalSettingsService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
             });
-        let resolved = env_url.unwrap_or(OFFICIAL_REALTIME_HUB_URL);
+        let resolved = env_url.unwrap_or(default_realtime_hub_url());
         normalize_realtime_hub_url(resolved).map(Some)
     }
 
@@ -2334,7 +2347,12 @@ mod tests {
 
         assert_eq!(
             service.get_realtime_hub_url().unwrap().as_deref(),
-            Some(OFFICIAL_REALTIME_HUB_URL)
+            Some(default_realtime_hub_url())
+        );
+        assert_eq!(default_realtime_hub_url_for_mode(true), DEV_REALTIME_HUB_URL);
+        assert_eq!(
+            default_realtime_hub_url_for_mode(false),
+            OFFICIAL_REALTIME_HUB_URL
         );
 
         let saved = service

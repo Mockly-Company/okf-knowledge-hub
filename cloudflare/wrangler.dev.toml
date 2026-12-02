@@ -1,0 +1,28 @@
+# dev 전용 백엔드(okhub-realtime-hub-dev) 배포 설정입니다.
+# 운영(okhub-realtime-hub)과 같은 mobeanlabs 계정 내에서 Worker·D1·R2 리소스를 분리합니다.
+
+name = "okhub-realtime-hub-dev"
+account_id = "b22edb6831e7b56a5ac60523eaf7c10c"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+GITHUB_CLIENT_ID = "Iv23liyngSBIJkAS6iqq"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mockly-hub-dev"
+database_id = "f936fa7f-2f78-4357-85c8-dbb0e5a651b1"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "CHAT_MEDIA"
+bucket_name = "okhub-chat-media-dev"
+
+[[durable_objects.bindings]]
+name = "REALTIME_HUB"
+class_name = "WorkspaceRealtimeHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WorkspaceRealtimeHub"]

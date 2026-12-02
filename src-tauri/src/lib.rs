@@ -14,17 +14,38 @@ pub mod workspace;
 
 pub const APP_TITLE: &str = "OkHub";
 const OFFICIAL_GITHUB_CLIENT_ID: &str = "Iv23liwme4YWGbzRMNxH";
+const DEV_GITHUB_CLIENT_ID: &str = "Iv23liyngSBIJkAS6iqq";
+
+fn default_github_client_id(is_dev: bool) -> &'static str {
+    if is_dev {
+        DEV_GITHUB_CLIENT_ID
+    } else {
+        OFFICIAL_GITHUB_CLIENT_ID
+    }
+}
 
 pub(crate) fn github_client_id() -> String {
     let runtime = std::env::var("OKHUB_GITHUB_CLIENT_ID").ok();
-    select_github_client_id(runtime.as_deref(), option_env!("OKHUB_GITHUB_CLIENT_ID"))
+    select_github_client_id_for_mode(
+        runtime.as_deref(),
+        option_env!("OKHUB_GITHUB_CLIENT_ID"),
+        cfg!(debug_assertions),
+    )
 }
 
 fn select_github_client_id(runtime: Option<&str>, compiled: Option<&str>) -> String {
+    select_github_client_id_for_mode(runtime, compiled, cfg!(debug_assertions))
+}
+
+fn select_github_client_id_for_mode(
+    runtime: Option<&str>,
+    compiled: Option<&str>,
+    is_dev: bool,
+) -> String {
     runtime
         .and_then(non_empty_trimmed)
         .or_else(|| compiled.and_then(non_empty_trimmed))
-        .unwrap_or(OFFICIAL_GITHUB_CLIENT_ID)
+        .unwrap_or_else(|| default_github_client_id(is_dev))
         .to_owned()
 }
 
@@ -231,7 +252,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{select_github_client_id, APP_TITLE};
+    use super::{
+        default_github_client_id, select_github_client_id, select_github_client_id_for_mode,
+        APP_TITLE,
+    };
 
     #[test]
     fn application_title_matches_product_name() {
@@ -257,14 +281,29 @@ mod tests {
     #[test]
     fn blank_overrides_fall_back_to_the_official_public_client_id() {
         assert_eq!(
-            select_github_client_id(Some("  "), Some("\t")),
+            select_github_client_id_for_mode(Some("  "), Some("\t"), false),
             "Iv23liwme4YWGbzRMNxH"
+        );
+        assert_eq!(
+            select_github_client_id_for_mode(Some("  "), Some("\t"), true),
+            "Iv23liyngSBIJkAS6iqq"
         );
     }
 
     #[test]
     fn official_repository_build_always_has_a_client_id() {
         assert!(!select_github_client_id(None, None).is_empty());
-        assert_eq!(select_github_client_id(None, None), "Iv23liwme4YWGbzRMNxH");
+        assert_eq!(
+            select_github_client_id_for_mode(None, None, false),
+            "Iv23liwme4YWGbzRMNxH"
+        );
+        assert_eq!(
+            select_github_client_id_for_mode(None, None, true),
+            "Iv23liyngSBIJkAS6iqq"
+        );
+        assert_eq!(
+            select_github_client_id(None, None),
+            default_github_client_id(cfg!(debug_assertions))
+        );
     }
 }

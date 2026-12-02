@@ -11,3 +11,6 @@ src-tauri/gen/
 
 # 개발 도구 상태 파일
 .omc/
+
+# 로컬 Cloudflare Worker 시크릿 파일
+cloudflare/.dev.vars

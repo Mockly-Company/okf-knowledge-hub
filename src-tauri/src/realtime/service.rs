@@ -1251,7 +1251,7 @@ mod tests {
         assert_eq!(initial.state, RealtimeConnectionState::Disconnected);
         assert_eq!(
             initial.hub_url.as_deref(),
-            Some(crate::settings::service::OFFICIAL_REALTIME_HUB_URL)
+            Some(crate::settings::service::default_realtime_hub_url())
         );
 
         let saved = service
