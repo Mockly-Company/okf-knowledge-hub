@@ -932,4 +932,220 @@ describe("Web companion gateways (PWA)", () => {
       true,
     );
   });
+
+  it("lists open organization and personal GitHub Projects v2 via GraphQL with owner filter and shared fallback", async () => {
+    const fetchMock: typeof fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://api.github.com/graphql") {
+        return Response.json({
+          data: {
+            viewer: {
+              login: "alice",
+              organizations: {
+                pageInfo: { hasNextPage: false },
+                nodes: [
+                  {
+                    login: "Mockly-Company",
+                    projectsV2: {
+                      pageInfo: { hasNextPage: true },
+                      nodes: [
+                        {
+                          id: "PVT_org_open",
+                          number: 1,
+                          title: "Mockly Hub",
+                          closed: false,
+                        },
+                        {
+                          id: "PVT_org_closed",
+                          number: 2,
+                          title: "Archived Board",
+                          closed: true,
+                        },
+                        {
+                          id: "",
+                          number: 3,
+                          title: "Invalid Id",
+                          closed: false,
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+              projectsV2: {
+                pageInfo: { hasNextPage: false },
+                nodes: [
+                  {
+                    id: "PVT_user_open",
+                    number: 7,
+                    title: "Personal Notes",
+                    closed: false,
+                  },
+                ],
+              },
+            },
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const session = new WebSessionStore({
+      fetchImpl: fetchMock,
+      storage: createMemoryStorage(),
+      defaultHubUrl: "https://hub.example.workers.dev",
+    });
+
+    const boardGateway = new WebProjectBoardGateway(session);
+    // Unauthenticated returns empty without network call.
+    await expect(boardGateway.listGithubProjects()).resolves.toEqual({
+      projects: [],
+      truncated: false,
+    });
+
+    session.setAuth({
+      accessToken: "ghu_test",
+      refreshToken: null,
+      expiresAtMs: Date.now() + 3_600_000,
+      user: { id: 1, login: "alice", avatarUrl: "" },
+    });
+    session.setSharedWorkspaces([
+      {
+        workspaceId: "ws-extra",
+        installationId: 55,
+        baseRepositoryId: "repo-extra",
+        baseRepositoryFullName: "other-org/docs",
+        name: "Other Org Docs",
+        docsRepositoryId: "repo-extra",
+        docsRepositoryFullName: "other-org/docs",
+        projectId: "PVT_shared_only",
+        projectOwner: "other-org",
+        projectNumber: 9,
+        projectTitle: "External Board",
+        projectScope: "organization",
+        updatedAt: "2026-12-02T00:00:00Z",
+        updatedByLogin: "teammate",
+      },
+    ]);
+
+    const all = await boardGateway.listGithubProjects();
+    expect(all.truncated).toBe(true);
+    expect(all.projects).toEqual([
+      {
+        id: "PVT_org_open",
+        owner: "Mockly-Company",
+        number: 1,
+        title: "Mockly Hub",
+        scope: "organization",
+      },
+      {
+        id: "PVT_user_open",
+        owner: "alice",
+        number: 7,
+        title: "Personal Notes",
+        scope: "user",
+      },
+      {
+        id: "PVT_shared_only",
+        owner: "other-org",
+        number: 9,
+        title: "External Board",
+        scope: "organization",
+      },
+    ]);
+
+    const filtered = await boardGateway.listGithubProjects("mockly-company");
+    expect(filtered.projects).toEqual([
+      {
+        id: "PVT_org_open",
+        owner: "Mockly-Company",
+        number: 1,
+        title: "Mockly Hub",
+        scope: "organization",
+      },
+    ]);
+  });
+
+  it("syncs WebSessionStore shared workspaces cache on publishSharedWorkspace and deleteSharedWorkspace", async () => {
+    const fetchMock: typeof fetch = vi.fn(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "https://hub.example.workers.dev/api/auth/exchange") {
+        return Response.json({
+          sessionToken: "jwt-1",
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          installationIds: [99],
+        });
+      }
+      if (
+        url === "https://hub.example.workers.dev/api/workspaces" &&
+        method === "GET"
+      ) {
+        return Response.json({ workspaces: [] });
+      }
+      if (
+        url === "https://hub.example.workers.dev/api/workspaces/ws-new" &&
+        method === "PUT"
+      ) {
+        return Response.json({
+          workspace: {
+            workspaceId: "ws-new",
+            installationId: 99,
+            baseRepositoryId: "repo-1",
+            baseRepositoryFullName: "Mockly-Company/hub-knowledge",
+            name: "OkHub 정식",
+            docsRepositoryId: "repo-1",
+            docsRepositoryFullName: "Mockly-Company/hub-knowledge",
+            projectId: "PVT_1",
+            projectOwner: "Mockly-Company",
+            projectNumber: 1,
+            projectTitle: "OkHub Board",
+            projectScope: "organization",
+            updatedAt: "2026-12-02T00:00:00Z",
+            updatedByLogin: "alice",
+          },
+        });
+      }
+      if (
+        url === "https://hub.example.workers.dev/api/workspaces/ws-new" &&
+        method === "DELETE"
+      ) {
+        return Response.json({ ok: true });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    const session = new WebSessionStore({
+      fetchImpl: fetchMock,
+      storage: createMemoryStorage(),
+      defaultHubUrl: "https://hub.example.workers.dev",
+    });
+    session.setAuth({
+      accessToken: "ghu_test",
+      refreshToken: null,
+      expiresAtMs: Date.now() + 3_600_000,
+      user: { id: 1, login: "alice", avatarUrl: "" },
+    });
+
+    const realtime = new WebRealtimeHubGateway(session);
+    await realtime.publishSharedWorkspace({
+      workspaceId: "ws-new",
+      baseRepositoryId: "repo-1",
+      baseRepositoryFullName: "Mockly-Company/hub-knowledge",
+      name: "OkHub 정식",
+      docsRepositoryId: "repo-1",
+      docsRepositoryFullName: "Mockly-Company/hub-knowledge",
+      projectId: "PVT_1",
+      projectOwner: "Mockly-Company",
+      projectNumber: 1,
+      projectTitle: "OkHub Board",
+      projectScope: "organization",
+    });
+    expect(session.getSharedWorkspaces().map((w) => w.workspaceId)).toEqual([
+      "ws-new",
+    ]);
+
+    await realtime.deleteSharedWorkspace("ws-new");
+    expect(session.getSharedWorkspaces()).toEqual([]);
+  });
 });

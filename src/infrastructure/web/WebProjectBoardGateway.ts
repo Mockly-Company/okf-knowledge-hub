@@ -156,6 +156,54 @@ mutation($projectId:ID!,$itemId:ID!,$fieldId:ID!,$optionId:String!){
 }
 `;
 
+const LIST_GITHUB_PROJECTS_QUERY = `
+query {
+  viewer {
+    login
+    organizations(first: 20) {
+      pageInfo { hasNextPage }
+      nodes {
+        login
+        projectsV2(first: 100) {
+          pageInfo { hasNextPage }
+          nodes { id number title closed }
+        }
+      }
+    }
+    projectsV2(first: 100) {
+      pageInfo { hasNextPage }
+      nodes { id number title closed }
+    }
+  }
+}
+`;
+
+interface RawProjectListNode {
+  id?: string | null;
+  number?: number | null;
+  title?: string | null;
+  closed?: boolean | null;
+}
+
+interface RawProjectsConnection {
+  pageInfo?: { hasNextPage?: boolean | null } | null;
+  nodes?: Array<RawProjectListNode | null> | null;
+}
+
+interface ListGithubProjectsQueryResult {
+  viewer?: {
+    login?: string | null;
+    organizations?: {
+      pageInfo?: { hasNextPage?: boolean | null } | null;
+      nodes?: Array<{
+        login?: string | null;
+        projectsV2?: RawProjectsConnection | null;
+      } | null> | null;
+    } | null;
+    projectsV2?: RawProjectsConnection | null;
+  } | null;
+}
+
 export function parseDependsOnFromBody(body: string | null | undefined): number | null {
   if (!body) return null;
   for (const line of body.split(/\r?\n/)) {
@@ -604,9 +652,81 @@ export class WebProjectBoardGateway implements ProjectBoardGateway {
     return { id: pv2.id, owner, number, title: pv2.title, scope };
   }
 
-  async listGithubProjects(): Promise<ProjectList> {
-    const projects = await this.listLinkedProjects();
-    return { projects, truncated: false };
+  async listGithubProjects(owner?: string): Promise<ProjectList> {
+    if (!this.session.getAuth()) {
+      return { projects: [], truncated: false };
+    }
+
+    const data = await this.session.githubGraphql<ListGithubProjectsQueryResult>(
+      LIST_GITHUB_PROJECTS_QUERY,
+    );
+    const viewer = data?.viewer;
+    let truncated =
+      Boolean(viewer?.organizations?.pageInfo?.hasNextPage) ||
+      Boolean(viewer?.projectsV2?.pageInfo?.hasNextPage);
+
+    const byId = new Map<string, ResolvedGithubProject>();
+    const appendOpenNodes = (
+      nodes: Array<RawProjectListNode | null> | null | undefined,
+      nodeOwner: string,
+      scope: "organization" | "user",
+    ) => {
+      for (const node of nodes ?? []) {
+        if (
+          !node ||
+          node.closed ||
+          typeof node.id !== "string" ||
+          !node.id.trim() ||
+          typeof node.title !== "string" ||
+          !node.title.trim() ||
+          typeof node.number !== "number" ||
+          !Number.isInteger(node.number) ||
+          node.number <= 0
+        ) {
+          continue;
+        }
+        if (!byId.has(node.id)) {
+          byId.set(node.id, {
+            id: node.id,
+            owner: nodeOwner,
+            number: node.number,
+            title: node.title,
+            scope,
+          });
+        }
+      }
+    };
+
+    for (const org of viewer?.organizations?.nodes ?? []) {
+      const orgLogin = org?.login?.trim() ?? "";
+      if (!orgLogin) {
+        continue;
+      }
+      if (org?.projectsV2?.pageInfo?.hasNextPage) {
+        truncated = true;
+      }
+      appendOpenNodes(org?.projectsV2?.nodes, orgLogin, "organization");
+    }
+
+    const viewerLogin = viewer?.login?.trim() ?? "";
+    if (viewerLogin) {
+      appendOpenNodes(viewer?.projectsV2?.nodes, viewerLogin, "user");
+    }
+
+    // Preserve any already-shared workspace projects not present in the first 20 orgs.
+    for (const record of this.session.getSharedWorkspaces()) {
+      const project = sharedWorkspaceToHubWorkspace(record).project;
+      if (project && !byId.has(project.id)) {
+        byId.set(project.id, project);
+      }
+    }
+
+    const normalizedOwner = owner?.trim().toLowerCase() ?? "";
+    const projects = [...byId.values()].filter((project) =>
+      normalizedOwner ? project.owner.toLowerCase() === normalizedOwner : true,
+    );
+
+    return { projects, truncated };
   }
 
   async linkGithubProject(): Promise<void> {

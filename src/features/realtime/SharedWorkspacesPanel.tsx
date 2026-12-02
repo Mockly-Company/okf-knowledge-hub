@@ -224,6 +224,7 @@ export function SharedWorkspacesPanel({
         projectTitle: project?.title ?? null,
         projectScope: project?.scope ?? null,
       });
+      void activeProject?.listLinkedProjects();
       setAlias("");
       setSelectedProjectId("");
       setSelectedRepoId("");
@@ -306,6 +307,7 @@ export function SharedWorkspacesPanel({
     setActionError(null);
     try {
       await realtime.deleteSharedWorkspace(workspaceId);
+      void activeProject?.listLinkedProjects();
     } catch (error) {
       setActionError(
         describeActionError(error, "공유 조합을 삭제하지 못했습니다."),
