@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "deploy:dev": "wrangler deploy -c wrangler.dev.toml",
+    "d1:migrate:dev": "wrangler d1 migrations apply DB --remote -c wrangler.dev.toml",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

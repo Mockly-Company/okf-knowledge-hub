@@ -1,11 +1,12 @@
 name = "okhub-realtime-hub"
+account_id = "b22edb6831e7b56a5ac60523eaf7c10c"
 main = "src/index.ts"
 compatibility_date = "2026-01-01"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "mockly-hub"
-database_id = "726bd60d-1f08-4d6f-a73a-9a5fdc3ae807"
+database_id = "6f031a86-e91d-4744-84bb-ba9395213827"
 migrations_dir = "migrations"
 
 [[r2_buckets]]

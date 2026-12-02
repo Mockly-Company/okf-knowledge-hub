@@ -29,3 +29,9 @@ pnpm run deploy
 - **Webhook URL**: `https://<your-worker>.workers.dev/webhooks/github`
 - **Webhook secret**: 위에서 등록한 `GITHUB_WEBHOOK_SECRET`
 - **Subscribe to events**: `Pull request`, `Pull request review`
+
+## Dev / Prod 환경 분리
+- **개발 실행(`pnpm tauri dev`)**: 별도 환경변수 없이 자동으로 `OkHub DEV for Mockly` (`Iv23liyngSBIJkAS6iqq`)와 dev Worker(`https://okhub-realtime-hub-dev.okhub-realtime-hub.workers.dev`)를 사용합니다.
+- **배포 빌드(`pnpm tauri build` / Release)**: 별도 환경변수 없이 자동으로 `OkHub for Mockly` (`Iv23liwme4YWGbzRMNxH`)와 운영 Worker(`https://okhub-realtime-hub.okhub-realtime-hub.workers.dev`)를 사용합니다.
+- **dev 백엔드 배포**: `cd cloudflare && pnpm run deploy:dev` (`wrangler.dev.toml` 사용, D1 마이그레이션 추가 시 `pnpm run d1:migrate:dev`)
+- **권한 권장사항**: 운영(`okhub-realtime-hub`)과 dev(`okhub-realtime-hub-dev`)가 같은 Cloudflare 계정(`b22edb6831e7b56a5ac60523eaf7c10c`)을 사용하므로, 팀원에게는 **`okhub-realtime-hub-dev` 1개만 지정한 Scoped API Token (`Workers Scripts: Edit`)** 발급을 권장합니다.
