@@ -11,17 +11,20 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
+  ChevronLeft,
   Copy,
   Download,
   ExternalLink,
   FileText,
   Image as ImageIcon,
   Maximize2,
+  MoreHorizontal,
   Paperclip,
   Pencil,
   Send,
   Smile,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import { PageHeader } from "@/components/patterns/PageHeader";
@@ -40,7 +43,12 @@ import {
   ALLOWED_IMAGE_MIME_TYPES,
   type CompressedWebpImage,
 } from "@/features/realtime/imageCompression";
-import { ChatEmojiPicker, ChatMessageReactions } from "@/features/realtime/ChatEmoji";
+import {
+  ChatEmojiPicker,
+  ChatMessageReactions,
+  FullEmojiPicker,
+  QUICK_EMOJI_CHOICES,
+} from "@/features/realtime/ChatEmoji";
 import type {
   ChatAttachmentRecord,
   ChatHistoryPage,
@@ -58,6 +66,7 @@ import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider"
 import { resolveWorkspaceDisplayTitle } from "@/features/realtime/workspaceAlias";
 import { useOptionalWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
 import { copyChatImage } from "@/infrastructure/realtime/copyChatImage";
+import { copyToClipboard } from "@/infrastructure/web/webRuntime";
 import { usePwaRuntime } from "@/features/pwa/PwaRuntimeContext";
 
 export interface ChatPageProps {
@@ -241,6 +250,35 @@ function mergeChatMessages(
   });
 }
 
+const MOBILE_CHAT_MEDIA_QUERY = "(max-width: 767px)";
+const LONG_PRESS_DELAY_MS = 420;
+const LONG_PRESS_MOVE_THRESHOLD_PX = 10;
+
+function useIsMobileViewport(): boolean {
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(MOBILE_CHAT_MEDIA_QUERY).matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mql = window.matchMedia(MOBILE_CHAT_MEDIA_QUERY);
+    const update = () => setIsMobile(mql.matches);
+    update();
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", update);
+      return () => mql.removeEventListener("change", update);
+    }
+    mql.addListener?.(update);
+    return () => mql.removeListener?.(update);
+  }, []);
+
+  return isMobile;
+}
+
 export function ChatPage({
   workspaceIdOverride = null,
   workspaceTitleOverride = null,
@@ -249,6 +287,7 @@ export function ChatPage({
   headerExtraActions,
 }: ChatPageProps = {}) {
   const { isWebPwa } = usePwaRuntime();
+  const isMobileViewport = useIsMobileViewport();
   const queryClient = useQueryClient();
   const activeProject = useOptionalActiveProject();
   const connection = useOptionalWorkspaceConnection();
@@ -293,6 +332,9 @@ export function ChatPage({
   const [draftMentions, setDraftMentions] = useState<MentionRange[]>([]);
   const [composing, setComposing] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [mobileRosterOpen, setMobileRosterOpen] = useState(false);
+  const [mobileActionMsgId, setMobileActionMsgId] = useState<string | null>(null);
+  const [mobileActionFullEmoji, setMobileActionFullEmoji] = useState(false);
   const [cursorIndex, setCursorIndex] = useState(0);
   const [mentionHighlightIdx, setMentionHighlightIdx] = useState(0);
   const [dismissedMentionAt, setDismissedMentionAt] = useState<number | null>(
@@ -331,10 +373,57 @@ export function ChatPage({
   const lastFocusedBeforeLightboxRef = useRef<HTMLElement | null>(null);
   const lastTypingSentAtRef = useRef<number>(0);
   const typingStopTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
   const chatScope = JSON.stringify([workspaceId, currentUserId]);
   const scopeRef = useRef(chatScope);
   scopeRef.current = chatScope;
   const setActiveChatWorkspace = realtime?.setActiveChatWorkspaceId;
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }, []);
+
+  const closeMobileActionSheet = useCallback(() => {
+    setMobileActionMsgId(null);
+    setMobileActionFullEmoji(false);
+  }, []);
+
+  const openMobileActionSheet = useCallback((messageId: string, fullEmoji = false) => {
+    setMobileRosterOpen(false);
+    setMobileActionMsgId(messageId);
+    setMobileActionFullEmoji(fullEmoji);
+  }, []);
+
+  useEffect(() => {
+    if (!isMobileViewport) {
+      cancelLongPress();
+      setMobileRosterOpen(false);
+      closeMobileActionSheet();
+    }
+  }, [cancelLongPress, closeMobileActionSheet, isMobileViewport]);
+
+  useEffect(() => {
+    if (!mobileRosterOpen && !mobileActionMsgId) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (mobileActionFullEmoji) {
+        setMobileActionFullEmoji(false);
+        return;
+      }
+      setMobileRosterOpen(false);
+      closeMobileActionSheet();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [closeMobileActionSheet, mobileActionFullEmoji, mobileActionMsgId, mobileRosterOpen]);
 
   useEffect(() => {
     if (!setActiveChatWorkspace || !workspaceId) {
@@ -354,6 +443,9 @@ export function ChatPage({
     setDismissedMentionAt(null);
     setSendError(null);
     setEmojiOpen(false);
+    setMobileRosterOpen(false);
+    setMobileActionMsgId(null);
+    setMobileActionFullEmoji(false);
     setComposing(false);
     attachmentLimitAnimation.current?.cancel();
     attachmentLimitAnimation.current = null;
@@ -364,12 +456,13 @@ export function ChatPage({
     uploadedDraftAttachments.current.clear();
     setLightboxUrl(null);
     return () => {
+      cancelLongPress();
       if (typingStopTimerRef.current !== null) {
         window.clearTimeout(typingStopTimerRef.current);
         typingStopTimerRef.current = null;
       }
     };
-  }, [chatScope]);
+  }, [cancelLongPress, chatScope]);
 
   // 로컬 디스크 캐시를 즉시(0ms) 불러와 React Query 캐시에 선반영
   useEffect(() => {
@@ -1053,6 +1146,50 @@ export function ChatPage({
     realtime?.status.state !== "connected" &&
     messages.length > 0;
 
+  const mobileActionMessage = useMemo(
+    () =>
+      mobileActionMsgId
+        ? messages.find((item) => item.id === mobileActionMsgId && !item.deletedAt) ?? null
+        : null,
+    [messages, mobileActionMsgId],
+  );
+
+  const startLongPress = (
+    messageId: string,
+    event: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (!isMobileViewport) return;
+    if (event.button !== 0) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest("button, a, input, textarea, img")
+    ) {
+      return;
+    }
+    cancelLongPress();
+    longPressOriginRef.current = { x: event.clientX, y: event.clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      longPressOriginRef.current = null;
+      try {
+        navigator.vibrate?.(10);
+      } catch {
+        // Vibration feedback is optional.
+      }
+      openMobileActionSheet(messageId, false);
+    }, LONG_PRESS_DELAY_MS);
+  };
+
+  const moveLongPress = (event: React.PointerEvent<HTMLDivElement>) => {
+    const origin = longPressOriginRef.current;
+    if (!origin) return;
+    const dx = event.clientX - origin.x;
+    const dy = event.clientY - origin.y;
+    if (Math.hypot(dx, dy) > LONG_PRESS_MOVE_THRESHOLD_PX) {
+      cancelLongPress();
+    }
+  };
+
   return (
     <section
       className={
@@ -1069,6 +1206,36 @@ export function ChatPage({
         actions={
           <div className="flex flex-wrap items-center gap-[var(--space-2)]">
             {headerExtraActions}
+            {isMobileViewport &&
+            workspace &&
+            isAuthenticated &&
+            realtime &&
+            realtime.status.state !== "unconfigured" ? (
+              <Button
+                type="button"
+                variant="secondary"
+                aria-label="참여자 목록"
+                aria-expanded={mobileRosterOpen}
+                className="chat-mobile-members-btn"
+                onClick={() => {
+                  closeMobileActionSheet();
+                  setMobileRosterOpen(true);
+                }}
+              >
+                <Users aria-hidden="true" strokeWidth={1.75} />
+                {isRealtimeReady ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="size-2 rounded-full bg-[var(--color-success)]"
+                    />
+                    <span>{onlineMemberList.length}</span>
+                  </>
+                ) : (
+                  <span>{mergedMembers.length}</span>
+                )}
+              </Button>
+            ) : null}
             {!standalone &&
             !isWebPwa &&
             workspace &&
@@ -1233,6 +1400,7 @@ export function ChatPage({
                     const isEditing = editingId === msg.id;
                     const date = formatMessageDate(msg.createdAt);
                     const previous = messages[index - 1];
+                    const canLongPress = isMobileViewport && !isDeleted && !isEditing;
 
                     return (
                       <li key={msg.id} className="min-w-0">
@@ -1241,17 +1409,49 @@ export function ChatPage({
                             {date}
                           </div>
                         ) : null}
-                        <div className="chat-message flex items-start">
+                        <div
+                          className="chat-message flex items-start"
+                          data-mobile-selected={
+                            isMobileViewport && mobileActionMsgId === msg.id
+                              ? "true"
+                              : undefined
+                          }
+                          onPointerDown={
+                            canLongPress
+                              ? (event) => startLongPress(msg.id, event)
+                              : undefined
+                          }
+                          onPointerMove={canLongPress ? moveLongPress : undefined}
+                          onPointerUp={canLongPress ? cancelLongPress : undefined}
+                          onPointerCancel={canLongPress ? cancelLongPress : undefined}
+                          onPointerLeave={canLongPress ? cancelLongPress : undefined}
+                          onContextMenu={
+                            canLongPress
+                              ? (event) => {
+                                  event.preventDefault();
+                                  cancelLongPress();
+                                  openMobileActionSheet(msg.id, false);
+                                }
+                              : undefined
+                          }
+                        >
                           <ChatAvatar login={msg.authorLogin} src={msg.authorAvatarUrl} />
                           <div className="chat-message__body min-w-0 flex-1">
-                            <div className="chat-message__header flex flex-wrap items-center gap-x-[var(--space-2)]">
-                              <div className="flex flex-wrap items-baseline gap-x-[var(--space-1)]">
-                                <strong className="break-all text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
+                            <div className="chat-message__header flex min-w-0 items-baseline gap-x-[var(--space-2)]">
+                              <div className="flex min-w-0 items-baseline gap-x-[var(--space-1)]">
+                                <strong
+                                  title={`@${msg.authorLogin}`}
+                                  className="min-w-0 truncate text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]"
+                                >
                                   {`@${msg.authorLogin}`}
                                 </strong>
-                                {isMine && <span className="text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">(나)</span>}
+                                {isMine && (
+                                  <span className="shrink-0 whitespace-nowrap text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
+                                    (나)
+                                  </span>
+                                )}
                               </div>
-                              <span className="text-[length:var(--font-meta-size)] text-[var(--color-text-muted)] tabular-nums">
+                              <span className="shrink-0 whitespace-nowrap text-[length:var(--font-meta-size)] text-[var(--color-text-muted)] tabular-nums">
                                 {formatMessageTime(msg.createdAt)}
                                 {msg.editedAt && !isDeleted ? " · (수정됨)" : ""}
                               </span>
@@ -1351,6 +1551,12 @@ export function ChatPage({
                                 enabled={isRealtimeReady && Object.hasOwn(reactionsQuery.data ?? {}, msg.id)}
                                 reactions={Object.hasOwn(reactionsQuery.data ?? {}, msg.id) ? reactionsQuery.data![msg.id] : []}
                                 setReaction={(emoji, active) => setChatReaction(msg.id, emoji, active)}
+                                hideTools={isMobileViewport}
+                                onOpenInlinePicker={
+                                  isMobileViewport
+                                    ? () => openMobileActionSheet(msg.id, true)
+                                    : undefined
+                                }
                                 actions={isMine && isRealtimeReady ? (
                                   <>
                                     <IconButton type="button" label="메시지 수정" tooltip className="chat-message__action"
@@ -1634,36 +1840,282 @@ export function ChatPage({
             </form>
           </div>
 
-          <aside
-            aria-label="팀원 목록"
-            className="flex w-[clamp(5.5rem,24%,12rem)] shrink-0 flex-col gap-[var(--space-3)] overflow-y-auto overflow-x-hidden border-s border-[var(--color-border)] ps-[var(--space-1)] sm:ps-[var(--space-3)]"
-          >
-            {isRealtimeReady ? (
-              <>
+          {!isMobileViewport ? (
+            <aside
+              aria-label="팀원 목록"
+              className="flex w-[clamp(5.5rem,24%,12rem)] shrink-0 flex-col gap-[var(--space-3)] overflow-y-auto overflow-x-hidden border-s border-[var(--color-border)] ps-[var(--space-1)] sm:ps-[var(--space-3)]"
+            >
+              {isRealtimeReady ? (
+                <>
+                  <ChatMemberGroup
+                    label="온라인"
+                    members={onlineMemberList}
+                    presence="online"
+                    onMention={insertMentionFromMemberClick}
+                  />
+                  <ChatMemberGroup
+                    label="오프라인"
+                    members={offlineMemberList}
+                    presence="offline"
+                    onMention={insertMentionFromMemberClick}
+                  />
+                </>
+              ) : (
                 <ChatMemberGroup
-                  label="온라인"
-                  members={onlineMemberList}
-                  presence="online"
+                  label="상태 확인 불가"
+                  members={mergedMembers}
+                  presence="unknown"
                   onMention={insertMentionFromMemberClick}
                 />
-                <ChatMemberGroup
-                  label="오프라인"
-                  members={offlineMemberList}
-                  presence="offline"
-                  onMention={insertMentionFromMemberClick}
-                />
-              </>
-            ) : (
-              <ChatMemberGroup
-                label="상태 확인 불가"
-                members={mergedMembers}
-                presence="unknown"
-                onMention={insertMentionFromMemberClick}
-              />
-            )}
-          </aside>
+              )}
+            </aside>
+          ) : null}
         </div>
       )}
+
+      {isMobileViewport && mobileRosterOpen ? (
+        <div
+          className="chat-mobile-sheet__backdrop"
+          onClick={() => setMobileRosterOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="참여자 목록"
+            className="chat-mobile-sheet"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="chat-mobile-sheet__handle" aria-hidden="true" />
+            <div className="chat-mobile-sheet__header">
+              <strong className="text-[length:var(--font-group-size)] font-[number:var(--font-weight-section-title)] text-[var(--color-text-strong)]">
+                참여자
+              </strong>
+              <IconButton
+                type="button"
+                label="닫기"
+                onClick={() => setMobileRosterOpen(false)}
+              >
+                <X aria-hidden="true" strokeWidth={1.75} />
+              </IconButton>
+            </div>
+            <div className="chat-mobile-sheet__roster-body">
+              {isRealtimeReady ? (
+                <>
+                  <ChatMemberGroup
+                    label={`온라인 (${onlineMemberList.length})`}
+                    members={onlineMemberList}
+                    presence="online"
+                    onMention={(login) => {
+                      insertMentionFromMemberClick(login);
+                      setMobileRosterOpen(false);
+                    }}
+                  />
+                  <ChatMemberGroup
+                    label={`오프라인 (${offlineMemberList.length})`}
+                    members={offlineMemberList}
+                    presence="offline"
+                    onMention={(login) => {
+                      insertMentionFromMemberClick(login);
+                      setMobileRosterOpen(false);
+                    }}
+                  />
+                </>
+              ) : (
+                <ChatMemberGroup
+                  label="상태 확인 불가"
+                  members={mergedMembers}
+                  presence="unknown"
+                  onMention={(login) => {
+                    insertMentionFromMemberClick(login);
+                    setMobileRosterOpen(false);
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {isMobileViewport && mobileActionMessage ? (() => {
+        const selectedReactions = Object.hasOwn(
+          reactionsQuery.data ?? {},
+          mobileActionMessage.id,
+        )
+          ? reactionsQuery.data![mobileActionMessage.id]
+          : [];
+        const canReactOnSelected =
+          isRealtimeReady &&
+          Object.hasOwn(reactionsQuery.data ?? {}, mobileActionMessage.id);
+        const isSelectedMine = currentUserId === mobileActionMessage.authorId;
+        const previewText =
+          mobileActionMessage.body.trim() ||
+          (mobileActionMessage.attachments?.length ? "첨부 파일" : "");
+
+        const handleMobileEmojiSelect = (emoji: string) => {
+          if (!canReactOnSelected) return;
+          const reactedByMe = Boolean(
+            selectedReactions.find((entry) => entry.emoji === emoji)?.reactedByMe,
+          );
+          closeMobileActionSheet();
+          void setChatReaction(mobileActionMessage.id, emoji, !reactedByMe).catch(
+            () => undefined,
+          );
+        };
+
+        return (
+          <div
+            className="chat-mobile-sheet__backdrop"
+            onClick={closeMobileActionSheet}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="메시지 동작"
+              className="chat-mobile-sheet"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="chat-mobile-sheet__handle" aria-hidden="true" />
+              {mobileActionFullEmoji ? (
+                <>
+                  <div className="chat-mobile-sheet__header">
+                    <div className="flex items-center gap-[var(--space-1)]">
+                      <IconButton
+                        type="button"
+                        label="이전"
+                        onClick={() => setMobileActionFullEmoji(false)}
+                      >
+                        <ChevronLeft aria-hidden="true" strokeWidth={1.75} />
+                      </IconButton>
+                      <strong className="text-[length:var(--font-group-size)] font-[number:var(--font-weight-section-title)] text-[var(--color-text-strong)]">
+                        이모지로 반응
+                      </strong>
+                    </div>
+                    <IconButton
+                      type="button"
+                      label="닫기"
+                      onClick={closeMobileActionSheet}
+                    >
+                      <X aria-hidden="true" strokeWidth={1.75} />
+                    </IconButton>
+                  </div>
+                  <div className="chat-mobile-sheet__emoji-body">
+                    <FullEmojiPicker onChoose={handleMobileEmojiSelect} />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="chat-mobile-sheet__header">
+                    <div className="chat-mobile-sheet__preview">
+                      <strong className="truncate text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
+                        {`@${mobileActionMessage.authorLogin}`}
+                      </strong>
+                      {previewText ? (
+                        <span className="truncate text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
+                          {previewText}
+                        </span>
+                      ) : null}
+                    </div>
+                    <IconButton
+                      type="button"
+                      label="닫기"
+                      onClick={closeMobileActionSheet}
+                    >
+                      <X aria-hidden="true" strokeWidth={1.75} />
+                    </IconButton>
+                  </div>
+
+                  {canReactOnSelected ? (
+                    <div
+                      className="chat-mobile-sheet__quick-emojis"
+                      role="group"
+                      aria-label="빠른 이모지 반응"
+                    >
+                      {QUICK_EMOJI_CHOICES.map(([emoji, name]) => {
+                        const reactedByMe = Boolean(
+                          selectedReactions.find((entry) => entry.emoji === emoji)
+                            ?.reactedByMe,
+                        );
+                        return (
+                          <Button
+                            key={emoji}
+                            type="button"
+                            variant="ghost"
+                            aria-label={name}
+                            aria-pressed={reactedByMe}
+                            className="chat-mobile-sheet__emoji-btn"
+                            onClick={() => handleMobileEmojiSelect(emoji)}
+                          >
+                            {emoji}
+                          </Button>
+                        );
+                      })}
+                      <IconButton
+                        type="button"
+                        label="전체 이모지"
+                        className="chat-mobile-sheet__emoji-btn"
+                        onClick={() => setMobileActionFullEmoji(true)}
+                      >
+                        <MoreHorizontal aria-hidden="true" strokeWidth={1.75} />
+                      </IconButton>
+                    </div>
+                  ) : null}
+
+                  <div className="chat-mobile-sheet__actions">
+                    {mobileActionMessage.body ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="chat-mobile-sheet__action"
+                        onClick={() => {
+                          const body = mobileActionMessage.body;
+                          closeMobileActionSheet();
+                          void copyToClipboard(body).catch(() => undefined);
+                        }}
+                      >
+                        <Copy aria-hidden="true" strokeWidth={1.75} />
+                        메시지 복사
+                      </Button>
+                    ) : null}
+                    {isSelectedMine && isRealtimeReady ? (
+                      <>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="chat-mobile-sheet__action"
+                          onClick={() => {
+                            const targetId = mobileActionMessage.id;
+                            const targetBody = mobileActionMessage.body;
+                            closeMobileActionSheet();
+                            setEditingId(targetId);
+                            setEditingBody(targetBody);
+                          }}
+                        >
+                          <Pencil aria-hidden="true" strokeWidth={1.75} />
+                          메시지 수정
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          disabled={deleteMutation.isPending}
+                          className="chat-mobile-sheet__action chat-mobile-sheet__action--danger"
+                          onClick={() => {
+                            const targetId = mobileActionMessage.id;
+                            closeMobileActionSheet();
+                            setPendingDeleteId(targetId);
+                          }}
+                        >
+                          <Trash2 aria-hidden="true" strokeWidth={1.75} />
+                          메시지 삭제
+                        </Button>
+                      </>
+                    ) : null}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })() : null}
 
       <Dialog open={pendingDeleteId !== null} onOpenChange={open => { if (!open) setPendingDeleteId(null); }}>
         <DialogContent aria-label="메시지를 삭제할까요?">

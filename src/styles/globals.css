@@ -198,6 +198,9 @@ select {
   inset-block-start: 0;
   inset-inline-end: 0;
 }
+.chat-message__tools .chat-reactions__quick:not([data-first-reaction]):not([aria-expanded="true"]) {
+  display: none;
+}
 @media (hover: hover) and (pointer: fine) {
   .chat-message { border-radius: var(--radius-sm); }
   .chat-message:is(:hover, :has(.chat-message__tools [aria-expanded="true"])) {
@@ -212,7 +215,6 @@ select {
   .chat-message__tools:is(:focus-within, :has([aria-expanded="true"])) { opacity: 1; pointer-events: auto; }
 }
 @media (hover: none), (pointer: coarse) {
-  .chat-message__tools:not(:has(.chat-message__action)) .chat-reactions__quick:not([data-first-reaction]):not([aria-expanded="true"]) { display: none; }
   .chat-message__header { min-block-size: 44px; padding-inline-end: 144px; }
   .chat-message__tools .chat-reactions__quick, .chat-message__tools .chat-message__action,
   .chat-reactions .chat-reactions__add, .chat-reactions .chat-reactions__chip {
