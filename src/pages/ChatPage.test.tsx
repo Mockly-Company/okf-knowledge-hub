@@ -171,7 +171,7 @@ describe("ChatPage", () => {
     );
 
     expect(
-      await screen.findByRole("heading", { name: "OkHub 정식 팀 채팅" }),
+      await screen.findByRole("heading", { name: "팀 채팅" }),
     ).toBeVisible();
   });
 
@@ -249,8 +249,9 @@ describe("ChatPage", () => {
     );
 
     expect(await screen.findByText("로컬 캐시 메시지")).toBeVisible();
-    expect(screen.getByText("온라인 (1)")).toBeVisible();
-    expect(screen.getByText("오프라인 (2)")).toBeVisible();
+    const roster = screen.getByRole("complementary", { name: "팀원 목록" });
+    expect(within(roster).getByRole("group", { name: "온라인" })).toBeVisible();
+    expect(within(roster).getByRole("group", { name: "오프라인" })).toBeVisible();
 
     act(() => {
       realtimeGateway.emitTyping({
@@ -334,7 +335,7 @@ describe("ChatPage", () => {
     );
 
     expect(
-      await screen.findByRole("heading", { name: "OkHub 팀 채팅" }),
+      await screen.findByRole("heading", { name: "팀 채팅" }),
     ).toBeVisible();
     expect(await screen.findByText("팝아웃 창 확인")).toBeVisible();
     expect(screen.queryByRole("button", { name: "새 창으로 열기" })).toBeNull();

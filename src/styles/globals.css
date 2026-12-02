@@ -35,6 +35,36 @@ select {
   outline-offset: var(--focus-ring-offset);
 }
 
+.team-chat-page {
+  --chat-composer-block-padding: var(--space-1);
+  --chat-composer-border: 1px;
+}
+
+@media (min-width: 1024px) {
+  .app-shell .team-chat-page {
+    padding-block-end: calc((var(--app-account-row-size) - var(--control-height)) / 2 - var(--chat-composer-block-padding) - var(--chat-composer-border));
+  }
+}
+
+.chat-conversation {
+  --chat-avatar-size: 1.5rem;
+  --chat-message-gap: var(--space-4);
+  --chat-composer-gap: var(--space-1);
+  --chat-input-inline-padding: 2px;
+  --chat-composer-text-inset: calc(var(--chat-composer-block-padding) + var(--control-height) + var(--chat-composer-gap) + var(--chat-input-inline-padding));
+  --chat-log-inset: calc(var(--chat-composer-text-inset) + var(--chat-composer-border) - var(--chat-avatar-size) - var(--chat-message-gap));
+}
+
+.chat-conversation__log {
+  padding-inline: var(--chat-log-inset) calc(var(--chat-log-inset) + var(--space-2));
+  padding-block-end: var(--space-5);
+}
+
+.chat-avatar {
+  inline-size: var(--chat-avatar-size, 1.5rem);
+  block-size: var(--chat-avatar-size, 1.5rem);
+}
+
 [aria-invalid="true"]:focus-visible {
   border-color: var(--color-error);
   outline-color: var(--color-error);

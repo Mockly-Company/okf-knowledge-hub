@@ -14,11 +14,9 @@ import {
   Pencil,
   Send,
   Trash2,
-  Users,
   X,
 } from "lucide-react";
 import { PageHeader } from "@/components/patterns/PageHeader";
-import { StatusBadge } from "@/components/patterns/StatusBadge";
 import { Button, IconButton } from "@/components/ui/button";
 import {
   StatusFeedback,
@@ -72,6 +70,76 @@ function formatMessageTime(iso: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function ChatAvatar({ login, src }: { login: string; src: string }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+
+  return (
+    <span
+      aria-hidden="true"
+      className="chat-avatar grid shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--color-primary-soft)] text-xs font-semibold text-[var(--color-primary-text)]"
+    >
+      {src && src !== failedUrl ? (
+        <img
+          alt=""
+          src={src}
+          className="size-full object-cover"
+          onError={() => setFailedUrl(src)}
+        />
+      ) : (
+        (Array.from(login.trim())[0]?.toLocaleUpperCase() ?? "?")
+      )}
+    </span>
+  );
+}
+
+function ChatMemberGroup({
+  label,
+  members,
+  presence,
+  onMention,
+}: {
+  label: string;
+  members: MergedMemberItem[];
+  presence: "online" | "offline" | "unknown";
+  onMention: (login: string) => void;
+}) {
+  return (
+    <div role="group" aria-label={label}>
+      <h2 className="m-0 mb-[var(--space-1)] text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-muted)]">
+        {label}
+      </h2>
+      <ul className="m-0 grid list-none gap-[var(--space-1)] p-0">
+        {members.map((member) => (
+          <li key={member.login} className="min-w-0">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => onMention(member.login)}
+              title={`@${member.login}`}
+              className="h-auto w-full min-w-0 justify-start gap-[var(--space-1)] px-[var(--space-1)] py-[var(--space-1)] text-left text-[length:var(--font-meta-size)] sm:gap-[var(--space-2)] sm:px-[var(--space-2)]"
+            >
+              <span className="relative shrink-0">
+                <ChatAvatar login={member.login} src={member.avatarUrl} />
+                <span
+                  aria-hidden="true"
+                  className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-[var(--color-surface)] ${
+                    presence === "online"
+                      ? "bg-[var(--color-success)]"
+                      : presence === "offline"
+                        ? "bg-[var(--color-text-muted)]"
+                        : "bg-[var(--color-surface)] ring-1 ring-[var(--color-border-strong)]"
+                  }`}
+                />
+              </span>
+              <span className="min-w-0 truncate">{`@${member.login}`}</span>
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function mergeChatMessages(
@@ -147,7 +215,6 @@ export function ChatPage({
   const [sendError, setSendError] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderExhausted, setOlderExhausted] = useState(false);
-  const [membersOpen, setMembersOpen] = useState(!standalone);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState("");
   const [pendingImages, setPendingImages] = useState<
@@ -789,37 +856,26 @@ export function ChatPage({
     <section
       className={
         standalone
-          ? "flex h-screen min-h-0 flex-col bg-[var(--color-surface)] px-[var(--space-4)] pt-[var(--space-3)] pb-[var(--space-4)]"
-          : "flex h-full min-h-0 flex-col bg-[var(--color-surface)] px-[var(--page-padding-inline)] pt-[var(--page-block-start)] pb-[var(--space-6)]"
+          ? "team-chat-page flex h-screen min-h-0 flex-col bg-[var(--color-surface)] px-[var(--space-4)] pt-[var(--space-3)] pb-[var(--space-4)]"
+          : "team-chat-page flex h-full min-h-0 flex-col bg-[var(--color-surface)] px-[var(--page-padding-inline)] pt-[var(--page-block-start)] pb-[var(--space-6)]"
       }
       aria-labelledby="team-chat-title"
     >
       <PageHeader
         titleId="team-chat-title"
-        title={
-          workspaceDisplayTitle ? `${workspaceDisplayTitle} 팀 채팅` : "팀 채팅"
-        }
+        title="팀 채팅"
+        description={workspaceDisplayTitle ? `${workspaceDisplayTitle} 워크스페이스` : undefined}
         actions={
           <div className="flex flex-wrap items-center gap-[var(--space-2)]">
             {headerExtraActions}
-            {workspace && realtime && realtime.status.state !== "unconfigured" ? (
-              <Button
-                type="button"
-                variant="ghost"
-                aria-expanded={membersOpen}
-                onClick={() => setMembersOpen((prev) => !prev)}
-              >
-                <Users aria-hidden="true" strokeWidth={1.75} />
-                {`팀 멤버 (${onlineMemberList.length}/${mergedMembers.length})`}
-              </Button>
-            ) : null}
             {!standalone &&
             workspace &&
             realtime &&
             realtime.status.state !== "unconfigured" ? (
-              <Button
+              <IconButton
                 type="button"
-                variant="secondary"
+                label="새 창으로 열기"
+                tooltip
                 onClick={() =>
                   void realtime.gateway
                     .openChatWindow(
@@ -836,25 +892,7 @@ export function ChatPage({
                 }
               >
                 <ExternalLink aria-hidden="true" strokeWidth={1.75} />
-                새 창으로 열기
-              </Button>
-            ) : null}
-            {realtime ? (
-              <StatusBadge
-                tone={
-                  realtime.status.state === "connected"
-                    ? "success"
-                    : realtime.status.state === "error"
-                      ? "error"
-                      : "neutral"
-                }
-              >
-                {realtime.status.state === "connected"
-                  ? "실시간 연결됨"
-                  : realtime.status.state === "connecting"
-                    ? "연결 중"
-                    : "연결 안 됨"}
-              </StatusBadge>
+              </IconButton>
             ) : null}
           </div>
         }
@@ -931,7 +969,7 @@ export function ChatPage({
         </div>
       ) : (
         <div className="mt-[var(--space-4)] flex min-h-0 flex-1 gap-[var(--space-4)]">
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-canvas)]">
+          <div className="chat-conversation flex min-h-0 min-w-0 flex-1 flex-col">
             {showOfflineReadonlyNotice ? (
               <div className="flex items-center justify-between gap-[var(--space-2)] border-b border-[var(--color-border)] bg-[var(--color-surface)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
                 <span>실시간 연결이 끊겨 로컬 캐시 메시지를 표시하고 있습니다.</span>
@@ -950,7 +988,7 @@ export function ChatPage({
               role="log"
               aria-live="polite"
               aria-label="팀 채팅 메시지 목록"
-              className="flex-1 overflow-y-auto p-[var(--space-4)]"
+              className="chat-conversation__log flex-1 overflow-y-auto"
             >
               {nextBefore ? (
                 <div className="mb-[var(--space-4)] flex justify-center">
@@ -1006,6 +1044,7 @@ export function ChatPage({
                       >
                         <div className="flex items-center justify-between gap-[var(--space-2)]">
                           <div className="flex items-center gap-[var(--space-2)]">
+                            <ChatAvatar login={msg.authorLogin} src={msg.authorAvatarUrl} />
                             <strong className="text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
                               {`@${msg.authorLogin}${isMine ? " (나)" : ""}`}
                             </strong>
@@ -1390,88 +1429,34 @@ export function ChatPage({
             </form>
           </div>
 
-          {membersOpen ? (
-            <aside
-              aria-label="팀 멤버 접속 현황"
-              className="flex w-60 shrink-0 flex-col gap-[var(--space-3)] overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-[var(--space-3)]"
-            >
-              <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-[var(--space-2)]">
-                <h2 className="m-0 text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-                  팀 멤버 · 접속 현황
-                </h2>
-              </div>
-
-              <div>
-                <h3 className="m-0 mb-[var(--space-1)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-                  {`온라인 (${onlineMemberList.length})`}
-                </h3>
-                {onlineMemberList.length === 0 ? (
-                  <p className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-                    접속 중인 팀원이 없습니다
-                  </p>
-                ) : (
-                  <ul className="m-0 grid list-none gap-[var(--space-1)] p-0">
-                    {onlineMemberList.map((member) => (
-                      <li key={member.login}>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          onClick={() =>
-                            insertMentionFromMemberClick(member.login)
-                          }
-                          className="h-auto w-full justify-between px-[var(--space-2)] py-[var(--space-1)] text-left text-[length:var(--font-meta-size)] text-[var(--color-text-strong)] hover:bg-[var(--color-surface)]"
-                        >
-                          <span className="flex items-center gap-[var(--space-2)] truncate">
-                            <span className="inline-block size-2 shrink-0 rounded-full bg-emerald-500" />
-                            <span className="truncate">{`@${member.login}`}</span>
-                          </span>
-                          {member.roleLabel ? (
-                            <span className="text-[var(--color-text-muted)]">
-                              {member.roleLabel}
-                            </span>
-                          ) : null}
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              <div>
-                <h3 className="m-0 mb-[var(--space-1)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-                  {`오프라인 (${offlineMemberList.length})`}
-                </h3>
-                {offlineMemberList.length === 0 ? (
-                  <p className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-                    모든 팀원이 온라인입니다
-                  </p>
-                ) : (
-                  <ul className="m-0 grid list-none gap-[var(--space-1)] p-0">
-                    {offlineMemberList.map((member) => (
-                      <li key={member.login}>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          onClick={() =>
-                            insertMentionFromMemberClick(member.login)
-                          }
-                          className="h-auto w-full justify-between px-[var(--space-2)] py-[var(--space-1)] text-left text-[length:var(--font-meta-size)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface)]"
-                        >
-                          <span className="flex items-center gap-[var(--space-2)] truncate">
-                            <span className="inline-block size-2 shrink-0 rounded-full bg-neutral-400" />
-                            <span className="truncate">{`@${member.login}`}</span>
-                          </span>
-                          {member.roleLabel ? (
-                            <span>{member.roleLabel}</span>
-                          ) : null}
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </aside>
-          ) : null}
+          <aside
+            aria-label="팀원 목록"
+            className="flex w-[clamp(5.5rem,24%,12rem)] shrink-0 flex-col gap-[var(--space-3)] overflow-y-auto overflow-x-hidden border-s border-[var(--color-border)] ps-[var(--space-1)] sm:ps-[var(--space-3)]"
+          >
+            {isRealtimeReady ? (
+              <>
+                <ChatMemberGroup
+                  label="온라인"
+                  members={onlineMemberList}
+                  presence="online"
+                  onMention={insertMentionFromMemberClick}
+                />
+                <ChatMemberGroup
+                  label="오프라인"
+                  members={offlineMemberList}
+                  presence="offline"
+                  onMention={insertMentionFromMemberClick}
+                />
+              </>
+            ) : (
+              <ChatMemberGroup
+                label="상태 확인 불가"
+                members={mergedMembers}
+                presence="unknown"
+                onMention={insertMentionFromMemberClick}
+              />
+            )}
+          </aside>
         </div>
       )}
 
