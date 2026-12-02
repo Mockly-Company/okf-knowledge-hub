@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { createWebCompanionGateways } from "./createWebCompanionGateways";
 import { WebRealtimeHubGateway } from "./WebRealtimeHubGateway";
-import { WebSessionStore } from "./WebSessionStore";
+import {
+  DEV_REALTIME_HUB_URL,
+  OFFICIAL_REALTIME_HUB_URL,
+  resolveDefaultWebHubUrl,
+  WebSessionStore,
+} from "./WebSessionStore";
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -446,5 +451,79 @@ describe("Web companion gateways (PWA)", () => {
 
     expect(receivedPresence).toEqual([["bob"]]);
     expect(receivedChat).toEqual(["모바일에서 잘 보이나요?"]);
+  });
+
+  it("selects dev or prod realtime hub URL based on Vite mode when not served on HTTPS", () => {
+    expect(resolveDefaultWebHubUrl(true)).toBe(DEV_REALTIME_HUB_URL);
+    expect(resolveDefaultWebHubUrl(false)).toBe(OFFICIAL_REALTIME_HUB_URL);
+  });
+
+  it("uploads chat files and manages emoji reactions via WebRealtimeHubGateway", async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const fetchMock: typeof fetch = vi.fn(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      calls.push({ url, method, body: init?.body });
+
+      if (url.endsWith("/api/auth/exchange")) {
+        return Response.json({
+          sessionToken: "hub-jwt",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          installationIds: [501],
+        });
+      }
+      if (url.endsWith("/api/workspaces")) {
+        return Response.json({ workspaces: [] });
+      }
+      if (url.includes("/chat/attachments?") && method === "POST") {
+        return Response.json({
+          attachment: {
+            id: "file-12345678",
+            fileName: "report.pdf",
+            mimeType: "application/octet-stream",
+            width: 0,
+            height: 0,
+            sizeBytes: 3,
+          },
+        });
+      }
+      if (url.includes("/chat/reactions?") && method === "GET") {
+        return Response.json({
+          reactionsByMessage: {
+            "m-1": [{ emoji: "👍", count: 2, reactedByMe: true }],
+          },
+        });
+      }
+      if (url.endsWith("/chat/reactions") && method === "POST") {
+        return Response.json({
+          reactions: [{ emoji: "🎉", count: 1, reactedByMe: true }],
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const session = new WebSessionStore({
+      fetchImpl: fetchMock,
+      storage: createMemoryStorage(),
+      defaultHubUrl: "https://hub.example.workers.dev",
+    });
+    session.setAuth({
+      accessToken: "ghu_test",
+      refreshToken: null,
+      expiresAtMs: Date.now() + 3_600_000,
+      user: { id: 1, login: "alice", avatarUrl: "" },
+    });
+
+    const gateway = new WebRealtimeHubGateway(session);
+    const attachment = await gateway.uploadChatFile("ws-1", "report.pdf", toBase64Utf8("abc"));
+    expect(attachment.id).toBe("file-12345678");
+    expect(attachment.fileName).toBe("report.pdf");
+
+    const listed = await gateway.listChatReactions("ws-1", ["m-1"]);
+    expect(listed["m-1"]).toEqual([{ emoji: "👍", count: 2, reactedByMe: true }]);
+
+    const updated = await gateway.setChatReaction("ws-1", "m-1", "🎉", true);
+    expect(updated).toEqual([{ emoji: "🎉", count: 1, reactedByMe: true }]);
+    expect(calls.some((c) => c.url.includes("fileName=report.pdf"))).toBe(true);
   });
 });

@@ -3,7 +3,9 @@ import type { SharedWorkspaceRecord } from "@/features/realtime/model";
 import type { GithubUserSummary } from "@/features/workspace-connection/types";
 
 export const OFFICIAL_REALTIME_HUB_URL =
-  "https://okhub-realtime-hub.ehdrmsdl9999.workers.dev";
+  "https://okhub-realtime-hub.okhub-realtime-hub.workers.dev";
+export const DEV_REALTIME_HUB_URL =
+  "https://okhub-realtime-hub-dev.okhub-realtime-hub.workers.dev";
 
 const STORAGE_AUTH_KEY = "okhub.web.auth.v1";
 const STORAGE_HUB_URL_KEY = "okhub.web.hub-url.v1";
@@ -43,7 +45,9 @@ function normalizeHubUrl(raw: string | null | undefined): string | null {
   }
 }
 
-export function resolveDefaultWebHubUrl(): string {
+export function resolveDefaultWebHubUrl(
+  isDev: boolean = import.meta.env.DEV,
+): string {
   const envUrl = normalizeHubUrl(
     import.meta.env.VITE_REALTIME_HUB_URL as string | undefined,
   );
@@ -62,7 +66,7 @@ export function resolveDefaultWebHubUrl(): string {
       return origin;
     }
   }
-  return OFFICIAL_REALTIME_HUB_URL;
+  return isDev ? DEV_REALTIME_HUB_URL : OFFICIAL_REALTIME_HUB_URL;
 }
 
 export function sharedWorkspaceToHubWorkspace(

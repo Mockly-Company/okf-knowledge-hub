@@ -26,3 +26,10 @@ class_name = "WorkspaceRealtimeHub"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["WorkspaceRealtimeHub"]
+
+# PWA 정적 에셋까지 함께 dev Worker에 올리고 싶을 때만 아래 주석을 해제하고 `pnpm run deploy:pwa:dev`를 사용하세요.
+# [assets]
+# directory = "../dist"
+# binding = "ASSETS"
+# not_found_handling = "single-page-application"
+# run_worker_first = ["/api/*", "/webhooks/*", "/health"]

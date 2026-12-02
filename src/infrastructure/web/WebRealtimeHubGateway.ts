@@ -8,6 +8,8 @@ import type {
   ChatMessageDeletedEvent,
   ChatMessageRecord,
   ChatParticipantRecord,
+  ChatReaction,
+  ChatReactionsByMessage,
   ChatSyncResult,
   ChatTypingEvent,
   PrNotificationEvent,
@@ -649,6 +651,118 @@ export class WebRealtimeHubGateway implements RealtimeHubGateway {
           });
     this.imageUrlCache.set(cacheKey, url);
     return url;
+  }
+
+  async uploadChatFile(
+    workspaceId: string,
+    fileName: string,
+    dataBase64: string,
+  ): Promise<ChatAttachmentRecord> {
+    const installationId = await this.resolveInstallationId(workspaceId);
+    const bytes = base64ToUint8Array(dataBase64);
+    const params = new URLSearchParams({
+      installationId: String(installationId),
+      fileName,
+    });
+    const res = await this.session.hubFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/chat/attachments?${params.toString()}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: bytes.buffer as ArrayBuffer,
+      },
+    );
+    if (!res.ok) {
+      throw new Error(`파일 업로드에 실패했습니다. (HTTP ${res.status})`);
+    }
+    const data = (await res.json()) as { attachment: ChatAttachmentRecord };
+    return data.attachment;
+  }
+
+  async saveChatFile(
+    workspaceId: string,
+    attachmentId: string,
+    fileName: string,
+  ): Promise<boolean> {
+    const installationId = await this.resolveInstallationId(workspaceId);
+    const res = await this.session.hubFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/chat/attachments/${encodeURIComponent(attachmentId)}?installationId=${installationId}`,
+    );
+    if (!res.ok) {
+      throw new Error(`파일을 내려받지 못했습니다. (HTTP ${res.status})`);
+    }
+    const blob = await res.blob();
+    if (
+      typeof document === "undefined" ||
+      typeof URL === "undefined" ||
+      typeof URL.createObjectURL !== "function"
+    ) {
+      return false;
+    }
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = fileName;
+      anchor.style.display = "none";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      return true;
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  async listChatReactions(
+    workspaceId: string,
+    messageIds: string[],
+  ): Promise<ChatReactionsByMessage> {
+    if (messageIds.length === 0) {
+      return {};
+    }
+    const installationId = await this.resolveInstallationId(workspaceId);
+    const params = new URLSearchParams({
+      installationId: String(installationId),
+      messageIds: messageIds.join(","),
+    });
+    const res = await this.session.hubFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/chat/reactions?${params.toString()}`,
+    );
+    if (!res.ok) {
+      throw new Error(`반응 목록을 불러오지 못했습니다. (HTTP ${res.status})`);
+    }
+    const data = (await res.json()) as {
+      reactionsByMessage?: ChatReactionsByMessage;
+    };
+    return data.reactionsByMessage ?? {};
+  }
+
+  async setChatReaction(
+    workspaceId: string,
+    messageId: string,
+    emoji: string,
+    active: boolean,
+  ): Promise<ChatReaction[]> {
+    const installationId = await this.resolveInstallationId(workspaceId);
+    const res = await this.session.hubFetch(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/chat/reactions`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          installationId,
+          messageId,
+          emoji,
+          active,
+        }),
+      },
+    );
+    if (!res.ok) {
+      throw new Error(`반응을 저장하지 못했습니다. (HTTP ${res.status})`);
+    }
+    const data = (await res.json()) as { reactions?: ChatReaction[] };
+    return Array.isArray(data.reactions) ? data.reactions : [];
   }
 
   async editChatMessage(
