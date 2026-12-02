@@ -1,5 +1,6 @@
 import { signSessionJwt, verifySessionJwt } from "./crypto";
 import { GithubAuthError, verifyGithubUserAndInstallations } from "./github";
+import chatEmojiCatalog from "./chat-emoji-ko.json";
 import type {
   ChatAttachmentRecord,
   ChatMessageRecord,
@@ -24,7 +25,7 @@ const REACTION_MESSAGE_ID_RE = /^[a-zA-Z0-9-]{1,64}$/;
 const BINARY_ID_PREFIX = "file-";
 const BINARY_MIME = "application/octet-stream";
 const MAX_REACTION_MESSAGE_IDS = 80;
-const REACTION_EMOJI = new Set(["👍", "🙌", "❤️", "😊", "👀", "🎉", "✅"]);
+const REACTION_EMOJI = new Set(chatEmojiCatalog.map(([emoji]) => emoji));
 
 export function isWebpMagicBytes(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 12) {

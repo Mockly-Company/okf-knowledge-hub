@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActiveProjectProvider } from "@/features/active-project/ActiveProjectProvider";
+import { ChatEmojiPicker } from "@/features/realtime/ChatEmoji";
 import * as imageCompression from "@/features/realtime/imageCompression";
 import * as imageClipboard from "@/infrastructure/realtime/copyChatImage";
 import { RealtimeHubProvider } from "@/features/realtime/RealtimeHubProvider";
@@ -18,6 +19,28 @@ import { StandaloneChatWindowPage } from "./StandaloneChatWindowPage";
 afterEach(cleanup);
 
 describe("ChatPage", () => {
+  it("shows the next emoji batch when the results scroll near the bottom", async () => {
+    render(<ChatEmojiPicker placement="composer" label="이모지 넣기" trigger={{ current: null }}
+      onClose={() => {}} onChoose={() => {}} />);
+    const picker = screen.getByRole("group", { name: "이모지 넣기" });
+    expect(within(picker).queryByText("이모지 넣기")).not.toBeInTheDocument();
+    expect(within(picker).getByRole("searchbox", { name: "이모지 검색" })).toHaveFocus();
+    const results = (await within(picker).findByRole("button", { name: "활짝 웃는 얼굴" }))
+      .closest<HTMLElement>(".chat-full-emoji__results")!;
+    const count = () => within(results).getAllByRole("button", { name: /./ })
+      .filter(button => button.hasAttribute("title")).length;
+    const initial = count();
+    Object.defineProperties(results, {
+      clientHeight: { value: 250 },
+      scrollHeight: { value: 450 },
+    });
+    fireEvent.scroll(results, { target: { scrollTop: 4 } });
+    expect(count()).toBe(initial);
+    fireEvent.scroll(results, { target: { scrollTop: 195 } });
+    expect(count()).toBeGreaterThan(initial);
+    expect(within(picker).queryByRole("button", { name: "더 보기" })).not.toBeInTheDocument();
+  });
+
   it("guides users to external settings when Cloudflare hub is unconfigured", async () => {
     const realtimeGateway = new FakeRealtimeHubGateway();
     render(
@@ -285,6 +308,16 @@ describe("ChatPage", () => {
     await user.keyboard("{Enter}");
     expect(textarea).toHaveValue("확인 부탁 @donggeun ");
     expect(document.querySelector(".chat-composer__mention")).toHaveTextContent("@donggeun");
+    await user.click(screen.getByRole("button", { name: "이모지 넣기" }));
+    const composerPicker = screen.getByRole("group", { name: "이모지 넣기" });
+    const emojiSearch = within(composerPicker).getByRole("searchbox", { name: "이모지 검색" });
+    await user.type(emojiSearch, "빨간색 하트");
+    const redHeart = await within(composerPicker).findByRole("button", { name: "빨간색 하트" });
+    await user.keyboard("{ArrowDown}");
+    expect(redHeart).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(textarea).toHaveValue("확인 부탁 @donggeun ❤️");
+
     await user.type(textarea, "해요{Enter}");
     const messageLog = screen.getByRole("log", { name: "팀 채팅 메시지 목록" });
     expect(
@@ -562,7 +595,17 @@ describe("ChatPage", () => {
     const reactionPicker = within(screen.getByRole("group", { name: "이모지로 반응" }));
     expect(reactionPicker.queryByText("이모지로 반응")).not.toBeInTheDocument();
     expect(reactionPicker.getAllByRole("button").map(button => button.getAttribute("aria-label")))
-      .toEqual(["좋아요", "축하", "하트", "미소", "확인", "파티", "완료"]);
+      .toEqual(["좋아요", "축하", "하트", "미소", "확인", "파티", "완료", "전체 이모지"]);
+    const allEmoji = reactionPicker.getByRole("button", { name: "전체 이모지" });
+    expect(allEmoji).toHaveTextContent(/^$/);
+    allEmoji.focus();
+    await user.keyboard("{Enter}");
+    await user.type(reactionPicker.getByRole("searchbox", { name: "이모지 검색" }), "고양이");
+    await user.click(await reactionPicker.findByRole("button", { name: "고양이" }));
+    const cat = await inMessage.findByRole("button", { name: "🐈 반응 1개" });
+    await user.click(cat);
+    await waitFor(() => expect(cat).not.toBeInTheDocument());
+    await user.click(inMessage.getByRole("button", { name: "빠른 반응 추가" }));
     await user.click(within(screen.getByRole("group", { name: "이모지로 반응" })).getByRole("button", { name: "하트" }));
     const chip = await inMessage.findByRole("button", { name: "하트 반응 1개" });
     expect(chip).toHaveAttribute("aria-pressed", "true");

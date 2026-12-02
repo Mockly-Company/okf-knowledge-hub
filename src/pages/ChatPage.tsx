@@ -20,6 +20,7 @@ import {
   Paperclip,
   Pencil,
   Send,
+  Smile,
   Trash2,
   X,
 } from "lucide-react";
@@ -39,7 +40,7 @@ import {
   ALLOWED_IMAGE_MIME_TYPES,
   type CompressedWebpImage,
 } from "@/features/realtime/imageCompression";
-import { ChatMessageReactions } from "@/features/realtime/ChatEmoji";
+import { ChatEmojiPicker, ChatMessageReactions } from "@/features/realtime/ChatEmoji";
 import type {
   ChatAttachmentRecord,
   ChatHistoryPage,
@@ -289,6 +290,7 @@ export function ChatPage({
   const [draft, setDraft] = useState("");
   const [draftMentions, setDraftMentions] = useState<MentionRange[]>([]);
   const [composing, setComposing] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [cursorIndex, setCursorIndex] = useState(0);
   const [mentionHighlightIdx, setMentionHighlightIdx] = useState(0);
   const [dismissedMentionAt, setDismissedMentionAt] = useState<number | null>(
@@ -315,6 +317,8 @@ export function ChatPage({
   const listBottomRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const composerMirrorRef = useRef<HTMLDivElement>(null);
+  const emojiTriggerRef = useRef<HTMLButtonElement>(null);
+  const closeComposerEmoji = useRef(() => setEmojiOpen(false)).current;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const attachmentRowRef = useRef<HTMLDivElement>(null);
   const attachmentLimitAnimation = useRef<Animation | null>(null);
@@ -347,6 +351,7 @@ export function ChatPage({
     setCursorIndex(0);
     setDismissedMentionAt(null);
     setSendError(null);
+    setEmojiOpen(false);
     setComposing(false);
     attachmentLimitAnimation.current?.cancel();
     attachmentLimitAnimation.current = null;
@@ -860,6 +865,14 @@ export function ChatPage({
     });
   }
 
+  function insertComposerEmoji(emoji: string) {
+    const start = composerRef.current?.selectionStart ?? cursorIndex;
+    const end = composerRef.current?.selectionEnd ?? cursorIndex;
+    const next = draft.slice(0, start) + emoji + draft.slice(end);
+    closeComposerEmoji();
+    if (next.length <= 2_000) handleDraftChange(next, start + emoji.length);
+    focusComposer(next.length <= 2_000 ? start + emoji.length : start);
+  }
 
   function applyMentionSelection(login: string) {
     if (!activeMention) return;
@@ -1014,6 +1027,7 @@ export function ChatPage({
     }
     setSendError(null);
     setAttachmentProgress(pendingAttachments.length ? { total: pendingAttachments.length, completed: 0 } : null);
+    closeComposerEmoji();
     sendMutation.mutate({ body: trimmed, attachments: pendingAttachments, scope: chatScope });
   }
 
@@ -1585,6 +1599,15 @@ export function ChatPage({
                   />
                 </div>
                 <div className="chat-composer__actions">
+                  <IconButton type="button" label="이모지 넣기" tooltip ref={emojiTriggerRef}
+                    disabled={!isRealtimeReady || sendMutation.isPending} aria-expanded={emojiOpen}
+                    onClick={() => setEmojiOpen((open) => !open)}>
+                    <Smile aria-hidden="true" strokeWidth={1.75} />
+                  </IconButton>
+                  {emojiOpen && isRealtimeReady && (
+                    <ChatEmojiPicker placement="composer" label="이모지 넣기" trigger={emojiTriggerRef}
+                      onClose={closeComposerEmoji} onChoose={insertComposerEmoji} />
+                  )}
                   <Tooltip content="전송" disabled={sendMutation.isPending}>
                     <Button
                       type="submit"

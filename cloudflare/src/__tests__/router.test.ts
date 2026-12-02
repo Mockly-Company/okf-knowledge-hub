@@ -1467,6 +1467,8 @@ describe("Cloudflare Realtime Hub router", () => {
     const removed = { reactions: [{ emoji: "👍", count: 1, reactedByMe: false }] };
     expect(await (await react(alice, false)).json()).toEqual(removed);
     expect(await (await react(alice, false)).json()).toEqual(removed);
+    expect((await react(alice, true, { emoji: "🐈" })).status).toBe(200);
+    expect((await react(alice, true, { emoji: "👋🏽" })).status).toBe(200);
     expect((await react(alice, true, { emoji: "🐈👍" })).status).toBe(400);
     expect((await react(alice, true, { emoji: "고양이" })).status).toBe(400);
     expect((await react(alice, true, { active: "true" })).status).toBe(400);
