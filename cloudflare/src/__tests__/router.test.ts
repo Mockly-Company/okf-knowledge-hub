@@ -27,11 +27,31 @@ class InMemoryD1 {
   workspaces = new Map<string, Record<string, unknown>>();
   notifications = new Map<string, Record<string, unknown>>();
   chatMessages: Array<Record<string, unknown>> = [];
+  chatReactions: Array<{ messageId: unknown; emoji: unknown; userId: unknown }> = [];
+  fileLinks = new Map<string, string>();
   readCursors = new Map<string, Record<string, unknown>>();
 
   prepare(sql: string) {
     return new InMemoryStatement(this, sql);
   }
+
+  async batch(statements: InMemoryStatement[]) {
+    const messages = [...this.chatMessages];
+    const fileLinks = new Map(this.fileLinks);
+    const readCursors = new Map(this.readCursors);
+    try {
+      for (const statement of statements) await statement.run();
+    } catch (error) {
+      this.chatMessages = messages;
+      this.fileLinks = fileLinks;
+      this.readCursors = readCursors;
+      throw error;
+    }
+  }
+}
+
+function chatFileLinkKey(installationId: unknown, workspaceId: unknown, fileId: unknown) {
+  return JSON.stringify([installationId, workspaceId, fileId]);
 }
 
 class InMemoryStatement {
@@ -164,6 +184,32 @@ class InMemoryStatement {
       });
       return { success: true, meta: { changes: 1 } };
     }
+    if (q.startsWith("INSERT INTO chat_file_links")) {
+      const [installationId, workspaceId, attachmentId, messageId] = this.args;
+      const key = chatFileLinkKey(installationId, workspaceId, attachmentId);
+      if (this.db.fileLinks.has(key)) throw new Error("Duplicate chat file link");
+      this.db.fileLinks.set(key, String(messageId));
+      return { success: true, meta: { changes: 1 } };
+    }
+
+    if (q.startsWith("INSERT INTO chat_reactions")) {
+      const [emoji, userId, messageId, workspaceId, installationId] = this.args;
+      if (this.db.chatMessages.some((message) => message.id === messageId &&
+          message.workspace_id === workspaceId && message.installation_id === installationId &&
+          !message.deleted_at) &&
+          !this.db.chatReactions.some((reaction) => reaction.emoji === emoji &&
+            reaction.userId === userId && reaction.messageId === messageId)) {
+        this.db.chatReactions.push({ emoji, userId, messageId });
+      }
+      return { success: true };
+    }
+
+    if (q.startsWith("DELETE FROM chat_reactions")) {
+      const [messageId, emoji, userId] = this.args;
+      this.db.chatReactions = this.db.chatReactions.filter((reaction) =>
+        reaction.messageId !== messageId || reaction.emoji !== emoji || reaction.userId !== userId);
+      return { success: true };
+    }
 
     if (q.startsWith("UPDATE chat_messages SET body = ?, edited_at = ?")) {
       const [body, edited_at, workspace_id, id] = this.args;
@@ -211,11 +257,45 @@ class InMemoryStatement {
       );
       return (row ?? null) as T | null;
     }
+    if (q.startsWith("SELECT id FROM chat_messages WHERE id = ? AND workspace_id = ?")) {
+      const [id, workspaceId, installationId] = this.args;
+      const found = this.db.chatMessages.some((message) => message.id === id &&
+        message.workspace_id === workspaceId && message.installation_id === installationId &&
+        !message.deleted_at);
+      return (found ? { id } : null) as T | null;
+    }
     throw new Error(`Unhandled first SQL: ${q}`);
   }
 
   async all<T>() {
     const q = this.sql.replace(/\s+/g, " ").trim();
+    if (q.includes("FROM chat_file_links l")) {
+      const [workspaceId, installationId, ...attachmentIds] = this.args;
+      const messageIds = new Set(attachmentIds.map((id) =>
+        this.db.fileLinks.get(chatFileLinkKey(installationId, workspaceId, id))));
+      const results = this.db.chatMessages.filter((message) =>
+        messageIds.has(String(message.id)) && message.workspace_id === workspaceId &&
+        message.installation_id === installationId);
+      return { results: results as T[] };
+    }
+    if (q.includes("FROM chat_reactions r")) {
+      const [userId, workspaceId, installationId, ...ids] = this.args;
+      const result = new Map<string, { message_id: unknown; emoji: unknown; reaction_count: number; reacted_by_me: number }>();
+      for (const reaction of this.db.chatReactions) {
+        if (!ids.includes(reaction.messageId) ||
+            !this.db.chatMessages.some((message) => message.id === reaction.messageId &&
+              message.workspace_id === workspaceId && message.installation_id === installationId &&
+              !message.deleted_at)) continue;
+        const key = JSON.stringify([reaction.messageId, reaction.emoji]);
+        const row = result.get(key) ?? {
+          message_id: reaction.messageId, emoji: reaction.emoji, reaction_count: 0, reacted_by_me: 0,
+        };
+        row.reaction_count++;
+        if (reaction.userId === userId) row.reacted_by_me = 1;
+        result.set(key, row);
+      }
+      return { results: Array.from(result.values()) as T[] };
+    }
     if (q.includes("FROM workspace_registry")) {
       const allowed = new Set(this.args.map(Number));
       const results = Array.from(this.db.workspaces.values())
@@ -977,16 +1057,19 @@ describe("Cloudflare Realtime Hub router", () => {
     expect(presence.map((u) => u.login)).toEqual(["bob"]);
   });
 
-  it("validates WebP magic bytes, stores attachments in R2, serves with strict headers, and cleans up on delete", async () => {
+  function chatMediaFixture() {
     const r2Objects = new Map<
       string,
-      { data: Uint8Array; contentType: string }
+      { data: Uint8Array; contentType: string; customMetadata?: Record<string, string> }
     >();
     const fakeR2 = {
       async put(
         key: string,
         value: ArrayBuffer | ArrayBufferView | ReadableStream,
-        opts?: { httpMetadata?: { contentType?: string } },
+        opts?: {
+          httpMetadata?: { contentType?: string };
+          customMetadata?: Record<string, string>;
+        },
       ) {
         const bytes =
           value instanceof Uint8Array
@@ -997,13 +1080,24 @@ describe("Cloudflare Realtime Hub router", () => {
         r2Objects.set(key, {
           data: bytes,
           contentType: opts?.httpMetadata?.contentType ?? "image/webp",
+          customMetadata: opts?.customMetadata,
         });
         return null;
+      },
+      async head(key: string) {
+        const found = r2Objects.get(key);
+        if (!found) return null;
+        return {
+          size: found.data.byteLength,
+          httpMetadata: { contentType: found.contentType },
+          customMetadata: found.customMetadata,
+        };
       },
       async get(key: string) {
         const found = r2Objects.get(key);
         if (!found) return null;
         return {
+          ...(await this.head(key)),
           body: found.data,
         };
       },
@@ -1013,7 +1107,7 @@ describe("Cloudflare Realtime Hub router", () => {
           r2Objects.delete(k);
         }
       },
-    } as unknown as R2Bucket;
+    };
 
     const db = new InMemoryD1();
     const env: Env = {
@@ -1026,11 +1120,15 @@ describe("Cloudflare Realtime Hub router", () => {
           },
         }),
       } as unknown as DurableObjectNamespace,
-      CHAT_MEDIA: fakeR2,
+      CHAT_MEDIA: fakeR2 as unknown as R2Bucket,
       GITHUB_WEBHOOK_SECRET: "secret",
       SESSION_JWT_SECRET: "jwt-secret",
     };
+    return { env, r2Objects };
+  }
 
+  it("validates WebP magic bytes, stores attachments in R2, serves with strict headers, and cleans up on delete", async () => {
+    const { env, r2Objects } = chatMediaFixture();
     const aliceToken = await signSessionJwt(
       {
         sub: 10,
@@ -1120,6 +1218,7 @@ describe("Cloudflare Realtime Hub router", () => {
     );
     expect(getRes.status).toBe(200);
     expect(getRes.headers.get("Content-Type")).toBe("image/webp");
+    expect(getRes.headers.get("Content-Disposition")).toBe("inline");
     expect(getRes.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(getRes.headers.get("Content-Security-Policy")).toContain("sandbox");
 
@@ -1159,5 +1258,232 @@ describe("Cloudflare Realtime Hub router", () => {
     );
     expect(delRes.status).toBe(200);
     expect(r2Objects.size).toBe(0);
+  });
+
+  it("downloads a binary attachment and stores its R2 metadata, not the message's supplied metadata", async () => {
+    const { env, r2Objects } = chatMediaFixture();
+    const token = await signSessionJwt(
+      { sub: 10, login: "alice", avatarUrl: "", installationIds: [1001, 1002] },
+      "jwt-secret",
+    );
+    const bob = await signSessionJwt(
+      { sub: 20, login: "bob", avatarUrl: "", installationIds: [1001] },
+      "jwt-secret",
+    );
+    const auth = { Authorization: `Bearer ${token}` };
+    const chat = "https://hub.example/api/workspaces/ws-file/chat";
+    const bytes = new TextEncoder().encode("<script>danger</script>");
+    const upload = await handleRequest(new Request(
+      `${chat}/attachments?installationId=1001&fileName=${encodeURIComponent('설계 "자료".html')}`,
+      { method: "POST", headers: { ...auth, "Content-Type": "application/octet-stream" }, body: bytes },
+    ), env);
+    expect(upload.status).toBe(201);
+    const { attachment } = await upload.json<{ attachment: { id: string } }>();
+    expect(attachment).toEqual({
+      id: expect.any(String), mimeType: "application/octet-stream",
+      fileName: '설계 "자료".html', sizeBytes: 23, width: 0, height: 0,
+    });
+
+    const download = await handleRequest(new Request(
+      `${chat}/attachments/${attachment.id}?installationId=1001`,
+      { headers: { Authorization: `Bearer ${bob}` } },
+    ), env);
+    expect(download.status).toBe(200);
+    expect(download.headers.get("Content-Type")).toBe("application/octet-stream");
+    expect(download.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(download.headers.get("Content-Disposition")).toMatch(/^attachment; filename="[^"]+"; filename\*=UTF-8''/);
+    expect(download.headers.get("Content-Disposition")).toContain(
+      "filename*=UTF-8''%EC%84%A4%EA%B3%84%20%22%EC%9E%90%EB%A3%8C%22.html",
+    );
+    expect(new Uint8Array(await download.arrayBuffer())).toEqual(bytes);
+
+    for (const url of [
+      `${chat}/attachments/${attachment.id}?installationId=1002`,
+      `${chat.replace("ws-file", "ws-other")}/attachments/${attachment.id}?installationId=1001`,
+    ]) {
+      const wrongScope = await handleRequest(new Request(url, { headers: auth }), env);
+      expect(wrongScope.status).toBe(404);
+    }
+
+    const post = (workspace: string, installationId: number, session = token) => handleRequest(new Request(workspace, {
+      method: "POST", headers: { Authorization: `Bearer ${session}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        installationId, body: "", attachments: [{ ...attachment, fileName: "fake.txt", sizeBytes: 2 }],
+      }),
+    }), env);
+    expect((await post(chat, 1002)).status).toBe(400);
+    expect((await post(chat.replace("ws-file", "ws-other"), 1001)).status).toBe(400);
+    // A teammate may download but cannot bind someone else's upload to their own deletable message.
+    expect((await post(chat, 1001, bob)).status).toBe(400);
+    const posted = await post(chat, 1001);
+    expect(posted.status).toBe(201);
+    const { message } = await posted.json<{ message: { id: string; attachments: unknown[] } }>();
+    expect(message.attachments).toEqual([attachment]);
+
+    const removed = await handleRequest(new Request(
+      `${chat}/${message.id}`, { method: "DELETE", headers: auth },
+    ), env);
+    expect(removed.status).toBe(200);
+    expect(r2Objects.size).toBe(0);
+  });
+
+  it("rejects unsafe binary filenames and bodies over 10 MiB without storing them", async () => {
+    const { env, r2Objects } = chatMediaFixture();
+    const token = await signSessionJwt(
+      { sub: 10, login: "alice", avatarUrl: "", installationIds: [1001] },
+      "jwt-secret",
+    );
+    const upload = (fileName: string, body: Uint8Array) => handleRequest(new Request(
+      `https://hub.example/api/workspaces/ws-file/chat/attachments?installationId=1001&fileName=${encodeURIComponent(fileName)}`,
+      { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" }, body },
+    ), env);
+    for (const fileName of ["", ".", "..", "../file", "dir\\file", "a\r\n.txt", "a\u202Etxt", "가".repeat(61)]) {
+      expect((await upload(fileName, new Uint8Array([1]))).status).toBe(400);
+    }
+    expect((await upload("file.txt", new Uint8Array())).status).toBe(400);
+    expect((await upload("file.txt", new Uint8Array(10 * 1024 * 1024 + 1))).status).toBe(413);
+    expect(r2Objects.size).toBe(0);
+  });
+
+  it("returns the original message on a lost-response retry and rejects reusing its upload in a different message", async () => {
+    const { env } = chatMediaFixture();
+    const token = await signSessionJwt(
+      { sub: 10, login: "alice", avatarUrl: "", installationIds: [1001] },
+      "jwt-secret",
+    );
+    const auth = { Authorization: `Bearer ${token}` };
+    const chat = "https://hub.example/api/workspaces/ws-file-retry/chat";
+    const upload = async (fileName: string) => {
+      const response = await handleRequest(new Request(
+        `${chat}/attachments?installationId=1001&fileName=${fileName}`,
+        { method: "POST", headers: { ...auth, "Content-Type": "application/octet-stream" }, body: fileName },
+      ), env);
+      expect(response.status).toBe(201);
+      return (await response.json<{ attachment: { id: string } }>()).attachment;
+    };
+    const send = (body: string, attachments: unknown[]) => handleRequest(new Request(chat, {
+      method: "POST", headers: { ...auth, "Content-Type": "application/json" },
+      body: JSON.stringify({ installationId: 1001, body, attachments }),
+    }), env);
+    const download = (id: string) => handleRequest(new Request(
+      `${chat}/attachments/${id}?installationId=1001`, { headers: auth },
+    ), env);
+
+    const originalFile = await upload("first.txt");
+    const responseLost = await send("original", [originalFile]);
+    expect(responseLost.status).toBe(201);
+    const retry = await send("original", [originalFile]);
+    expect(retry.status).toBe(200);
+    const persisted = await retry.json<{ message: { id: string } }>();
+    expect(persisted).toEqual(await responseLost.json());
+
+    const secondFile = await upload("second.txt");
+    expect((await send("other", [secondFile, originalFile])).status).toBe(409);
+    expect(await (await download(originalFile.id)).text()).toBe("first.txt");
+    const sentSecond = await send("other", [secondFile]);
+    expect(sentSecond.status).toBe(201);
+    const second = await sentSecond.json<{ message: { id: string } }>();
+
+    const listed = await handleRequest(new Request(`${chat}?installationId=1001`, { headers: auth }), env);
+    const { messages } = await listed.json<{ messages: Array<{ id: string }> }>();
+    expect(messages.map((message) => message.id).sort()).toEqual([persisted.message.id, second.message.id].sort());
+    const removed = await handleRequest(new Request(`${chat}/${persisted.message.id}`, {
+      method: "DELETE", headers: auth,
+    }), env);
+    expect(removed.status).toBe(200);
+    expect((await download(originalFile.id)).status).toBe(404);
+    expect(await (await download(secondFile.id)).text()).toBe("second.txt");
+  });
+
+  it("accepts ten attachments in one message and rejects eleven", async () => {
+    const { env } = chatMediaFixture();
+    const token = await signSessionJwt(
+      { sub: 10, login: "alice", avatarUrl: "", installationIds: [1001] },
+      "jwt-secret",
+    );
+    const auth = { Authorization: `Bearer ${token}` };
+    const chat = "https://hub.example/api/workspaces/ws-attachment-limit/chat";
+    const files = [];
+    for (let index = 0; index < 11; index++) {
+      const upload = await handleRequest(new Request(
+        `${chat}/attachments?installationId=1001&fileName=file-${index}.txt`,
+        { method: "POST", headers: { ...auth, "Content-Type": "application/octet-stream" }, body: "test" },
+      ), env);
+      expect(upload.status).toBe(201);
+      files.push((await upload.json<{ attachment: { id: string } }>()).attachment);
+    }
+    const send = (attachments: unknown[]) => handleRequest(new Request(chat, {
+      method: "POST", headers: { ...auth, "Content-Type": "application/json" },
+      body: JSON.stringify({ installationId: 1001, body: "", attachments }),
+    }), env);
+    expect((await send(files)).status).toBe(400);
+    const sent = await send(files.slice(0, 10));
+    expect(sent.status).toBe(201);
+    expect((await sent.json<{ message: { attachments: unknown[] } }>()).message.attachments).toHaveLength(10);
+    const listed = await handleRequest(new Request(`${chat}?installationId=1001`, { headers: auth }), env);
+    const { messages } = await listed.json<{ messages: Array<{ attachments: unknown[] }> }>();
+    expect(messages).toHaveLength(1);
+    expect(messages[0].attachments).toHaveLength(10);
+  });
+
+  it("sets reactions idempotently and includes the requesting member's own reaction", async () => {
+    const { env } = chatMediaFixture();
+    const alice = await signSessionJwt(
+      { sub: 10, login: "alice", avatarUrl: "", installationIds: [1001, 1002] },
+      "jwt-secret",
+    );
+    const bob = await signSessionJwt(
+      { sub: 20, login: "bob", avatarUrl: "", installationIds: [1001] },
+      "jwt-secret",
+    );
+    const chat = "https://hub.example/api/workspaces/ws-reactions/chat";
+    const post = (url: string, token: string, body: object) => handleRequest(new Request(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }), env);
+    const sent = await post(chat, alice, { installationId: 1001, body: "hello" });
+    expect(sent.status).toBe(201);
+    const { message } = await sent.json<{ message: { id: string } }>();
+    const react = (token: string, active: boolean, extra: object = {}, url = chat) =>
+      post(`${url}/reactions`, token, { installationId: 1001, messageId: message.id, emoji: "👍", active, ...extra });
+    const get = (token: string, ids = message.id, installationId = 1001, url = chat) =>
+      handleRequest(new Request(`${url}/reactions?installationId=${installationId}&messageIds=${ids}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }), env);
+    const aliceReaction = await react(alice, true);
+    expect(aliceReaction.status).toBe(200);
+    const onlyAlice = { reactions: [{ emoji: "👍", count: 1, reactedByMe: true }] };
+    expect(await aliceReaction.json()).toEqual(onlyAlice);
+    expect(await (await react(alice, true)).json()).toEqual(onlyAlice);
+    const bobView = await get(bob, `${message.id},absent-id`);
+    expect(bobView.status).toBe(200);
+    expect(await bobView.json()).toEqual({
+      reactionsByMessage: { [message.id]: [{ emoji: "👍", count: 1, reactedByMe: false }] },
+    });
+    expect(await (await react(bob, true)).json()).toEqual({
+      reactions: [{ emoji: "👍", count: 2, reactedByMe: true }],
+    });
+    const removed = { reactions: [{ emoji: "👍", count: 1, reactedByMe: false }] };
+    expect(await (await react(alice, false)).json()).toEqual(removed);
+    expect(await (await react(alice, false)).json()).toEqual(removed);
+    expect((await react(alice, true, { emoji: "🐈" })).status).toBe(200);
+    expect((await react(alice, true, { emoji: "👋🏽" })).status).toBe(200);
+    expect((await react(alice, true, { emoji: "🐈👍" })).status).toBe(400);
+    expect((await react(alice, true, { emoji: "고양이" })).status).toBe(400);
+    expect((await react(alice, true, { active: "true" })).status).toBe(400);
+    expect((await react(bob, true, { installationId: 1002 })).status).toBe(403);
+    expect((await react(alice, true, { installationId: 1002 })).status).toBe(404);
+    expect((await react(alice, true, {}, chat.replace("ws-reactions", "ws-other"))).status).toBe(404);
+    expect(await (await get(alice, message.id, 1002)).json()).toEqual({ reactionsByMessage: {} });
+    expect(await (await get(alice, message.id, 1001, chat.replace("ws-reactions", "ws-other"))).json()).toEqual({ reactionsByMessage: {} });
+    expect((await get(alice, Array.from({ length: 81 }, (_, index) => `message-${index}`).join(","))).status).toBe(400);
+
+    const deleted = await handleRequest(new Request(`${chat}/${message.id}`, {
+      method: "DELETE", headers: { Authorization: `Bearer ${alice}` },
+    }), env);
+    expect(deleted.status).toBe(200);
+    expect((await react(bob, true)).status).toBe(404);
+    expect(await (await get(bob)).json()).toEqual({ reactionsByMessage: {} });
   });
 });

@@ -1,9 +1,11 @@
 import { signSessionJwt, verifySessionJwt } from "./crypto";
 import { GithubAuthError, verifyGithubUserAndInstallations } from "./github";
+import chatEmojiCatalog from "./chat-emoji-ko.json";
 import type {
   ChatAttachmentRecord,
   ChatMessageRecord,
   ChatParticipantRecord,
+  ChatReactionRecord,
   Env,
   PresenceUser,
   PrNotificationEvent,
@@ -14,9 +16,16 @@ import { broadcastToInstallation, handleGithubWebhook } from "./webhook";
 
 const MAX_CHAT_BODY_LEN = 2000;
 const MAX_WORKSPACE_META_LEN = 200;
-const MAX_CHAT_ATTACHMENTS = 4;
-const MAX_CHAT_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const MAX_CHAT_ATTACHMENTS = 10;
+const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_CHAT_FILE_NAME_BYTES = 180;
 const ATTACHMENT_ID_RE = /^[a-zA-Z0-9-]{8,64}$/;
+const REACTION_MESSAGE_ID_RE = /^[a-zA-Z0-9-]{1,64}$/;
+const BINARY_ID_PREFIX = "file-";
+const BINARY_MIME = "application/octet-stream";
+const MAX_REACTION_MESSAGE_IDS = 80;
+const REACTION_EMOJI = new Set(chatEmojiCatalog.map(([emoji]) => emoji));
 
 export function isWebpMagicBytes(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 12) {
@@ -40,7 +49,74 @@ function attachmentR2Key(
   workspaceId: string,
   attachmentId: string,
 ): string {
-  return `chat/${installationId}/${encodeURIComponent(workspaceId)}/${attachmentId}.webp`;
+  const extension = attachmentId.startsWith(BINARY_ID_PREFIX) ? "bin" : "webp";
+  return `chat/${installationId}/${encodeURIComponent(workspaceId)}/${attachmentId}.${extension}`;
+}
+
+function parseAttachmentFileName(raw: unknown): string | null {
+  if (typeof raw !== "string" || /[\\/\p{Cc}\p{Cs}\p{Bidi_Control}]/u.test(raw)) {
+    return null;
+  }
+  const name = raw.trim();
+  return name && name !== "." && name !== ".." &&
+      new TextEncoder().encode(name).byteLength <= MAX_CHAT_FILE_NAME_BYTES
+    ? name
+    : null;
+}
+
+function binaryAttachmentFromObject(
+  id: string,
+  object: R2Object | null,
+): ChatAttachmentRecord | null {
+  if (!object || object.httpMetadata?.contentType !== BINARY_MIME ||
+      object.size <= 0 || object.size > MAX_CHAT_FILE_BYTES) {
+    return null;
+  }
+  const fileName = parseAttachmentFileName(object.customMetadata?.fileName);
+  if (!fileName) {
+    return null;
+  }
+  return { id, mimeType: BINARY_MIME, fileName, sizeBytes: object.size, width: 0, height: 0 };
+}
+
+function binaryContentDisposition(fileName: string): string {
+  const fallback = fileName.replace(/[^a-zA-Z0-9 ._-]/gu, "_");
+  const encoded = encodeURIComponent(fileName).replace(/['()*]/g, (character) =>
+    "%" + character.charCodeAt(0).toString(16).toUpperCase(),
+  );
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
+async function readAttachmentBytes(
+  stream: ReadableStream<Uint8Array> | null,
+  limit: number,
+): Promise<Uint8Array | null> {
+  if (!stream) return new Uint8Array(0);
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > limit) {
+        void reader.cancel().catch(() => undefined);
+        return null;
+      }
+      if (part.value.byteLength > 0) chunks.push(part.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 1) return chunks[0];
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 
 function parseAttachmentsJson(raw: unknown): ChatAttachmentRecord[] {
@@ -71,12 +147,26 @@ function sanitizeAttachments(raw: unknown): ChatAttachmentRecord[] | null {
     const candidate = item as Record<string, unknown>;
     const id = typeof candidate.id === "string" ? candidate.id.trim() : "";
     const mimeType = candidate.mimeType;
+    if (!ATTACHMENT_ID_RE.test(id) || seen.has(id)) return null;
+    seen.add(id);
+    if (id.startsWith(BINARY_ID_PREFIX)) {
+      const fileName = parseAttachmentFileName(candidate.fileName);
+      const sizeBytes = candidate.sizeBytes;
+      if (
+        mimeType !== BINARY_MIME ||
+        !fileName ||
+        typeof sizeBytes !== "number" ||
+        !Number.isSafeInteger(sizeBytes) ||
+        sizeBytes <= 0 ||
+        sizeBytes > MAX_CHAT_FILE_BYTES
+      ) return null;
+      result.push({ id, mimeType, fileName, sizeBytes, width: 0, height: 0 });
+      continue;
+    }
     const width = Number(candidate.width ?? 0);
     const height = Number(candidate.height ?? 0);
     const sizeBytes = Number(candidate.sizeBytes ?? 0);
     if (
-      !ATTACHMENT_ID_RE.test(id) ||
-      seen.has(id) ||
       mimeType !== "image/webp" ||
       !Number.isFinite(width) ||
       !Number.isFinite(height) ||
@@ -86,11 +176,10 @@ function sanitizeAttachments(raw: unknown): ChatAttachmentRecord[] | null {
       height > 8192 ||
       !Number.isFinite(sizeBytes) ||
       sizeBytes <= 0 ||
-      sizeBytes > MAX_CHAT_ATTACHMENT_BYTES
+      sizeBytes > MAX_CHAT_IMAGE_BYTES
     ) {
       return null;
     }
-    seen.add(id);
     result.push({
       id,
       mimeType: "image/webp",
@@ -135,6 +224,27 @@ function mapChatRow(row: Record<string, unknown>): ChatMessageRecord {
     mentions: deletedAt ? [] : extractMentions(body),
     attachments: deletedAt ? [] : parseAttachmentsJson(row.attachments_json),
   };
+}
+
+async function findMessagesUsingChatFiles(
+  env: Env,
+  workspaceId: string,
+  installationId: number,
+  attachmentIds: string[],
+): Promise<ChatMessageRecord[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT m.id, m.workspace_id, m.installation_id, m.author_id,
+            m.author_login, m.author_avatar_url, m.body, m.created_at,
+            m.edited_at, m.deleted_at, m.attachments_json
+     FROM chat_file_links l
+     JOIN chat_messages m ON m.id = l.message_id
+       AND m.workspace_id = l.workspace_id AND m.installation_id = l.installation_id
+     WHERE l.workspace_id = ? AND l.installation_id = ?
+       AND l.attachment_id IN (${placeholders(attachmentIds.length)})`,
+  )
+    .bind(workspaceId, installationId, ...attachmentIds)
+    .all<Record<string, unknown>>();
+  return results.map(mapChatRow);
 }
 
 function getHubStub(env: Env, installationId: number): DurableObjectStub {
@@ -209,6 +319,37 @@ function hasInstallationAccess(
 
 function placeholders(count: number): string {
   return Array.from({ length: count }, () => "?").join(", ");
+}
+
+async function readChatReactions(
+  env: Env,
+  workspaceId: string,
+  installationId: number,
+  messageIds: string[],
+  userId: number,
+): Promise<Record<string, ChatReactionRecord[]>> {
+  const byMessage: Record<string, ChatReactionRecord[]> = Object.create(null);
+  if (messageIds.length === 0) return byMessage;
+  const { results } = await env.DB.prepare(
+    `SELECT r.message_id, r.emoji, COUNT(*) AS reaction_count,
+            MAX(CASE WHEN r.user_id = ? THEN 1 ELSE 0 END) AS reacted_by_me
+     FROM chat_reactions r
+     JOIN chat_messages m ON m.id = r.message_id
+     WHERE m.workspace_id = ? AND m.installation_id = ? AND m.deleted_at IS NULL
+           AND r.message_id IN (${placeholders(messageIds.length)})
+     GROUP BY r.message_id, r.emoji
+     ORDER BY r.message_id, r.emoji`,
+  )
+    .bind(userId, workspaceId, installationId, ...messageIds)
+    .all<{ message_id: string; emoji: string; reaction_count: number; reacted_by_me: number }>();
+  for (const row of results) {
+    (byMessage[row.message_id] ??= []).push({
+      emoji: row.emoji,
+      count: row.reaction_count,
+      reactedByMe: row.reacted_by_me === 1,
+    });
+  }
+  return byMessage;
 }
 
 function clampLimit(raw: string | null, defaultVal: number, maxVal: number): number {
@@ -779,6 +920,9 @@ export async function handleRequest(
     let body: { installationId?: unknown; body?: unknown; attachments?: unknown };
     try {
       body = (await request.json()) as typeof body;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return jsonError(400, "Invalid JSON request body");
+      }
     } catch {
       return jsonError(400, "Invalid JSON request body");
     }
@@ -800,13 +944,28 @@ export async function handleRequest(
       return jsonError(400, "Invalid chat attachments payload");
     }
     if (!text && attachments.length === 0) {
-      return jsonError(400, "Message body or image attachment is required");
+      return jsonError(400, "Message body or attachment is required");
     }
     if (text.length > MAX_CHAT_BODY_LEN) {
       return jsonError(
         400,
         `Message body exceeds ${MAX_CHAT_BODY_LEN} characters`,
       );
+    }
+    const fileIds: string[] = [];
+    for (let index = 0; index < attachments.length; index++) {
+      const attachment = attachments[index];
+      if (attachment.mimeType !== BINARY_MIME) continue;
+      if (!env.CHAT_MEDIA) return jsonError(503, "Chat media storage is not configured");
+      const object = await env.CHAT_MEDIA.head(
+        attachmentR2Key(installationId, workspaceId, attachment.id),
+      );
+      const stored = binaryAttachmentFromObject(attachment.id, object);
+      if (!stored || object?.customMetadata?.uploaderId !== String(session.sub)) {
+        return jsonError(400, "Invalid chat file attachment");
+      }
+      attachments[index] = stored;
+      fileIds.push(stored.id);
     }
 
     const message: ChatMessageRecord = {
@@ -827,7 +986,7 @@ export async function handleRequest(
     const attachmentsJson =
       attachments.length > 0 ? JSON.stringify(attachments) : null;
 
-    await env.DB.prepare(
+    const insertMessage = env.DB.prepare(
       `INSERT INTO chat_messages (
         id, workspace_id, installation_id, author_id, author_login, author_avatar_url, body, created_at, attachments_json
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -842,18 +1001,41 @@ export async function handleRequest(
         message.body,
         message.createdAt,
         attachmentsJson,
-      )
-      .run();
+      );
 
-    await env.DB.prepare(
+    const updateReadCursor = env.DB.prepare(
       `INSERT INTO chat_read_cursors (workspace_id, user_id, last_read_message_id, last_read_at)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(workspace_id, user_id) DO UPDATE SET
          last_read_message_id = excluded.last_read_message_id,
          last_read_at = excluded.last_read_at`,
-    )
-      .bind(workspaceId, session.sub, message.id, message.createdAt)
-      .run();
+    ).bind(workspaceId, session.sub, message.id, message.createdAt);
+
+    if (fileIds.length === 0) {
+      await insertMessage.run();
+      await updateReadCursor.run();
+    } else {
+      const linkFiles = fileIds.map((fileId) => env.DB.prepare(
+        `INSERT INTO chat_file_links (installation_id, workspace_id, attachment_id, message_id)
+         VALUES (?, ?, ?, ?)`,
+      ).bind(installationId, workspaceId, fileId, message.id));
+      try {
+        // The unique file links and the message must commit or roll back together.
+        await env.DB.batch([insertMessage, ...linkFiles, updateReadCursor]);
+      } catch (error) {
+        const existing = await findMessagesUsingChatFiles(
+          env, workspaceId, installationId, fileIds,
+        );
+        if (existing.length === 0) throw error;
+        const prior = existing[0];
+        if (existing.length === 1 && !prior.deletedAt && prior.authorId === session.sub &&
+            prior.body === text && JSON.stringify(prior.attachments) === attachmentsJson) {
+          // A lost response should not create a second message or broadcast twice.
+          return Response.json({ message: prior });
+        }
+        return jsonError(409, "Chat file attachment already belongs to another message");
+      }
+    }
 
     try {
       await getHubStub(env, installationId).fetch(
@@ -943,28 +1125,43 @@ export async function handleRequest(
       return jsonError(503, "Chat media storage is not configured");
     }
 
-    const contentType = request.headers.get("Content-Type") ?? "";
-    if (!contentType.toLowerCase().startsWith("image/webp")) {
-      return jsonError(400, "Only image/webp attachments are accepted");
+    const contentType = request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+    if (contentType !== "image/webp" && contentType !== BINARY_MIME) {
+      return jsonError(400, "Only image/webp and application/octet-stream attachments are accepted");
     }
+    const binary = contentType === BINARY_MIME;
+    const fileName = binary ? parseAttachmentFileName(url.searchParams.get("fileName")) : null;
+    if (binary && fileName === null) return jsonError(400, "Invalid attachment fileName");
+    const byteLimit = binary ? MAX_CHAT_FILE_BYTES : MAX_CHAT_IMAGE_BYTES;
+    const sizeError = binary ? "Attachment exceeds 10MB limit" : "Attachment exceeds 5MB limit";
     const rawContentLength = request.headers.get("Content-Length");
     if (rawContentLength !== null) {
       const declaredLength = Number(rawContentLength);
       if (
         !Number.isFinite(declaredLength) ||
-        declaredLength > MAX_CHAT_ATTACHMENT_BYTES
+        declaredLength > byteLimit
       ) {
-        return jsonError(413, "Attachment exceeds 5MB limit");
+        return jsonError(413, sizeError);
       }
     }
-    const buf = await request.arrayBuffer();
-    if (buf.byteLength === 0) {
+    const bytes = await readAttachmentBytes(request.body, byteLimit);
+    if (bytes === null) {
+      return jsonError(413, sizeError);
+    }
+    if (bytes.byteLength === 0) {
       return jsonError(400, "Attachment body cannot be empty");
     }
-    if (buf.byteLength > MAX_CHAT_ATTACHMENT_BYTES) {
-      return jsonError(413, "Attachment exceeds 5MB limit");
+    if (binary && fileName !== null) {
+      const id = BINARY_ID_PREFIX + crypto.randomUUID();
+      await env.CHAT_MEDIA.put(attachmentR2Key(installationId, workspaceId, id), bytes, {
+        httpMetadata: { contentType },
+        customMetadata: { fileName, uploaderId: String(session.sub) },
+      });
+      const attachment: ChatAttachmentRecord = {
+        id, mimeType: contentType, fileName, width: 0, height: 0, sizeBytes: bytes.byteLength,
+      };
+      return Response.json({ attachment }, { status: 201 });
     }
-    const bytes = new Uint8Array(buf);
     if (!isWebpMagicBytes(bytes)) {
       return jsonError(400, "Invalid WebP image signature");
     }
@@ -1028,13 +1225,88 @@ export async function handleRequest(
     if (!object) {
       return jsonError(404, "Attachment not found");
     }
+    const binary = attachmentId.startsWith(BINARY_ID_PREFIX);
+    const stored = binary ? binaryAttachmentFromObject(attachmentId, object) : null;
+    if (binary && (!stored || stored.mimeType !== BINARY_MIME)) {
+      return jsonError(404, "Attachment not found");
+    }
     const headers = new Headers();
-    headers.set("Content-Type", "image/webp");
+    headers.set("Content-Type", stored?.mimeType ?? "image/webp");
     headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
-    headers.set("Content-Disposition", "inline");
-    headers.set("Cache-Control", "private, max-age=31536000, immutable");
+    headers.set("Content-Disposition", stored?.mimeType === BINARY_MIME
+      ? binaryContentDisposition(stored.fileName)
+      : "inline");
+    headers.set("Cache-Control", binary ? "private, no-store" : "private, max-age=31536000, immutable");
     return new Response(object.body, { status: 200, headers });
+  }
+
+  const chatReactionsMatch = path.match(
+    /^\/api\/workspaces\/([^/]+)\/chat\/reactions$/,
+  );
+  if (chatReactionsMatch && (request.method === "GET" || request.method === "POST")) {
+    const workspaceId = decodeURIComponent(chatReactionsMatch[1]).trim();
+    if (!isValidWorkspaceId(workspaceId)) {
+      return jsonError(400, "Invalid workspace id");
+    }
+    let body: { installationId?: unknown; messageId?: unknown; emoji?: unknown; active?: unknown } = {};
+    if (request.method === "POST") {
+      try {
+        body = await request.json<typeof body>();
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          return jsonError(400, "Invalid JSON request body");
+        }
+      } catch {
+        return jsonError(400, "Invalid JSON request body");
+      }
+    }
+    const installationId = Number(request.method === "GET"
+      ? url.searchParams.get("installationId")
+      : body.installationId);
+    if (!hasInstallationAccess(session, installationId)) {
+      return jsonError(403, "Forbidden installation");
+    }
+    const chatGuard = await ensureChatWorkspaceInstallation(env, workspaceId, installationId);
+    if (chatGuard) return chatGuard;
+
+    if (request.method === "GET") {
+      const ids = url.searchParams.get("messageIds");
+      const messageIds = ids ? ids.split(",") : [];
+      if (messageIds.length > MAX_REACTION_MESSAGE_IDS ||
+          messageIds.some((id) => !REACTION_MESSAGE_ID_RE.test(id))) {
+        return jsonError(400, "Invalid or too many chat reaction message ids");
+      }
+      const reactionsByMessage = await readChatReactions(
+        env, workspaceId, installationId, [...new Set(messageIds)], session.sub,
+      );
+      return Response.json({ reactionsByMessage }, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    const { messageId, emoji, active } = body;
+    if (typeof messageId !== "string" || !REACTION_MESSAGE_ID_RE.test(messageId) ||
+        typeof emoji !== "string" || !REACTION_EMOJI.has(emoji) ||
+        typeof active !== "boolean") {
+      return jsonError(400, "Invalid chat reaction payload");
+    }
+    const scope = "id = ? AND workspace_id = ? AND installation_id = ? AND deleted_at IS NULL";
+    const message = await env.DB.prepare(`SELECT id FROM chat_messages WHERE ${scope}`)
+      .bind(messageId, workspaceId, installationId)
+      .first();
+    if (!message) return jsonError(404, "Chat message not found");
+
+    if (active) {
+      await env.DB.prepare(
+        `INSERT INTO chat_reactions (message_id, emoji, user_id)
+         SELECT id, ?, ? FROM chat_messages WHERE ${scope}
+         ON CONFLICT(message_id, emoji, user_id) DO NOTHING`,
+      ).bind(emoji, session.sub, messageId, workspaceId, installationId).run();
+    } else {
+      await env.DB.prepare(
+        "DELETE FROM chat_reactions WHERE message_id = ? AND emoji = ? AND user_id = ?",
+      ).bind(messageId, emoji, session.sub).run();
+    }
+    const reactions = await readChatReactions(env, workspaceId, installationId, [messageId], session.sub);
+    return Response.json({ reactions: reactions[messageId] ?? [] });
   }
 
   const chatMessageMatch = path.match(
@@ -1044,7 +1316,8 @@ export async function handleRequest(
     chatMessageMatch &&
     chatMessageMatch[2] !== "read" &&
     chatMessageMatch[2] !== "participants" &&
-    chatMessageMatch[2] !== "attachments"
+    chatMessageMatch[2] !== "attachments" &&
+    chatMessageMatch[2] !== "reactions"
   ) {
     const workspaceId = decodeURIComponent(chatMessageMatch[1]).trim();
     const messageId = decodeURIComponent(chatMessageMatch[2]).trim();

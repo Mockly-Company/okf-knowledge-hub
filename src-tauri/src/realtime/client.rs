@@ -14,10 +14,46 @@ use crate::error::{AppError, ErrorCode, RecoveryAction};
 use super::model::{
     AuthExchangeResponse, ChatAttachmentRecord, ChatAttachmentUploadResponse, ChatDeleteResponse,
     ChatHistoryPage, ChatMessageDeletedEvent, ChatMessageRecord, ChatParticipantRecord,
-    ChatPostResponse, NotificationsResponse, ParticipantsResponse, PrNotificationEvent,
+    ChatPostResponse, ChatReactionRecord, ChatReactionUpdateResponse, ChatReactionsByMessage,
+    ChatReactionsResponse, NotificationsResponse, ParticipantsResponse, PrNotificationEvent,
     PresenceResponse, PresenceUser, PublishSharedWorkspaceInput, SharedWorkspaceRecord,
     UnreadCountsResponse, WorkspacePutResponse, WorkspacesResponse,
 };
+
+pub(super) const MAX_CHAT_FILE_BYTES: usize = 10 * 1024 * 1024;
+
+pub(super) enum ChatAttachmentUpload<'a> {
+    Webp { width: u32, height: u32 },
+    File { file_name: &'a str },
+}
+
+impl ChatAttachmentUpload<'_> {
+    fn url_and_mime_type(
+        self,
+        hub_url: &str,
+        workspace_id: &str,
+        installation_id: u64,
+    ) -> Result<(url::Url, &'static str), AppError> {
+        let mut url = url::Url::parse(&chat_endpoint(hub_url, workspace_id, "attachments"))
+            .map_err(|_| realtime_unavailable_error("잘못된 실시간 허브 URL입니다."))?;
+        let mime_type = {
+            let mut params = url.query_pairs_mut();
+            params.append_pair("installationId", &installation_id.to_string());
+            match self {
+                Self::Webp { width, height } => {
+                    params.append_pair("width", &width.to_string());
+                    params.append_pair("height", &height.to_string());
+                    "image/webp"
+                }
+                Self::File { file_name } => {
+                    params.append_pair("fileName", file_name);
+                    "application/octet-stream"
+                }
+            }
+        };
+        Ok((url, mime_type))
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct CachedRealtimeSession {
@@ -433,36 +469,23 @@ impl CloudflareRealtimeClient {
         Ok(payload.message)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn upload_chat_attachment(
+    pub(super) async fn upload_chat_attachment(
         &self,
         hub_url: &str,
         auth: &AuthService,
         workspace_id: &str,
         installation_id: u64,
         bytes: Vec<u8>,
-        width: u32,
-        height: u32,
+        kind: ChatAttachmentUpload<'_>,
     ) -> Result<ChatAttachmentRecord, AppError> {
         let session = self.ensure_session(hub_url, auth).await?;
-        let mut parsed = url::Url::parse(&format!(
-            "{}/api/workspaces/{}/chat/attachments",
-            hub_url.trim_end_matches('/'),
-            urlencoding_component(workspace_id)
-        ))
-        .map_err(|_| realtime_unavailable_error("잘못된 실시간 허브 URL입니다."))?;
-        {
-            let mut qp = parsed.query_pairs_mut();
-            qp.append_pair("installationId", &installation_id.to_string());
-            qp.append_pair("width", &width.to_string());
-            qp.append_pair("height", &height.to_string());
-        }
+        let (url, mime_type) = kind.url_and_mime_type(hub_url, workspace_id, installation_id)?;
 
         let send_req = |token: &str, body_bytes: Vec<u8>| {
             self.http
-                .post(parsed.as_str())
+                .post(url.as_str())
                 .bearer_auth(token)
-                .header(reqwest::header::CONTENT_TYPE, "image/webp")
+                .header(reqwest::header::CONTENT_TYPE, mime_type)
                 .body(body_bytes)
                 .send()
         };
@@ -501,20 +524,98 @@ impl CloudflareRealtimeClient {
             let mut qp = parsed.query_pairs_mut();
             qp.append_pair("installationId", &installation_id.to_string());
         }
-        let res = self
+        let mut res = self
             .send_authed_get(parsed.as_str(), &session.session_token, hub_url, auth)
             .await?;
         if !res.status().is_success() {
             return Err(realtime_unavailable_error(format!(
-                "채팅 이미지를 불러오지 못했습니다 (HTTP {}).",
+                "채팅 첨부파일을 불러오지 못했습니다 (HTTP {}).",
                 res.status().as_u16()
             )));
         }
-        let bytes = res
-            .bytes()
+        let too_large =
+            || realtime_unavailable_error("채팅 첨부파일이 최대 크기(10 MiB)를 초과했습니다.");
+        if res
+            .content_length()
+            .is_some_and(|len| len > MAX_CHAT_FILE_BYTES as u64)
+        {
+            return Err(too_large());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = res
+            .chunk()
             .await
-            .map_err(|e| realtime_network_error(&e.to_string()))?;
-        Ok(bytes.to_vec())
+            .map_err(|e| realtime_network_error(&e.to_string()))?
+        {
+            if chunk.len() > MAX_CHAT_FILE_BYTES - bytes.len() {
+                return Err(too_large());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
+    pub async fn list_chat_reactions(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        installation_id: u64,
+        message_ids: &[String],
+    ) -> Result<ChatReactionsByMessage, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let mut url = url::Url::parse(&chat_endpoint(hub_url, workspace_id, "reactions"))
+            .map_err(|_| realtime_unavailable_error("잘못된 실시간 허브 URL입니다."))?;
+        url.query_pairs_mut()
+            .append_pair("installationId", &installation_id.to_string())
+            .append_pair("messageIds", &message_ids.join(","));
+        let res = self
+            .send_authed_get(url.as_str(), &session.session_token, hub_url, auth)
+            .await?;
+        let payload: ChatReactionsResponse = parse_json_response(res).await?;
+        Ok(payload.reactions_by_message)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn set_chat_reaction(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        installation_id: u64,
+        message_id: &str,
+        emoji: &str,
+        active: bool,
+    ) -> Result<Vec<ChatReactionRecord>, AppError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SetReaction<'a> {
+            installation_id: u64,
+            message_id: &'a str,
+            emoji: &'a str,
+            active: bool,
+        }
+
+        let session = self.ensure_session(hub_url, auth).await?;
+        let url = chat_endpoint(hub_url, workspace_id, "reactions");
+        let body = SetReaction {
+            installation_id,
+            message_id,
+            emoji,
+            active,
+        };
+        let res = self
+            .send_authed_json(
+                reqwest::Method::POST,
+                &url,
+                &session.session_token,
+                hub_url,
+                auth,
+                Some(&body),
+            )
+            .await?;
+        let payload: ChatReactionUpdateResponse = parse_json_response(res).await?;
+        Ok(payload.reactions)
     }
 
     pub async fn mark_chat_read(
@@ -672,6 +773,14 @@ fn urlencoding_component(raw: &str) -> String {
     url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
 }
 
+fn chat_endpoint(hub_url: &str, workspace_id: &str, endpoint: &str) -> String {
+    format!(
+        "{}/api/workspaces/{}/chat/{endpoint}",
+        hub_url.trim_end_matches('/'),
+        urlencoding_component(workspace_id)
+    )
+}
+
 fn compute_session_ttl(expires_at_iso: &str) -> Duration {
     if let Ok(parsed) = time::OffsetDateTime::parse(
         expires_at_iso,
@@ -741,6 +850,36 @@ fn realtime_unavailable_error(message: impl Into<String>) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uploads_files_without_image_dimensions_and_encodes_the_filename() {
+        let (url, mime_type) = ChatAttachmentUpload::File {
+            file_name: "회의록 + Q&A.pdf",
+        }
+        .url_and_mime_type("https://hub.example/", "workspace-1", 42)
+        .unwrap();
+        assert_eq!(mime_type, "application/octet-stream");
+        assert_eq!(url.path(), "/api/workspaces/workspace-1/chat/attachments");
+        assert_eq!(
+            url.query_pairs().into_owned().collect::<Vec<_>>(),
+            vec![
+                ("installationId".into(), "42".into()),
+                ("fileName".into(), "회의록 + Q&A.pdf".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn webp_upload_retains_the_existing_request_format() {
+        let (url, mime_type) = ChatAttachmentUpload::Webp {
+            width: 64,
+            height: 48,
+        }
+        .url_and_mime_type("https://hub.example", "workspace-1", 42)
+        .unwrap();
+        assert_eq!(mime_type, "image/webp");
+        assert_eq!(url.query(), Some("installationId=42&width=64&height=48"));
+    }
 
     #[test]
     fn converts_http_and_https_to_ws_and_wss() {

@@ -8,6 +8,8 @@ import type {
   ChatMessageDeletedEvent,
   ChatMessageRecord,
   ChatParticipantRecord,
+  ChatReaction,
+  ChatReactionsByMessage,
   ChatSyncResult,
   ChatTypingEvent,
   PrNotificationEvent,
@@ -28,6 +30,7 @@ export class FakeRealtimeHubGateway implements RealtimeHubGateway {
   notifications: PrNotificationEvent[] = [];
   chatByWorkspace = new Map<string, ChatMessageRecord[]>();
   cachedChatByWorkspace = new Map<string, ChatMessageRecord[]>();
+  chatReactionsByWorkspace = new Map<string, ChatReactionsByMessage>();
   mediaByAttachmentId = new Map<string, string>();
   onlineUsers: PresenceUser[] = [];
   participantsByWorkspace = new Map<string, ChatParticipantRecord[]>();
@@ -329,6 +332,79 @@ export class FakeRealtimeHubGateway implements RealtimeHubGateway {
       this.mediaByAttachmentId.get(attachmentId) ??
       "data:image/webp;base64,UklGRhIAAABXRUJQVlA4TAYAAAAvAAAAAAfQ//73v/+BiOh/AAA="
     );
+  }
+
+  async uploadChatFile(
+    workspaceId: string,
+    fileName: string,
+    dataBase64: string,
+  ): Promise<ChatAttachmentRecord> {
+    this.calls.push({ method: "uploadChatFile", args: { workspaceId, fileName } });
+    return {
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      fileName,
+      mimeType: "application/octet-stream",
+      width: 0,
+      height: 0,
+      sizeBytes: Math.floor((dataBase64.replace(/=+$/, "").length * 3) / 4),
+    };
+  }
+
+  async saveChatFile(
+    workspaceId: string,
+    attachmentId: string,
+    fileName: string,
+  ): Promise<boolean> {
+    this.calls.push({
+      method: "saveChatFile",
+      args: { workspaceId, attachmentId, fileName },
+    });
+    return true;
+  }
+
+  async listChatReactions(
+    workspaceId: string,
+    messageIds: string[],
+  ): Promise<ChatReactionsByMessage> {
+    this.calls.push({
+      method: "listChatReactions",
+      args: { workspaceId, messageIds },
+    });
+    const workspace = this.chatReactionsByWorkspace.get(workspaceId) ?? {};
+    return Object.fromEntries(
+      messageIds
+        .filter((id) => Object.hasOwn(workspace, id) && workspace[id].length > 0)
+        .map((id) => [id, workspace[id].map((reaction) => ({ ...reaction }))]),
+    );
+  }
+
+  async setChatReaction(
+    workspaceId: string,
+    messageId: string,
+    emoji: string,
+    active: boolean,
+  ): Promise<ChatReaction[]> {
+    this.calls.push({
+      method: "setChatReaction",
+      args: { workspaceId, messageId, emoji, active },
+    });
+    const workspace = this.chatReactionsByWorkspace.get(workspaceId) ?? {};
+    const current = Object.hasOwn(workspace, messageId) ? workspace[messageId] : [];
+    const index = current.findIndex((reaction) => reaction.emoji === emoji);
+    const existing = current[index];
+    const next = [...current];
+    if (active !== (existing?.reactedByMe ?? false)) {
+      const count = (existing?.count ?? 0) + (active ? 1 : -1);
+      if (count === 0) {
+        next.splice(index, 1);
+      } else if (index === -1) {
+        next.push({ emoji, count, reactedByMe: active });
+      } else {
+        next[index] = { emoji, count, reactedByMe: active };
+      }
+      this.chatReactionsByWorkspace.set(workspaceId, { ...workspace, [messageId]: next });
+    }
+    return next.map((reaction) => ({ ...reaction }));
   }
 
   async editChatMessage(

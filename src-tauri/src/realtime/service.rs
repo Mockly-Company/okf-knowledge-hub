@@ -18,12 +18,14 @@ use crate::github::GithubService;
 use crate::settings::service::LocalSettingsService;
 
 use super::cache::ChatLocalCache;
-use super::client::{build_ws_request, CloudflareRealtimeClient};
+use super::client::{
+    build_ws_request, ChatAttachmentUpload, CloudflareRealtimeClient, MAX_CHAT_FILE_BYTES,
+};
 use super::model::{
     ChatAttachmentRecord, ChatHistoryPage, ChatMessageDeletedEvent, ChatMessageRecord,
-    ChatParticipantRecord, ChatSyncResult, ChatTypingEvent, PrNotificationEvent, PresenceUser,
-    PublishSharedWorkspaceInput, RealtimeConnectionState, RealtimeServerFrame, RealtimeStatus,
-    SharedWorkspaceRecord,
+    ChatParticipantRecord, ChatReactionRecord, ChatReactionsByMessage, ChatSyncResult,
+    ChatTypingEvent, PrNotificationEvent, PresenceUser, PublishSharedWorkspaceInput,
+    RealtimeConnectionState, RealtimeServerFrame, RealtimeStatus, SharedWorkspaceRecord,
 };
 use base64::Engine as _;
 
@@ -538,8 +540,7 @@ impl RealtimeHubService {
                 workspace_id,
                 installation_id,
                 bytes.clone(),
-                width,
-                height,
+                ChatAttachmentUpload::Webp { width, height },
             )
             .await?;
         let _ = self
@@ -547,6 +548,97 @@ impl RealtimeHubService {
             .save_media(workspace_id, &record.id, &bytes)
             .await;
         Ok(record)
+    }
+
+    pub async fn upload_chat_file(
+        &self,
+        workspace_id: &str,
+        file_name: &str,
+        data_base64: &str,
+    ) -> Result<ChatAttachmentRecord, AppError> {
+        let file_name = valid_chat_file_name(file_name).ok_or_else(|| {
+            AppError::new(
+                ErrorCode::WorkspaceInvalid,
+                "올바르지 않은 첨부파일 이름입니다.",
+            )
+        })?;
+        let bytes = decode_chat_file(data_base64)?;
+        let (hub_url, auth) = self.require_configured_and_authed()?;
+        let installation_id = self
+            .resolve_installation_for_workspace(&hub_url, &auth, workspace_id)
+            .await?;
+        self.client
+            .upload_chat_attachment(
+                &hub_url,
+                &auth,
+                workspace_id,
+                installation_id,
+                bytes,
+                ChatAttachmentUpload::File { file_name },
+            )
+            .await
+    }
+
+    pub async fn download_chat_file(
+        &self,
+        workspace_id: &str,
+        attachment_id: &str,
+    ) -> Result<Vec<u8>, AppError> {
+        let (hub_url, auth) = self.require_configured_and_authed()?;
+        let installation_id = self
+            .resolve_installation_for_workspace(&hub_url, &auth, workspace_id)
+            .await?;
+        self.client
+            .download_chat_attachment(
+                &hub_url,
+                &auth,
+                workspace_id,
+                installation_id,
+                attachment_id,
+            )
+            .await
+    }
+
+    pub async fn list_chat_reactions(
+        &self,
+        workspace_id: &str,
+        message_ids: &[String],
+    ) -> Result<ChatReactionsByMessage, AppError> {
+        if message_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let (hub_url, auth) = self.require_configured_and_authed()?;
+        let installation_id = self
+            .resolve_installation_for_workspace(&hub_url, &auth, workspace_id)
+            .await?;
+        self.client
+            .list_chat_reactions(&hub_url, &auth, workspace_id, installation_id, message_ids)
+            .await
+    }
+
+    pub async fn set_chat_reaction(
+        &self,
+        workspace_id: &str,
+        message_id: &str,
+        emoji: &str,
+        active: bool,
+    ) -> Result<Vec<ChatReactionRecord>, AppError> {
+        let (hub_url, auth) = self.require_configured_and_authed()?;
+        let installation_id = self
+            .resolve_installation_for_workspace(&hub_url, &auth, workspace_id)
+            .await?;
+        self.client
+            .set_chat_reaction(
+                &hub_url,
+                &auth,
+                workspace_id,
+                installation_id,
+                message_id,
+                emoji,
+                active,
+            )
+            .await
     }
 
     pub async fn get_chat_image_data_url(
@@ -859,6 +951,42 @@ fn is_webp_magic_bytes(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
 }
 
+pub(crate) fn valid_chat_file_name(name: &str) -> Option<&str> {
+    if name.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '/' | '\\' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) {
+        return None;
+    }
+    let name = name.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let valid = !matches!(name, "" | "." | "..") && name.len() <= 180;
+    valid.then_some(name)
+}
+
+fn decode_chat_file(input: &str) -> Result<Vec<u8>, AppError> {
+    let too_large_or_empty = || {
+        AppError::new(
+            ErrorCode::WorkspaceInvalid,
+            "내용이 있고 10 MiB 이하인 파일만 첨부할 수 있습니다.",
+        )
+    };
+    if input.is_empty() || input.len() > MAX_CHAT_FILE_BYTES.div_ceil(3) * 4 {
+        return Err(too_large_or_empty());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(input)
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::WorkspaceInvalid,
+                "올바르지 않은 파일 인코딩 형식입니다.",
+            )
+        })?;
+    if bytes.is_empty() || bytes.len() > MAX_CHAT_FILE_BYTES {
+        return Err(too_large_or_empty());
+    }
+    Ok(bytes)
+}
+
 fn should_notify_mention(current_user_login: Option<&str>, message: &ChatMessageRecord) -> bool {
     let Some(login) = current_user_login.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
@@ -1051,6 +1179,44 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    #[test]
+    fn chat_file_name_must_be_a_short_non_deceptive_basename() {
+        assert_eq!(
+            valid_chat_file_name(" 회의록 + Q&A.pdf "),
+            Some("회의록 + Q&A.pdf")
+        );
+        assert_eq!(valid_chat_file_name("\u{feff}ca.txt"), Some("ca.txt"));
+        for name in [
+            "",
+            ".",
+            "..",
+            "/tmp/report.pdf",
+            "..\\report.pdf",
+            "a\u{202e}.pdf",
+            "x\0.pdf",
+            "report.pdf\t",
+        ] {
+            assert_eq!(valid_chat_file_name(name), None, "accepted {name:?}");
+        }
+        assert!(valid_chat_file_name(&"가".repeat(60)).is_some());
+        assert!(valid_chat_file_name(&"가".repeat(61)).is_none());
+    }
+
+    #[test]
+    fn chat_file_decoder_enforces_decoded_not_encoded_size() {
+        let engine = base64::engine::general_purpose::STANDARD;
+        let allowance = 10 * 1024 * 1024;
+        assert_eq!(
+            decode_chat_file(&engine.encode(vec![0; allowance]))
+                .unwrap()
+                .len(),
+            allowance
+        );
+        assert!(decode_chat_file(&engine.encode(vec![0; allowance + 1])).is_err());
+        assert!(decode_chat_file("").is_err());
+        assert!(decode_chat_file("not base64").is_err());
+    }
 
     #[derive(Default)]
     struct MemoryStore {

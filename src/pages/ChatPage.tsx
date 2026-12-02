@@ -1,25 +1,33 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
+  Copy,
+  Download,
   ExternalLink,
-  ImagePlus,
+  FileText,
+  Image as ImageIcon,
+  Maximize2,
+  Paperclip,
   Pencil,
   Send,
+  Smile,
   Trash2,
-  Users,
   X,
 } from "lucide-react";
 import { PageHeader } from "@/components/patterns/PageHeader";
-import { StatusBadge } from "@/components/patterns/StatusBadge";
 import { Button, IconButton } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tooltip } from "@/components/ui/tooltip";
 import {
   StatusFeedback,
   StatusFeedbackDescription,
@@ -29,12 +37,15 @@ import { useOptionalActiveProject } from "@/features/active-project/ActiveProjec
 import type { ProjectBoardGateway } from "@/features/project-board/ProjectBoardGateway";
 import {
   compressImageToWebp,
+  ALLOWED_IMAGE_MIME_TYPES,
   type CompressedWebpImage,
 } from "@/features/realtime/imageCompression";
+import { ChatEmojiPicker, ChatMessageReactions } from "@/features/realtime/ChatEmoji";
 import type {
   ChatAttachmentRecord,
   ChatHistoryPage,
   ChatMessageRecord,
+  ChatReactionsByMessage,
 } from "@/features/realtime/model";
 import type { RealtimeHubGateway } from "@/features/realtime/RealtimeHubGateway";
 import {
@@ -46,6 +57,7 @@ import { realtimeKeys } from "@/features/realtime/queryKeys";
 import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider";
 import { resolveWorkspaceDisplayTitle } from "@/features/realtime/workspaceAlias";
 import { useOptionalWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
+import { copyChatImage } from "@/infrastructure/realtime/copyChatImage";
 
 export interface ChatPageProps {
   workspaceIdOverride?: string | null;
@@ -63,6 +75,62 @@ interface MergedMemberItem {
   roleLabel?: string;
 }
 
+type DraftAttachment = { localId: string } & (
+  | { kind: "image"; image: CompressedWebpImage; fileName: string }
+  | { kind: "file"; file: File }
+);
+type MentionRange = { start: number; end: number };
+const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_CHAT_ATTACHMENTS = 10;
+
+function moveMentionRanges(previous: string, next: string, ranges: MentionRange[]): MentionRange[] {
+  let start = 0;
+  while (start < previous.length && start < next.length && previous[start] === next[start]) start++;
+  let tail = 0;
+  while (tail < previous.length - start && tail < next.length - start && previous[previous.length - tail - 1] === next[next.length - tail - 1]) tail++;
+  const oldEnd = previous.length - tail;
+  const shift = next.length - previous.length;
+  return ranges.flatMap((mark) => {
+    if (mark.end <= start) return [mark];
+    if (mark.start >= oldEnd) return [{ start: mark.start + shift, end: mark.end + shift }];
+    return [];
+  });
+}
+
+function DraftMentionText({ text, ranges }: { text: string; ranges: MentionRange[] }) {
+  let cursor = 0;
+  return (
+    <>
+      {ranges.map(({ start, end }) => {
+        const plain = text.slice(cursor, start);
+        cursor = end;
+        return <span key={start}>{plain}<span className="chat-composer__mention">{text.slice(start, end)}</span></span>;
+      })}
+      {text.slice(cursor)}
+      {text.endsWith("\n") ? "\u200b" : null}
+    </>
+  );
+}
+
+function fileBytesBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = typeof reader.result === "string" ? reader.result.split(",", 2)[1] : undefined;
+      if (data) resolve(data);
+      else reject(new Error("첨부 파일을 읽지 못했어요."));
+    };
+    reader.onerror = () => reject(new Error("첨부 파일을 읽지 못했어요."));
+    reader.onabort = () => reject(new Error("첨부 파일 읽기가 취소됐어요."));
+    reader.readAsDataURL(file);
+  });
+}
+
+function formatFileSize(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1 ? `${Number(mb.toFixed(1))} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 function formatMessageTime(iso: string): string {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) {
@@ -72,6 +140,87 @@ function formatMessageTime(iso: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+const messageDateFormatter = new Intl.DateTimeFormat("ko-KR", {
+  year: "numeric",
+  month: "long",
+  day: "numeric",
+});
+
+function formatMessageDate(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? "" : messageDateFormatter.format(date);
+}
+
+function ChatAvatar({ login, src }: { login: string; src: string }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+
+  return (
+    <span
+      aria-hidden="true"
+      className="chat-avatar grid shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--color-primary-soft)] text-xs font-semibold text-[var(--color-primary-text)]"
+    >
+      {src && src !== failedUrl ? (
+        <img
+          alt=""
+          src={src}
+          className="size-full object-cover"
+          onError={() => setFailedUrl(src)}
+        />
+      ) : (
+        (Array.from(login.trim())[0]?.toLocaleUpperCase() ?? "?")
+      )}
+    </span>
+  );
+}
+
+function ChatMemberGroup({
+  label,
+  members,
+  presence,
+  onMention,
+}: {
+  label: string;
+  members: MergedMemberItem[];
+  presence: "online" | "offline" | "unknown";
+  onMention: (login: string) => void;
+}) {
+  return (
+    <div role="group" aria-label={label}>
+      <h2 className="m-0 mb-[var(--space-1)] text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-muted)]">
+        {label}
+      </h2>
+      <ul className="m-0 grid list-none gap-[var(--space-1)] p-0">
+        {members.map((member) => (
+          <li key={member.login} className="min-w-0">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => onMention(member.login)}
+              title={`@${member.login}`}
+              className="h-auto w-full min-w-0 justify-start gap-[var(--space-1)] px-[var(--space-1)] py-[var(--space-1)] text-left text-[length:var(--font-meta-size)] sm:gap-[var(--space-2)] sm:px-[var(--space-2)]"
+            >
+              <span className="relative shrink-0">
+                <ChatAvatar login={member.login} src={member.avatarUrl} />
+                <span
+                  aria-hidden="true"
+                  className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-[var(--color-surface)] ${
+                    presence === "online"
+                      ? "bg-[var(--color-success)]"
+                      : presence === "offline"
+                        ? "bg-[var(--color-text-muted)]"
+                        : "bg-[var(--color-surface)] ring-1 ring-[var(--color-border-strong)]"
+                  }`}
+                />
+              </span>
+              <span className="min-w-0 truncate">{`@${member.login}`}</span>
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function mergeChatMessages(
@@ -139,6 +288,9 @@ export function ChatPage({
     realtime?.status.state === "connected";
 
   const [draft, setDraft] = useState("");
+  const [draftMentions, setDraftMentions] = useState<MentionRange[]>([]);
+  const [composing, setComposing] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [cursorIndex, setCursorIndex] = useState(0);
   const [mentionHighlightIdx, setMentionHighlightIdx] = useState(0);
   const [dismissedMentionAt, setDismissedMentionAt] = useState<number | null>(
@@ -147,41 +299,75 @@ export function ChatPage({
   const [sendError, setSendError] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderExhausted, setOlderExhausted] = useState(false);
-  const [membersOpen, setMembersOpen] = useState(!standalone);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState("");
-  const [pendingImages, setPendingImages] = useState<
-    Array<CompressedWebpImage & { localId: string }>
-  >([]);
-  const [compressingImages, setCompressingImages] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<DraftAttachment[]>([]);
+  const [attachmentProgress, setAttachmentProgress] = useState<{ total: number; completed: number } | null>(null);
+  const [stagingAttachments, setStagingAttachments] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const lightboxImageRef = useRef<HTMLImageElement>(null);
+  const copyImage = useMutation({ mutationFn: copyChatImage });
+  const { isPending: copyingImage, mutate: mutateImageCopy } = copyImage;
+  const copyLightboxImage = useCallback(() => {
+    if (lightboxImageRef.current && !copyingImage) mutateImageCopy(lightboxImageRef.current);
+  }, [copyingImage, mutateImageCopy]);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const listBottomRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerMirrorRef = useRef<HTMLDivElement>(null);
+  const emojiTriggerRef = useRef<HTMLButtonElement>(null);
+  const closeComposerEmoji = useRef(() => setEmojiOpen(false)).current;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const attachmentRowRef = useRef<HTMLDivElement>(null);
+  const attachmentLimitAnimation = useRef<Animation | null>(null);
+  const stageTokenRef = useRef<symbol | null>(null);
+  const attachmentSequence = useRef(0);
+  const uploadedDraftAttachments = useRef(new Map<string, ChatAttachmentRecord>());
   const lightboxCloseRef = useRef<HTMLButtonElement | null>(null);
   const lastFocusedBeforeLightboxRef = useRef<HTMLElement | null>(null);
   const lastTypingSentAtRef = useRef<number>(0);
   const typingStopTimerRef = useRef<number | null>(null);
+  const chatScope = JSON.stringify([workspaceId, currentUserId]);
+  const scopeRef = useRef(chatScope);
+  scopeRef.current = chatScope;
+  const setActiveChatWorkspace = realtime?.setActiveChatWorkspaceId;
 
   useEffect(() => {
-    if (!realtime || !workspaceId) {
+    if (!setActiveChatWorkspace || !workspaceId) {
       return;
     }
-    realtime.setActiveChatWorkspaceId(workspaceId);
+    setActiveChatWorkspace(workspaceId);
+    return () => setActiveChatWorkspace(null);
+  }, [setActiveChatWorkspace, workspaceId]);
+
+  useEffect(() => {
     setOlderExhausted(false);
     setEditingId(null);
-    setPendingImages([]);
+    setPendingDeleteId(null);
+    setDraft("");
+    setDraftMentions([]);
+    setCursorIndex(0);
+    setDismissedMentionAt(null);
+    setSendError(null);
+    setEmojiOpen(false);
+    setComposing(false);
+    attachmentLimitAnimation.current?.cancel();
+    attachmentLimitAnimation.current = null;
+    stageTokenRef.current = null;
+    setStagingAttachments(false);
+    setPendingAttachments([]);
+    setAttachmentProgress(null);
+    uploadedDraftAttachments.current.clear();
     setLightboxUrl(null);
     return () => {
-      realtime.setActiveChatWorkspaceId(null);
       if (typingStopTimerRef.current !== null) {
         window.clearTimeout(typingStopTimerRef.current);
         typingStopTimerRef.current = null;
       }
     };
-  }, [realtime, workspaceId]);
+  }, [chatScope]);
 
   // 로컬 디스크 캐시를 즉시(0ms) 불러와 React Query 캐시에 선반영
   useEffect(() => {
@@ -269,6 +455,40 @@ export function ChatPage({
   const nextBefore = !olderExhausted ? (chatQuery.data?.nextBefore ?? null) : null;
   const lastMessageId = messages.at(-1)?.id;
   const lastMessageAt = messages.at(-1)?.createdAt;
+  const messageIds = useMemo(() => messages.filter((item) => !item.deletedAt).map((item) => item.id), [messages]);
+  const reactionKey = ["realtime", "chat-reactions", workspaceId, currentUserId, messageIds] as const;
+  const reactionsQuery = useQuery({
+    queryKey: reactionKey,
+    queryFn: async (): Promise<ChatReactionsByMessage> => {
+      if (!realtime || !workspaceId) return {};
+      const batches: ChatReactionsByMessage[] = [];
+      for (let i = 0; i < messageIds.length; i += 40) {
+        batches.push(await realtime.gateway.listChatReactions(workspaceId, messageIds.slice(i, i + 40)));
+      }
+      const result: ChatReactionsByMessage = Object.assign({}, ...batches);
+      return Object.fromEntries(messageIds.map((id) => [id, Object.hasOwn(result, id) ? result[id] : []]));
+    },
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[2] === workspaceId && previousQuery?.queryKey[3] === currentUserId ? previous : undefined,
+    enabled: isRealtimeReady && messageIds.length > 0,
+    refetchInterval: 4_000,
+    retry: false,
+  });
+
+  async function setChatReaction(messageId: string, emoji: string, active: boolean) {
+    if (!isRealtimeReady || !realtime || !workspaceId) return;
+    const prefix = reactionKey.slice(0, 4);
+    await queryClient.cancelQueries({ queryKey: prefix });
+    if (scopeRef.current !== chatScope) return;
+    const reactions = await realtime.gateway.setChatReaction(workspaceId, messageId, emoji, active);
+    // Cancel snapshots read before the mutation settled so they cannot overwrite its result.
+    await queryClient.cancelQueries({ queryKey: prefix });
+    queryClient.setQueriesData<ChatReactionsByMessage>({
+      queryKey: prefix,
+      predicate: (query) => Array.isArray(query.queryKey[4]) && query.queryKey[4].includes(messageId),
+    }, (old) => ({ ...old, [messageId]: reactions }));
+    void queryClient.invalidateQueries({ queryKey: prefix });
+  }
 
   // 통합 팀 멤버 리스트 (DO 온라인 + D1 채팅 참여자 + GitHub 팀 멤버)
   const mergedMembers = useMemo<MergedMemberItem[]>(() => {
@@ -395,33 +615,51 @@ export function ChatPage({
   const sendMutation = useMutation({
     mutationFn: async ({
       body,
-      images,
+      attachments,
+      scope,
     }: {
       body: string;
-      images: Array<CompressedWebpImage & { localId: string }>;
+      attachments: DraftAttachment[];
+      scope: string;
     }) => {
       if (!realtime || !workspaceId) {
         throw new Error("활성 워크스페이스를 찾을 수 없습니다.");
       }
       const uploadedAttachments: ChatAttachmentRecord[] = [];
-      for (const img of images) {
-        const record = await realtime.gateway.uploadChatImage(
-          workspaceId,
-          img.bytesBase64,
-          img.width,
-          img.height,
-        );
+      const requireCurrentScope = () => {
+        if (scopeRef.current !== scope) throw new Error("워크스페이스가 바뀌었어요.");
+      };
+      for (const item of attachments) {
+        requireCurrentScope();
+        let record = uploadedDraftAttachments.current.get(item.localId);
+        if (!record && item.kind === "image") {
+          const image = item.image;
+          record = await realtime.gateway.uploadChatImage(workspaceId, image.bytesBase64, image.width, image.height);
+        } else if (!record && item.kind === "file") {
+          const bytes = await fileBytesBase64(item.file);
+          requireCurrentScope();
+          record = await realtime.gateway.uploadChatFile(workspaceId, item.file.name.trim(), bytes);
+        }
+        requireCurrentScope();
+        if (!record) throw new Error("첨부 파일을 올리지 못했어요.");
+        uploadedDraftAttachments.current.set(item.localId, record);
         uploadedAttachments.push(record);
+        setAttachmentProgress({ total: attachments.length, completed: uploadedAttachments.length });
       }
+      requireCurrentScope();
       return realtime.gateway.sendChatMessage(
         workspaceId,
         body,
         uploadedAttachments,
       );
     },
-    onSuccess: (created) => {
+    onSuccess: (created, { scope }) => {
+      if (scopeRef.current !== scope) return;
       setDraft("");
-      setPendingImages([]);
+      setDraftMentions([]);
+      setPendingAttachments([]);
+      setAttachmentProgress(null);
+      uploadedDraftAttachments.current.clear();
       setCursorIndex(0);
       setDismissedMentionAt(null);
       setSendError(null);
@@ -447,7 +685,9 @@ export function ChatPage({
         },
       );
     },
-    onError: (error) => {
+    onError: (error, { scope }) => {
+      if (scopeRef.current !== scope) return;
+      setAttachmentProgress(null);
       setSendError(
         error instanceof Error ? error.message : "메시지 전송에 실패했습니다.",
       );
@@ -606,11 +846,32 @@ export function ChatPage({
     }, 3_000);
   }
 
-  function handleDraftChange(nextValue: string, nextCursor: number) {
+  function handleDraftChange(nextValue: string, nextCursor: number, mention?: MentionRange) {
+    setDraftMentions((previous) => {
+      const ranges = moveMentionRanges(draft, nextValue, previous);
+      return mention ? [...ranges.filter((mark) => mark.end <= mention.start || mark.start >= mention.end), mention].sort((a, b) => a.start - b.start) : ranges;
+    });
     setDraft(nextValue);
     setCursorIndex(nextCursor);
     setDismissedMentionAt(null);
     emitTypingThrottled(nextValue);
+  }
+
+  function focusComposer(index: number) {
+    requestAnimationFrame(() => {
+      const el = composerRef.current;
+      el?.focus();
+      el?.setSelectionRange(index, index);
+    });
+  }
+
+  function insertComposerEmoji(emoji: string) {
+    const start = composerRef.current?.selectionStart ?? cursorIndex;
+    const end = composerRef.current?.selectionEnd ?? cursorIndex;
+    const next = draft.slice(0, start) + emoji + draft.slice(end);
+    closeComposerEmoji();
+    if (next.length <= 2_000) handleDraftChange(next, start + emoji.length);
+    focusComposer(next.length <= 2_000 ? start + emoji.length : start);
   }
 
   function applyMentionSelection(login: string) {
@@ -620,16 +881,9 @@ export function ChatPage({
       activeMention,
       login,
     );
-    setDraft(nextValue);
-    setCursorIndex(nextCursorIndex);
-    setDismissedMentionAt(null);
-    requestAnimationFrame(() => {
-      const el = composerRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(nextCursorIndex, nextCursorIndex);
-      }
-    });
+    if (nextValue.length > 2_000) return;
+    handleDraftChange(nextValue, nextCursorIndex, { start: activeMention.startIndex, end: nextCursorIndex - 1 });
+    focusComposer(nextCursorIndex);
   }
 
   function insertMentionFromMemberClick(login: string) {
@@ -637,79 +891,66 @@ export function ChatPage({
     const prefix =
       draft && !draft.endsWith(" ") && !draft.endsWith("\n") ? " " : "";
     const appended = `${draft}${prefix}@${login} `;
-    setDraft(appended);
-    setCursorIndex(appended.length);
-    requestAnimationFrame(() => {
-      const el = composerRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(appended.length, appended.length);
-      }
-    });
+    if (appended.length > 2_000) return;
+    handleDraftChange(appended, appended.length, { start: draft.length + prefix.length, end: appended.length - 1 });
+    focusComposer(appended.length);
   }
 
   async function handleAttachFiles(fileList: FileList | File[]) {
-    const allFiles = Array.from(fileList);
-    const hasSvg = allFiles.some(
-      (file) =>
-        file.type.trim().toLowerCase() === "image/svg+xml" ||
-        /\.svg$/i.test(file.name),
-    );
-    const incoming = allFiles.filter((file) => {
-      const mime = file.type.trim().toLowerCase();
-      if (mime === "image/svg+xml" || /\.svg$/i.test(file.name)) {
-        return false;
-      }
-      return (
-        mime === "image/png" ||
-        mime === "image/jpeg" ||
-        mime === "image/webp" ||
-        mime === "image/gif" ||
-        /\.(png|jpe?g|webp|gif)$/i.test(file.name)
-      );
-    });
-    if (incoming.length === 0) {
-      if (hasSvg) {
-        setSendError(
-          "보안상 SVG 이미지는 전송할 수 없습니다. PNG/JPG/WebP/GIF 이미지를 사용해 주세요.",
+    if (!isRealtimeReady || stageTokenRef.current || sendMutation.isPending) return;
+    const availableSlots = Math.max(0, MAX_CHAT_ATTACHMENTS - pendingAttachments.length);
+    if (fileList.length > availableSlots) {
+      setSendError(availableSlots > 0
+        ? `${availableSlots}개 더 첨부할 수 있어요. 파일을 줄여서 다시 선택해 주세요.`
+        : `한 메시지에 최대 ${MAX_CHAT_ATTACHMENTS}개까지 첨부할 수 있어요. 기존 첨부를 빼고 다시 선택해 주세요.`);
+      attachmentLimitAnimation.current?.cancel();
+      attachmentLimitAnimation.current = null;
+      const row = attachmentRowRef.current;
+      if (row?.animate && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+        attachmentLimitAnimation.current = row.animate(
+          [0, -4, 4, -2, 2, 0].map(offset => ({ transform: `translateX(${offset}px)` })),
+          { duration: 220, easing: "ease-out" },
         );
       }
       return;
     }
-    const availableSlots = Math.max(0, 4 - pendingImages.length);
-    if (availableSlots === 0) {
-      setSendError("이미지는 한 번에 최대 4장까지 첨부할 수 있습니다.");
-      return;
-    }
-    if (hasSvg) {
-      setSendError(
-        "보안상 SVG 이미지는 제외되었습니다. PNG/JPG/WebP/GIF 이미지만 첨부할 수 있습니다.",
-      );
-    } else if (incoming.length > availableSlots) {
-      setSendError("이미지는 한 번에 최대 4장까지 첨부할 수 있습니다.");
-    } else {
-      setSendError(null);
-    }
-
-    setCompressingImages(true);
+    const token = Symbol();
+    stageTokenRef.current = token;
+    setStagingAttachments(true);
+    setSendError(null);
+    const nextItems: DraftAttachment[] = [];
+    let warning: string | null = null;
     try {
-      const nextItems: Array<CompressedWebpImage & { localId: string }> = [];
-      for (const file of incoming.slice(0, availableSlots)) {
-        const compressed = await compressImageToWebp(file, 0.9);
-        nextItems.push({
-          ...compressed,
-          localId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        });
+      for (const file of Array.from(fileList)) {
+        if (stageTokenRef.current !== token || scopeRef.current !== chatScope) return;
+        const mime = file.type.trim().toLowerCase();
+        const name = file.name.trim();
+        const localId = String(++attachmentSequence.current);
+        if (mime === "image/svg+xml" || /\.svg$/i.test(name)) {
+          warning ??= "SVG 파일은 첨부할 수 없어요.";
+        } else if (ALLOWED_IMAGE_MIME_TYPES.has(mime)) {
+          try {
+            const image = await compressImageToWebp(file, 0.9);
+            nextItems.push({ kind: "image", localId, image, fileName: file.name });
+          } catch (error) {
+            warning ??= error instanceof Error ? error.message : "이미지를 첨부하지 못했어요.";
+          }
+        } else if (file.size === 0 || file.size > MAX_CHAT_FILE_BYTES) {
+          warning ??= "비어 있지 않은 10 MB 이하의 파일만 첨부할 수 있어요.";
+        } else if (!name || name === "." || name === ".." || new TextEncoder().encode(name).length > 180 || /[\\/\p{Cc}\p{Cf}]/u.test(name)) {
+          warning ??= "이 파일 이름은 사용할 수 없어요. 이름을 바꿔 주세요.";
+        } else {
+          nextItems.push({ kind: "file", localId, file });
+        }
       }
-      setPendingImages((prev) => [...prev, ...nextItems].slice(0, 4));
-    } catch (error) {
-      setSendError(
-        error instanceof Error
-          ? error.message
-          : "이미지를 WebP로 압축하지 못했습니다.",
-      );
+      if (stageTokenRef.current !== token || scopeRef.current !== chatScope) return;
+      setPendingAttachments((prev) => [...prev, ...nextItems]);
+      setSendError(warning);
     } finally {
-      setCompressingImages(false);
+      if (stageTokenRef.current === token) {
+        stageTokenRef.current = null;
+        setStagingAttachments(false);
+      }
     }
   }
 
@@ -737,7 +978,29 @@ export function ChatPage({
     };
   }, [lightboxUrl]);
 
+  useEffect(() => {
+    if (!lightboxUrl) return;
+    const onCopy = (event: Event) => {
+      event.preventDefault();
+      copyLightboxImage();
+    };
+    const onShortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "c") {
+        onCopy(event);
+      }
+    };
+    // WebKit may dispatch Copy through the native Edit menu, even if the
+    // previous field still has focus when the image opens.
+    window.addEventListener("copy", onCopy, true);
+    window.addEventListener("keydown", onShortcut, true);
+    return () => {
+      window.removeEventListener("copy", onCopy, true);
+      window.removeEventListener("keydown", onShortcut, true);
+    };
+  }, [copyLightboxImage, lightboxUrl]);
+
   function openLightbox(url: string) {
+    copyImage.reset();
     setLightboxUrl(url);
   }
 
@@ -755,14 +1018,17 @@ export function ChatPage({
   function submitDraft() {
     const trimmed = draft.trim();
     if (
-      (!trimmed && pendingImages.length === 0) ||
+      (!trimmed && pendingAttachments.length === 0) ||
       !isRealtimeReady ||
       sendMutation.isPending ||
-      compressingImages
+      stagingAttachments
     ) {
       return;
     }
-    sendMutation.mutate({ body: trimmed, images: pendingImages });
+    setSendError(null);
+    setAttachmentProgress(pendingAttachments.length ? { total: pendingAttachments.length, completed: 0 } : null);
+    closeComposerEmoji();
+    sendMutation.mutate({ body: trimmed, attachments: pendingAttachments, scope: chatScope });
   }
 
   const workspaceDisplayTitle = workspaceTitleOverride
@@ -789,37 +1055,26 @@ export function ChatPage({
     <section
       className={
         standalone
-          ? "flex h-screen min-h-0 flex-col bg-[var(--color-surface)] px-[var(--space-4)] pt-[var(--space-3)] pb-[var(--space-4)]"
-          : "flex h-full min-h-0 flex-col bg-[var(--color-surface)] px-[var(--page-padding-inline)] pt-[var(--page-block-start)] pb-[var(--space-6)]"
+          ? "team-chat-page flex h-screen min-h-0 flex-col bg-[var(--color-surface)] px-[var(--space-4)] pt-[var(--space-3)] pb-[var(--space-4)]"
+          : "team-chat-page flex h-full min-h-0 flex-col bg-[var(--color-surface)] px-[var(--page-padding-inline)] pt-[var(--page-block-start)] pb-[var(--space-6)]"
       }
       aria-labelledby="team-chat-title"
     >
       <PageHeader
         titleId="team-chat-title"
-        title={
-          workspaceDisplayTitle ? `${workspaceDisplayTitle} 팀 채팅` : "팀 채팅"
-        }
+        title="팀 채팅"
+        description={workspaceDisplayTitle ? `${workspaceDisplayTitle} 워크스페이스` : undefined}
         actions={
           <div className="flex flex-wrap items-center gap-[var(--space-2)]">
             {headerExtraActions}
-            {workspace && realtime && realtime.status.state !== "unconfigured" ? (
-              <Button
-                type="button"
-                variant="ghost"
-                aria-expanded={membersOpen}
-                onClick={() => setMembersOpen((prev) => !prev)}
-              >
-                <Users aria-hidden="true" strokeWidth={1.75} />
-                {`팀 멤버 (${onlineMemberList.length}/${mergedMembers.length})`}
-              </Button>
-            ) : null}
             {!standalone &&
             workspace &&
             realtime &&
             realtime.status.state !== "unconfigured" ? (
-              <Button
+              <IconButton
                 type="button"
-                variant="secondary"
+                label="새 창으로 열기"
+                tooltip
                 onClick={() =>
                   void realtime.gateway
                     .openChatWindow(
@@ -836,25 +1091,7 @@ export function ChatPage({
                 }
               >
                 <ExternalLink aria-hidden="true" strokeWidth={1.75} />
-                새 창으로 열기
-              </Button>
-            ) : null}
-            {realtime ? (
-              <StatusBadge
-                tone={
-                  realtime.status.state === "connected"
-                    ? "success"
-                    : realtime.status.state === "error"
-                      ? "error"
-                      : "neutral"
-                }
-              >
-                {realtime.status.state === "connected"
-                  ? "실시간 연결됨"
-                  : realtime.status.state === "connecting"
-                    ? "연결 중"
-                    : "연결 안 됨"}
-              </StatusBadge>
+              </IconButton>
             ) : null}
           </div>
         }
@@ -905,33 +1142,9 @@ export function ChatPage({
             </StatusFeedbackDescription>
           </StatusFeedback>
         </div>
-      ) : realtime.status.state !== "connected" && messages.length === 0 ? (
-        <div className="mt-[var(--space-6)] max-w-2xl">
-          <StatusFeedback
-            variant="content"
-            tone={realtime.status.state === "error" ? "error" : "info"}
-            action={
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => void realtime.reconnect()}
-              >
-                다시 연결
-              </Button>
-            }
-          >
-            <StatusFeedbackTitle>
-              실시간 허브에 연결하는 중입니다
-            </StatusFeedbackTitle>
-            <StatusFeedbackDescription>
-              {realtime.status.lastError ??
-                "잠시 후 다시 연결하거나 설정에서 Worker URL을 확인해 주세요."}
-            </StatusFeedbackDescription>
-          </StatusFeedback>
-        </div>
       ) : (
-        <div className="mt-[var(--space-4)] flex min-h-0 flex-1 gap-[var(--space-4)]">
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-canvas)]">
+        <div className="mt-[var(--space-3)] flex min-h-0 flex-1 gap-[var(--space-2)] border-t border-[var(--color-border)] pt-[var(--space-3)] sm:gap-[var(--space-4)]">
+          <div className="chat-conversation flex min-h-0 min-w-0 flex-1 flex-col">
             {showOfflineReadonlyNotice ? (
               <div className="flex items-center justify-between gap-[var(--space-2)] border-b border-[var(--color-border)] bg-[var(--color-surface)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
                 <span>실시간 연결이 끊겨 로컬 캐시 메시지를 표시하고 있습니다.</span>
@@ -950,7 +1163,7 @@ export function ChatPage({
               role="log"
               aria-live="polite"
               aria-label="팀 채팅 메시지 목록"
-              className="flex-1 overflow-y-auto p-[var(--space-4)]"
+              className="chat-conversation__log flex min-h-0 flex-1 flex-col overflow-y-auto"
             >
               {nextBefore ? (
                 <div className="mb-[var(--space-4)] flex justify-center">
@@ -966,7 +1179,24 @@ export function ChatPage({
                 </div>
               ) : null}
 
-              {chatQuery.isLoading && messages.length === 0 ? (
+              {!isRealtimeReady && messages.length === 0 ? (
+                <StatusFeedback
+                  variant="content"
+                  tone={realtime.status.state === "error" ? "error" : "info"}
+                  action={
+                    <Button type="button" variant="secondary" onClick={() => void realtime.reconnect()}>
+                      다시 연결
+                    </Button>
+                  }
+                >
+                  <StatusFeedbackTitle>
+                    {realtime.status.state === "connecting" ? "채팅에 연결하는 중이에요." : "채팅에 연결하지 못했어요."}
+                  </StatusFeedbackTitle>
+                  {realtime.status.lastError ? (
+                    <StatusFeedbackDescription>{realtime.status.lastError}</StatusFeedbackDescription>
+                  ) : null}
+                </StatusFeedback>
+              ) : chatQuery.isLoading && messages.length === 0 ? (
                 <p role="status" className="text-[var(--color-text-muted)]">
                   대화 내역을 불러오는 중…
                 </p>
@@ -990,161 +1220,150 @@ export function ChatPage({
                 </StatusFeedback>
               ) : messages.length === 0 ? (
                 <p className="text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-                  아직 대화가 없습니다. 팀원에게 현재 작업 현황을 남겨보세요.
+                  아직 메시지가 없어요.
                 </p>
               ) : (
-                <ul className="m-0 grid list-none gap-[var(--space-3)] p-0">
-                  {messages.map((msg) => {
+                <ul className="m-0 mt-auto grid shrink-0 list-none gap-[var(--space-3)] p-0">
+                  {messages.map((msg, index) => {
                     const isMine = currentUserId === msg.authorId;
                     const isDeleted = Boolean(msg.deletedAt);
                     const isEditing = editingId === msg.id;
+                    const date = formatMessageDate(msg.createdAt);
+                    const previous = messages[index - 1];
 
                     return (
-                      <li
-                        key={msg.id}
-                        className="group rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-[var(--space-3)]"
-                      >
-                        <div className="flex items-center justify-between gap-[var(--space-2)]">
-                          <div className="flex items-center gap-[var(--space-2)]">
-                            <strong className="text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-                              {`@${msg.authorLogin}${isMine ? " (나)" : ""}`}
-                            </strong>
+                      <li key={msg.id} className="min-w-0">
+                        {date && (!previous || date !== formatMessageDate(previous.createdAt)) ? (
+                          <div className="mb-[var(--space-3)] flex items-center gap-[var(--space-2)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)] before:h-px before:flex-1 before:bg-[var(--color-border)] after:h-px after:flex-1 after:bg-[var(--color-border)]">
+                            {date}
                           </div>
-                          <div className="flex items-center gap-[var(--space-2)]">
-                            {isMine && !isDeleted && !isEditing && isRealtimeReady ? (
-                              <div className="flex items-center gap-[var(--space-1)]">
-                                <IconButton
-                                  type="button"
-                                  label="메시지 수정"
-                                  onClick={() => {
-                                    setEditingId(msg.id);
-                                    setEditingBody(msg.body);
-                                  }}
-                                >
-                                  <Pencil
-                                    aria-hidden="true"
-                                    className="size-3.5"
-                                    strokeWidth={1.75}
-                                  />
-                                </IconButton>
-                                <IconButton
-                                  type="button"
-                                  label="메시지 삭제"
-                                  disabled={deleteMutation.isPending}
-                                  onClick={() => deleteMutation.mutate(msg.id)}
-                                >
-                                  <Trash2
-                                    aria-hidden="true"
-                                    className="size-3.5"
-                                    strokeWidth={1.75}
-                                  />
-                                </IconButton>
+                        ) : null}
+                        <div className="chat-message flex items-start">
+                          <ChatAvatar login={msg.authorLogin} src={msg.authorAvatarUrl} />
+                          <div className="chat-message__body min-w-0 flex-1">
+                            <div className="chat-message__header flex flex-wrap items-center gap-x-[var(--space-2)]">
+                              <div className="flex flex-wrap items-baseline gap-x-[var(--space-1)]">
+                                <strong className="break-all text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
+                                  {`@${msg.authorLogin}`}
+                                </strong>
+                                {isMine && <span className="text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">(나)</span>}
                               </div>
-                            ) : null}
-                            <span className="text-[length:var(--font-meta-size)] text-[var(--color-text-muted)] tabular-nums">
-                              {formatMessageTime(msg.createdAt)}
-                              {msg.editedAt && !isDeleted ? " · (수정됨)" : ""}
-                            </span>
+                              <span className="text-[length:var(--font-meta-size)] text-[var(--color-text-muted)] tabular-nums">
+                                {formatMessageTime(msg.createdAt)}
+                                {msg.editedAt && !isDeleted ? " · (수정됨)" : ""}
+                              </span>
+                            </div>
+
+                            {isDeleted ? (
+                              <p className="m-0 mt-[var(--space-1)] italic text-[var(--color-text-muted)]">
+                                삭제된 메시지입니다.
+                              </p>
+                            ) : isEditing ? (
+                              <div className="mt-[var(--space-2)] grid gap-[var(--space-2)]">
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  aria-label="메시지 수정 입력"
+                                  value={editingBody}
+                                  maxLength={2000}
+                                  onChange={(e) => setEditingBody(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Escape") {
+                                      setEditingId(null);
+                                      setEditingBody("");
+                                    } else if (
+                                      e.key === "Enter" &&
+                                      !e.nativeEvent.isComposing &&
+                                      editingBody.trim()
+                                    ) {
+                                      e.preventDefault();
+                                      editMutation.mutate({
+                                        messageId: msg.id,
+                                        body: editingBody.trim(),
+                                      });
+                                    }
+                                  }}
+                                  className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-canvas)] px-[var(--space-2)] py-[var(--space-1)] text-[var(--color-text-default)]"
+                                />
+                                <div className="flex items-center gap-[var(--space-2)]">
+                                  <Button
+                                    type="button"
+                                    variant="primary"
+                                    disabled={
+                                      !editingBody.trim() || editMutation.isPending
+                                    }
+                                    loading={editMutation.isPending}
+                                    onClick={() =>
+                                      editMutation.mutate({
+                                        messageId: msg.id,
+                                        body: editingBody.trim(),
+                                      })
+                                    }
+                                  >
+                                    <Check aria-hidden="true" strokeWidth={1.75} />
+                                    저장
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    onClick={() => {
+                                      setEditingId(null);
+                                      setEditingBody("");
+                                    }}
+                                  >
+                                    <X aria-hidden="true" strokeWidth={1.75} />
+                                    취소
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <>
+                                {msg.body ? (
+                                  <p className="m-0 mt-[var(--space-1)] whitespace-pre-wrap break-words text-[var(--color-text-default)]">
+                                    {tokenizeMentions(msg.body).map(
+                                      (segment, idx) =>
+                                        segment.type === "mention" ? (
+                                          <span
+                                            key={`${msg.id}-seg-${idx}`}
+                                            className="chat-mention"
+                                          >
+                                            {segment.text}
+                                          </span>
+                                        ) : (
+                                          <span key={`${msg.id}-seg-${idx}`}>
+                                            {segment.text}
+                                          </span>
+                                        ),
+                                    )}
+                                  </p>
+                                ) : null}
+                                {msg.attachments && msg.attachments.length > 0 && workspaceId && realtime && (
+                                  <ChatSentAttachments attachments={msg.attachments} workspaceId={workspaceId}
+                                    gateway={realtime.gateway} enabled={isRealtimeReady} onPreview={openLightbox} />
+                                )}
+                              </>
+                            )}
+                            {!isDeleted && !isEditing && (
+                              <ChatMessageReactions
+                                enabled={isRealtimeReady && Object.hasOwn(reactionsQuery.data ?? {}, msg.id)}
+                                reactions={Object.hasOwn(reactionsQuery.data ?? {}, msg.id) ? reactionsQuery.data![msg.id] : []}
+                                setReaction={(emoji, active) => setChatReaction(msg.id, emoji, active)}
+                                actions={isMine && isRealtimeReady ? (
+                                  <>
+                                    <IconButton type="button" label="메시지 수정" tooltip className="chat-message__action"
+                                      onClick={() => { setEditingId(msg.id); setEditingBody(msg.body); }}>
+                                      <Pencil aria-hidden="true" strokeWidth={1.75} />
+                                    </IconButton>
+                                    <IconButton type="button" label="메시지 삭제" tooltip className="chat-message__action"
+                                      disabled={deleteMutation.isPending} onClick={() => setPendingDeleteId(msg.id)}>
+                                      <Trash2 aria-hidden="true" strokeWidth={1.75} />
+                                    </IconButton>
+                                  </>
+                                ) : undefined}
+                              />
+                            )}
                           </div>
                         </div>
-
-                        {isDeleted ? (
-                          <p className="m-0 mt-[var(--space-1)] italic text-[var(--color-text-muted)]">
-                            삭제된 메시지입니다.
-                          </p>
-                        ) : isEditing ? (
-                          <div className="mt-[var(--space-2)] grid gap-[var(--space-2)]">
-                            <input
-                              type="text"
-                              aria-label="메시지 수정 입력"
-                              value={editingBody}
-                              maxLength={2000}
-                              onChange={(e) => setEditingBody(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Escape") {
-                                  setEditingId(null);
-                                  setEditingBody("");
-                                } else if (
-                                  e.key === "Enter" &&
-                                  !e.nativeEvent.isComposing &&
-                                  editingBody.trim()
-                                ) {
-                                  e.preventDefault();
-                                  editMutation.mutate({
-                                    messageId: msg.id,
-                                    body: editingBody.trim(),
-                                  });
-                                }
-                              }}
-                              className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-canvas)] px-[var(--space-2)] py-[var(--space-1)] text-[var(--color-text-default)]"
-                            />
-                            <div className="flex items-center gap-[var(--space-2)]">
-                              <Button
-                                type="button"
-                                variant="primary"
-                                disabled={
-                                  !editingBody.trim() || editMutation.isPending
-                                }
-                                loading={editMutation.isPending}
-                                onClick={() =>
-                                  editMutation.mutate({
-                                    messageId: msg.id,
-                                    body: editingBody.trim(),
-                                  })
-                                }
-                              >
-                                <Check aria-hidden="true" strokeWidth={1.75} />
-                                저장
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                onClick={() => {
-                                  setEditingId(null);
-                                  setEditingBody("");
-                                }}
-                              >
-                                <X aria-hidden="true" strokeWidth={1.75} />
-                                취소
-                              </Button>
-                            </div>
-                          </div>
-                        ) : (
-                          <>
-                            {msg.body ? (
-                              <p className="m-0 mt-[var(--space-1)] whitespace-pre-wrap break-words text-[var(--color-text-default)]">
-                                {tokenizeMentions(msg.body).map(
-                                  (segment, idx) =>
-                                    segment.type === "mention" ? (
-                                      <span
-                                        key={`${msg.id}-seg-${idx}`}
-                                        className="rounded-[var(--radius-sm)] bg-sky-50 px-1 py-0.5 font-medium text-sky-600 dark:bg-sky-950/60 dark:text-sky-300"
-                                      >
-                                        {segment.text}
-                                      </span>
-                                    ) : (
-                                      <span key={`${msg.id}-seg-${idx}`}>
-                                        {segment.text}
-                                      </span>
-                                    ),
-                                )}
-                              </p>
-                            ) : null}
-                            {msg.attachments && msg.attachments.length > 0 && workspaceId && realtime ? (
-                              <div className="mt-[var(--space-2)] flex flex-wrap gap-[var(--space-2)]">
-                                {msg.attachments.map((attachment) => (
-                                  <ChatAttachmentImage
-                                    key={attachment.id}
-                                    workspaceId={workspaceId}
-                                    attachment={attachment}
-                                    gateway={realtime.gateway}
-                                    onPreview={openLightbox}
-                                  />
-                                ))}
-                              </div>
-                            ) : null}
-                          </>
-                        )}
                       </li>
                     );
                   })}
@@ -1178,7 +1397,7 @@ export function ChatPage({
                   void handleAttachFiles(event.dataTransfer.files);
                 }
               }}
-              className="relative grid gap-[var(--space-2)] border-t border-[var(--color-border)] bg-[var(--color-surface)] p-[var(--space-3)]"
+              className="relative grid gap-[var(--space-2)]"
             >
               {activeMention && mentionCandidates.length > 0 ? (
                 <div
@@ -1224,53 +1443,44 @@ export function ChatPage({
                 </div>
               ) : null}
 
+              <div className="chat-composer__surface">
               {sendError ? (
                 <p
                   role="alert"
-                  className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-error)]"
+                  className="chat-composer__detail chat-attachment-status chat-attachment-status--error"
                 >
                   {sendError}
                 </p>
               ) : null}
 
-              {pendingImages.length > 0 ? (
-                <div className="flex flex-wrap gap-[var(--space-2)]">
-                  {pendingImages.map((img) => (
-                    <div
-                      key={img.localId}
-                      className="relative flex items-center gap-[var(--space-2)] rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-[var(--space-1)]"
-                    >
-                      <img
-                        src={img.previewUrl}
-                        alt="첨부 미리보기"
-                        className="h-14 w-14 rounded-[var(--radius-sm)] object-cover"
-                      />
-                      <span className="text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-                        {`${Math.max(1, Math.round(img.sizeBytes / 1024))}KB · WebP`}
-                      </span>
-                      <IconButton
-                        type="button"
-                        label="첨부 이미지 제거"
-                        onClick={() =>
-                          setPendingImages((prev) =>
-                            prev.filter((item) => item.localId !== img.localId),
-                          )
-                        }
-                      >
-                        <X aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
-                      </IconButton>
-                    </div>
-                  ))}
+              {stagingAttachments && <p role="status" className="chat-composer__detail chat-attachment-status">첨부 파일을 준비하는 중…</p>}
+              {pendingAttachments.length > 0 && (
+                <div className="chat-composer__detail chat-composer__attachments"
+                  role="region" aria-label="전송 전 첨부 목록" tabIndex={0}>
+                  <ChatDraftAttachments rowRef={attachmentRowRef} attachments={pendingAttachments} sending={sendMutation.isPending}
+                    onRemove={(id) => {
+                      uploadedDraftAttachments.current.delete(id);
+                      setPendingAttachments((previous) => previous.filter((entry) => entry.localId !== id));
+                      setSendError(null);
+                    }} />
                 </div>
-              ) : null}
+              )}
+              {attachmentProgress && (
+                <div className="chat-composer__detail chat-attachment-progress">
+                  <div role="status">
+                    <span>{attachmentProgress.completed < attachmentProgress.total ? "첨부 파일 전송 중" : "메시지 전송 중"}</span>
+                    <span>{attachmentProgress.completed} / {attachmentProgress.total}개 완료</span>
+                  </div>
+                  <progress aria-label="첨부 파일 전송 진행 상태" value={attachmentProgress.completed} max={attachmentProgress.total} />
+                </div>
+              )}
 
-              <div className="flex items-end gap-[var(--space-2)]">
+              <div className="chat-composer__row">
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif"
                   multiple
-                  aria-label="이미지 파일 선택"
+                  aria-label="첨부할 파일 선택"
                   className="hidden"
                   onChange={(e) => {
                     if (e.target.files && e.target.files.length > 0) {
@@ -1281,199 +1491,192 @@ export function ChatPage({
                 />
                 <IconButton
                   type="button"
-                  label="이미지 첨부"
-                  disabled={!isRealtimeReady || compressingImages || sendMutation.isPending}
+                  label="파일 첨부"
+                  className="chat-composer__attach"
+                  tooltip
+                  disabled={!isRealtimeReady || stagingAttachments || sendMutation.isPending}
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  <ImagePlus aria-hidden="true" strokeWidth={1.75} />
+                  <Paperclip aria-hidden="true" strokeWidth={1.75} />
                 </IconButton>
-                <textarea
-                  ref={composerRef}
-                  aria-label="팀 채팅 메시지 입력"
-                  rows={2}
-                  maxLength={2000}
-                  placeholder={
-                    isRealtimeReady
-                      ? "작업 공유나 메모를 입력하세요… (@로 팀원 멘션, 이미지 붙여넣기 가능)"
-                      : "실시간 연결 후 메시지를 보낼 수 있습니다…"
-                  }
-                  value={draft}
-                  onChange={(e) =>
-                    handleDraftChange(
-                      e.target.value,
-                      e.target.selectionStart ?? e.target.value.length,
-                    )
-                  }
-                  onPaste={(e) => {
-                    if (e.clipboardData.files.length > 0 && isRealtimeReady) {
-                      const hasImages = Array.from(e.clipboardData.files).some(
-                        (f) => f.type.startsWith("image/"),
-                      );
-                      if (hasImages) {
-                        e.preventDefault();
-                        void handleAttachFiles(e.clipboardData.files);
-                      }
+                <div className="chat-composer__field" data-composing={composing}>
+                  <div ref={composerMirrorRef} className="chat-composer__mirror" aria-hidden="true">
+                    <DraftMentionText text={draft} ranges={draftMentions} />
+                  </div>
+                  <textarea
+                    ref={composerRef}
+                    aria-label="팀 채팅 메시지 입력"
+                    rows={1}
+                    maxLength={2000}
+                    placeholder={
+                      isRealtimeReady
+                        ? "메시지 쓰기"
+                        : "연결 후 메시지를 보낼 수 있어요"
                     }
-                  }}
-                  onClick={(e) => {
-                    const target = e.currentTarget;
-                    setCursorIndex(target.selectionStart ?? target.value.length);
-                  }}
-                  onKeyUp={(e) => {
-                    const target = e.currentTarget;
-                    setCursorIndex(target.selectionStart ?? target.value.length);
-                  }}
-                  onKeyDown={(e) => {
-                    if (activeMention && mentionCandidates.length > 0) {
-                      if (e.key === "ArrowDown") {
-                        e.preventDefault();
-                        setMentionHighlightIdx((prev) =>
-                          (prev + 1) % mentionCandidates.length,
-                        );
-                        return;
+                    value={draft}
+                    onChange={(e) =>
+                      handleDraftChange(
+                        e.target.value,
+                        e.target.selectionStart ?? e.target.value.length,
+                      )
+                    }
+                    onCompositionStart={() => setComposing(true)}
+                    onCompositionEnd={() => setComposing(false)}
+                    onScroll={(event) => {
+                      if (composerMirrorRef.current) composerMirrorRef.current.scrollTop = event.currentTarget.scrollTop;
+                    }}
+                    onPaste={(e) => {
+                      if (!isRealtimeReady) return;
+                      const files = Array.from(e.clipboardData.files);
+                      const images = files.filter(file => file.type.startsWith("image/"));
+                      if (!images.length) {
+                        for (const item of Array.from(e.clipboardData.items ?? [])) {
+                          if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
+                          const file = item.getAsFile();
+                          if (file) images.push(file);
+                        }
                       }
-                      if (e.key === "ArrowUp") {
-                        e.preventDefault();
-                        setMentionHighlightIdx((prev) =>
-                          prev - 1 < 0 ? mentionCandidates.length - 1 : prev - 1,
-                        );
-                        return;
+                      if (!images.length) return;
+                      e.preventDefault();
+                      void handleAttachFiles(images);
+                    }}
+                    onClick={(e) => {
+                      const target = e.currentTarget;
+                      setCursorIndex(target.selectionStart ?? target.value.length);
+                    }}
+                    onKeyUp={(e) => {
+                      const target = e.currentTarget;
+                      setCursorIndex(target.selectionStart ?? target.value.length);
+                    }}
+                    onKeyDown={(e) => {
+                      if (activeMention && mentionCandidates.length > 0) {
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          setMentionHighlightIdx((prev) =>
+                            (prev + 1) % mentionCandidates.length,
+                          );
+                          return;
+                        }
+                        if (e.key === "ArrowUp") {
+                          e.preventDefault();
+                          setMentionHighlightIdx((prev) =>
+                            prev - 1 < 0 ? mentionCandidates.length - 1 : prev - 1,
+                          );
+                          return;
+                        }
+                        if (
+                          (e.key === "Enter" || e.key === "Tab") &&
+                          !e.shiftKey &&
+                          !e.nativeEvent.isComposing
+                        ) {
+                          e.preventDefault();
+                          const chosen =
+                            mentionCandidates[mentionHighlightIdx] ??
+                            mentionCandidates[0];
+                          if (chosen) {
+                            applyMentionSelection(chosen.login);
+                          }
+                          return;
+                        }
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          setDismissedMentionAt(activeMention.startIndex);
+                          return;
+                        }
                       }
+
                       if (
-                        (e.key === "Enter" || e.key === "Tab") &&
+                        e.key === "Enter" &&
                         !e.shiftKey &&
                         !e.nativeEvent.isComposing
                       ) {
                         e.preventDefault();
-                        const chosen =
-                          mentionCandidates[mentionHighlightIdx] ??
-                          mentionCandidates[0];
-                        if (chosen) {
-                          applyMentionSelection(chosen.login);
-                        }
-                        return;
+                        submitDraft();
                       }
-                      if (e.key === "Escape") {
-                        e.preventDefault();
-                        setDismissedMentionAt(activeMention.startIndex);
-                        return;
+                    }}
+                    disabled={!isRealtimeReady || sendMutation.isPending}
+                    className="chat-composer__input"
+                  />
+                </div>
+                <div className="chat-composer__actions">
+                  <IconButton type="button" label="이모지 넣기" tooltip ref={emojiTriggerRef}
+                    disabled={!isRealtimeReady || sendMutation.isPending} aria-expanded={emojiOpen}
+                    onClick={() => setEmojiOpen((open) => !open)}>
+                    <Smile aria-hidden="true" strokeWidth={1.75} />
+                  </IconButton>
+                  {emojiOpen && isRealtimeReady && (
+                    <ChatEmojiPicker placement="composer" label="이모지 넣기" trigger={emojiTriggerRef}
+                      onClose={closeComposerEmoji} onChoose={insertComposerEmoji} />
+                  )}
+                  <Tooltip content="전송" disabled={sendMutation.isPending}>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      aria-label={sendMutation.isPending ? "전송 중…" : "전송"}
+                      className="w-[var(--control-height)] shrink-0 p-0"
+                      disabled={
+                        !isRealtimeReady ||
+                        (!draft.trim() && pendingAttachments.length === 0) ||
+                        stagingAttachments ||
+                        sendMutation.isPending
                       }
-                    }
-
-                    if (
-                      e.key === "Enter" &&
-                      !e.shiftKey &&
-                      !e.nativeEvent.isComposing
-                    ) {
-                      e.preventDefault();
-                      submitDraft();
-                    }
-                  }}
-                  disabled={!isRealtimeReady || sendMutation.isPending}
-                  className="min-h-[44px] flex-1 resize-y rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] px-[var(--space-3)] py-[var(--space-2)] text-[var(--color-text-default)] focus-visible:outline-[length:var(--focus-ring-width)] focus-visible:outline-solid focus-visible:outline-[var(--color-primary)]"
-                />
-                <Button
-                  type="submit"
-                  variant="primary"
-                  disabled={
-                    !isRealtimeReady ||
-                    (!draft.trim() && pendingImages.length === 0) ||
-                    compressingImages ||
-                    sendMutation.isPending
-                  }
-                  loading={sendMutation.isPending}
-                >
-                  <Send aria-hidden="true" strokeWidth={1.75} />
-                  전송
-                </Button>
+                      loading={sendMutation.isPending}
+                    >
+                      {!sendMutation.isPending && <Send aria-hidden="true" strokeWidth={1.75} />}
+                    </Button>
+                  </Tooltip>
+                </div>
+              </div>
               </div>
             </form>
           </div>
 
-          {membersOpen ? (
-            <aside
-              aria-label="팀 멤버 접속 현황"
-              className="flex w-60 shrink-0 flex-col gap-[var(--space-3)] overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-canvas)] p-[var(--space-3)]"
-            >
-              <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-[var(--space-2)]">
-                <h2 className="m-0 text-[length:var(--font-meta-size)] font-[number:var(--font-weight-control)] text-[var(--color-text-strong)]">
-                  팀 멤버 · 접속 현황
-                </h2>
-              </div>
-
-              <div>
-                <h3 className="m-0 mb-[var(--space-1)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-                  {`온라인 (${onlineMemberList.length})`}
-                </h3>
-                {onlineMemberList.length === 0 ? (
-                  <p className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-                    접속 중인 팀원이 없습니다
-                  </p>
-                ) : (
-                  <ul className="m-0 grid list-none gap-[var(--space-1)] p-0">
-                    {onlineMemberList.map((member) => (
-                      <li key={member.login}>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          onClick={() =>
-                            insertMentionFromMemberClick(member.login)
-                          }
-                          className="h-auto w-full justify-between px-[var(--space-2)] py-[var(--space-1)] text-left text-[length:var(--font-meta-size)] text-[var(--color-text-strong)] hover:bg-[var(--color-surface)]"
-                        >
-                          <span className="flex items-center gap-[var(--space-2)] truncate">
-                            <span className="inline-block size-2 shrink-0 rounded-full bg-emerald-500" />
-                            <span className="truncate">{`@${member.login}`}</span>
-                          </span>
-                          {member.roleLabel ? (
-                            <span className="text-[var(--color-text-muted)]">
-                              {member.roleLabel}
-                            </span>
-                          ) : null}
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              <div>
-                <h3 className="m-0 mb-[var(--space-1)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-                  {`오프라인 (${offlineMemberList.length})`}
-                </h3>
-                {offlineMemberList.length === 0 ? (
-                  <p className="m-0 text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]">
-                    모든 팀원이 온라인입니다
-                  </p>
-                ) : (
-                  <ul className="m-0 grid list-none gap-[var(--space-1)] p-0">
-                    {offlineMemberList.map((member) => (
-                      <li key={member.login}>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          onClick={() =>
-                            insertMentionFromMemberClick(member.login)
-                          }
-                          className="h-auto w-full justify-between px-[var(--space-2)] py-[var(--space-1)] text-left text-[length:var(--font-meta-size)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface)]"
-                        >
-                          <span className="flex items-center gap-[var(--space-2)] truncate">
-                            <span className="inline-block size-2 shrink-0 rounded-full bg-neutral-400" />
-                            <span className="truncate">{`@${member.login}`}</span>
-                          </span>
-                          {member.roleLabel ? (
-                            <span>{member.roleLabel}</span>
-                          ) : null}
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </aside>
-          ) : null}
+          <aside
+            aria-label="팀원 목록"
+            className="flex w-[clamp(5.5rem,24%,12rem)] shrink-0 flex-col gap-[var(--space-3)] overflow-y-auto overflow-x-hidden border-s border-[var(--color-border)] ps-[var(--space-1)] sm:ps-[var(--space-3)]"
+          >
+            {isRealtimeReady ? (
+              <>
+                <ChatMemberGroup
+                  label="온라인"
+                  members={onlineMemberList}
+                  presence="online"
+                  onMention={insertMentionFromMemberClick}
+                />
+                <ChatMemberGroup
+                  label="오프라인"
+                  members={offlineMemberList}
+                  presence="offline"
+                  onMention={insertMentionFromMemberClick}
+                />
+              </>
+            ) : (
+              <ChatMemberGroup
+                label="상태 확인 불가"
+                members={mergedMembers}
+                presence="unknown"
+                onMention={insertMentionFromMemberClick}
+              />
+            )}
+          </aside>
         </div>
       )}
+
+      <Dialog open={pendingDeleteId !== null} onOpenChange={open => { if (!open) setPendingDeleteId(null); }}>
+        <DialogContent aria-label="메시지를 삭제할까요?">
+          <DialogHeader><DialogTitle>메시지를 삭제할까요?</DialogTitle></DialogHeader>
+          <DialogDescription>삭제한 메시지는 되돌릴 수 없어요.</DialogDescription>
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={() => setPendingDeleteId(null)}>취소</Button>
+            <Button type="button" variant="destructive" disabled={!isRealtimeReady || deleteMutation.isPending}
+              onClick={() => {
+                if (!pendingDeleteId) return;
+                deleteMutation.mutate(pendingDeleteId);
+                setPendingDeleteId(null);
+              }}>삭제</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {lightboxUrl ? (
         <div
@@ -1494,11 +1697,24 @@ export function ChatPage({
             className="relative max-h-[90vh] max-w-[90vw]"
           >
             <img
+              ref={lightboxImageRef}
               src={lightboxUrl}
               alt="확대된 채팅 이미지"
-              className="max-h-[85vh] max-w-[85vw] rounded-[var(--radius-lg)] object-contain shadow-2xl"
+              className="max-h-[75dvh] max-w-[85vw] rounded-[var(--radius-lg)] object-contain shadow-2xl"
             />
-            <div className="mt-[var(--space-2)] flex justify-end">
+            <div className="mt-[var(--space-2)] flex flex-wrap items-center justify-end gap-[var(--space-2)]">
+              <span role="status" className={copyImage.isError ? "text-white" : "sr-only"}>
+                {copyImage.isSuccess ? "이미지를 복사했어요." : copyImage.isError ? "이미지를 복사하지 못했어요." : null}
+              </span>
+              <IconButton
+                type="button"
+                label="이미지 복사"
+                tooltip
+                disabled={copyImage.isPending}
+                onClick={copyLightboxImage}
+              >
+                {copyImage.isSuccess ? <Check aria-hidden="true" strokeWidth={1.75} /> : <Copy aria-hidden="true" strokeWidth={1.75} />}
+              </IconButton>
               <Button
                 ref={lightboxCloseRef}
                 type="button"
@@ -1516,33 +1732,127 @@ export function ChatPage({
   );
 }
 
-function computeAttachmentPlaceholderStyle(attachment: ChatAttachmentRecord): {
-  width: number;
-  height: number;
-} {
-  if (!attachment.width || !attachment.height) {
-    return { width: 160, height: 112 };
-  }
-  const scale = Math.min(
-    320 / attachment.width,
-    224 / attachment.height,
-    1,
+function ChatAttachmentGroups({ label, images, files }: { label: string; images: ReactNode[]; files: ReactNode[] }) {
+  return (
+    <div className="chat-attachments" role="group" aria-label={label}>
+      {images.length > 0 && <div className="chat-attachments__images" data-single={images.length === 1}>{images}</div>}
+      {files.length > 0 && <div className="chat-attachments__files">{files}</div>}
+    </div>
   );
-  return {
-    width: Math.max(80, Math.round(attachment.width * scale)),
-    height: Math.max(56, Math.round(attachment.height * scale)),
-  };
+}
+
+function ChatFileRow({ name, size, children }: { name: string; size: number; children?: ReactNode }) {
+  const extension = /\.([a-z0-9]{1,6})$/i.exec(name)?.[1].toUpperCase();
+  return (
+    <div className="chat-file">
+      <FileText aria-hidden="true" strokeWidth={1.75} className="size-4 shrink-0" />
+      <span className="chat-file__details">
+        <strong>{name}</strong>
+        <small>{extension ? `${extension} · ${formatFileSize(size)}` : formatFileSize(size)}</small>
+      </span>
+      {children}
+    </div>
+  );
+}
+
+function ChatDraftAttachments({ rowRef, attachments, sending, onRemove }: {
+  rowRef: Ref<HTMLDivElement>;
+  attachments: DraftAttachment[];
+  sending: boolean;
+  onRemove: (id: string) => void;
+}) {
+  const cards = attachments.map((attachment) => {
+    const name = attachment.kind === "image" ? attachment.fileName : attachment.file.name;
+    const remove = !sending && (
+      <IconButton type="button" label={`${name} 첨부 제거`} tooltip
+        className={attachment.kind === "image" ? "chat-attachment-thumb__remove" : undefined}
+        onClick={() => onRemove(attachment.localId)}>
+        <X aria-hidden="true" strokeWidth={1.75} />
+      </IconButton>
+    );
+    if (attachment.kind === "image") {
+      const { image } = attachment;
+      return (
+        <div className="chat-draft-image" key={attachment.localId}>
+          <div className="chat-attachment-thumb">
+            <img src={image.previewUrl} alt="첨부 미리보기" />
+            {remove}
+          </div>
+          <small>{`${Math.max(1, Math.round(image.sizeBytes / 1024))}KB · WebP`}</small>
+        </div>
+      );
+    }
+    return <ChatFileRow key={attachment.localId} name={name} size={attachment.file.size}>{remove}</ChatFileRow>;
+  });
+  return (
+    <div className="chat-draft-attachments-track">
+      <div ref={rowRef} className="chat-draft-attachments" role="group" aria-label="작성 중인 첨부">{cards}</div>
+    </div>
+  );
+}
+
+function ChatSentAttachments({ attachments, workspaceId, gateway, enabled, onPreview }: {
+  attachments: ChatAttachmentRecord[];
+  workspaceId: string;
+  gateway: RealtimeHubGateway;
+  enabled: boolean;
+  onPreview: (url: string) => void;
+}) {
+  const images: ReactNode[] = [], files: ReactNode[] = [];
+  for (const attachment of attachments) {
+    if (attachment.mimeType === "image/webp") {
+      images.push(<ChatAttachmentImage key={attachment.id} workspaceId={workspaceId} attachment={attachment}
+        gateway={gateway} onPreview={onPreview} enabled={enabled} />);
+    } else {
+      files.push(<ChatFileAttachment key={attachment.id} workspaceId={workspaceId} attachment={attachment}
+        gateway={gateway} enabled={enabled} />);
+    }
+  }
+  return (
+    <div className="mt-[var(--space-2)]">
+      <ChatAttachmentGroups label="메시지 첨부" images={images} files={files} />
+    </div>
+  );
+}
+
+function ChatFileAttachment({
+  workspaceId, attachment, gateway, enabled,
+}: {
+  workspaceId: string;
+  attachment: ChatAttachmentRecord;
+  gateway: RealtimeHubGateway;
+  enabled: boolean;
+}) {
+  const name = attachment.fileName || "첨부 파일";
+  const save = useMutation({
+    mutationFn: () => gateway.saveChatFile(workspaceId, attachment.id, name),
+  });
+  return (
+    <div className="chat-file-wrap">
+      <ChatFileRow name={name} size={attachment.sizeBytes}>
+        <IconButton type="button" label={`${name} 저장`} tooltip
+          disabled={!enabled || save.isPending || !attachment.fileName}
+          onClick={() => save.mutate()}>
+          <Download aria-hidden="true" strokeWidth={1.75} />
+        </IconButton>
+      </ChatFileRow>
+      {save.isPending && <p className="chat-attachment-status" role="status">파일을 저장하는 중…</p>}
+      {save.isError && <p className="chat-attachment-status chat-attachment-status--error" role="status">파일을 저장하지 못했어요. 다시 시도해 주세요.</p>}
+    </div>
+  );
 }
 
 function ChatAttachmentImage({
   workspaceId,
   attachment,
   gateway,
+  enabled,
   onPreview,
 }: {
   workspaceId: string;
   attachment: ChatAttachmentRecord;
   gateway: RealtimeHubGateway;
+  enabled: boolean;
   onPreview: (url: string) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1574,51 +1884,32 @@ function ChatAttachmentImage({
   const imageQuery = useQuery({
     queryKey: ["realtime", "media", workspaceId, attachment.id],
     queryFn: () => gateway.getChatImageDataUrl(workspaceId, attachment.id),
-    enabled: isVisible,
+    enabled: enabled && isVisible,
     staleTime: Infinity,
     retry: 1,
   });
 
-  const placeholderStyle = computeAttachmentPlaceholderStyle(attachment);
-
-  if (!isVisible || imageQuery.isLoading) {
-    return (
-      <div
-        ref={containerRef}
-        style={placeholderStyle}
-        className="inline-flex items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]"
-      >
-        이미지 불러오는 중…
-      </div>
-    );
-  }
-
-  if (imageQuery.isError || !imageQuery.data) {
-    return (
-      <div
-        ref={containerRef}
-        className="inline-flex h-16 items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-canvas)] px-[var(--space-3)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)]"
-      >
-        이미지를 불러오지 못했습니다.
-      </div>
-    );
-  }
-
+  const url = imageQuery.data;
   return (
-    <div ref={containerRef}>
-      <Button
-        type="button"
-        variant="ghost"
-        aria-label="채팅 첨부 이미지 확대 보기"
-        onClick={() => onPreview(imageQuery.data)}
-        className="h-auto overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-border)] p-0"
-      >
-        <img
-          src={imageQuery.data}
-          alt="채팅 첨부 이미지"
-          className="max-h-56 max-w-xs object-contain"
-        />
-      </Button>
+    <div className="chat-attachment-thumb" ref={containerRef}>
+      {url ? (
+        <Button type="button" variant="ghost" aria-label="채팅 첨부 이미지 확대 보기"
+          onClick={() => onPreview(url)} className="chat-attachment-thumb__open">
+          <img src={url} alt="채팅 첨부 이미지" />
+          <span className="chat-attachment-thumb__expand"><Maximize2 aria-hidden="true" strokeWidth={1.75} /></span>
+        </Button>
+      ) : (
+        <div className="chat-attachment-thumb__placeholder">
+          <ImageIcon aria-hidden="true" size={16} strokeWidth={1.75} />
+          <span role="status">{!enabled ? "아직 불러오지 않은 이미지예요." :
+            imageQuery.isError && !imageQuery.isFetching ? "이미지를 불러오지 못했어요." : "이미지 불러오는 중…"}</span>
+          {enabled && imageQuery.isError && !imageQuery.isFetching && (
+            <Button type="button" variant="ghost" className="chat-attachment-thumb__retry" onClick={() => void imageQuery.refetch()}>
+              다시 불러오기
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

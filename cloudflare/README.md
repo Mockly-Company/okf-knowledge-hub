@@ -7,6 +7,15 @@ Cloudflare Workers + Durable Objects (WebSocket Hibernation) + D1 기반의 OkHu
 - **팀 워크스페이스 레지스트리 (`/api/workspaces`)**: D1에 팀 공유 워크스페이스 메타데이터를 저장해 팀원이 원클릭으로 가져올 수 있게 제공 (`.okf/workspace.yml` 정본 유지)
 - **워크스페이스 팀 채팅 (`/api/workspaces/:workspaceId/chat`)**: 워크스페이스당 채팅방 1개 + 읽음 커서 + 실시간 WebSocket 브로드캐스트
 
+## 팀 채팅 첨부와 반응
+
+- 기존 WebP 업로드는 5 MiB까지 허용하고 인라인으로 표시합니다. 일반 파일은 같은 `POST .../chat/attachments` 경로에 `installationId`와 `fileName`을 넘기고 `application/octet-stream`으로 전송합니다. 일반 파일은 1바이트 이상 10 MiB 이하이며, 파일명은 최대 180 UTF-8 바이트입니다. 일반 파일은 인라인으로 표시하지 않습니다.
+- 반응 목록은 `GET .../chat/reactions?installationId=…&messageIds=…`로 읽습니다. 한 요청에는 쉼표로 구분한 메시지 ID를 최대 80개까지 보낼 수 있습니다. `POST .../chat/reactions`에는 `installationId`, `messageId`, `emoji`, `active`를 보내며, 같은 요청을 반복해도 반응이 중복되지 않습니다.
+- 일반 파일 하나는 메시지 하나에만 연결할 수 있습니다. 응답을 받지 못해 같은 내용과 첨부로 전송을 반복하면 이미 저장된 메시지를 반환합니다.
+- Worker를 배포하기 전에 대상 D1에 `0007_chat_reactions_full_emoji.sql`까지 적용해야 합니다. 이 단계는 기존 반응을 유지하고 전체 이모지를 저장할 수 있게 합니다.
+
+서버 테스트는 Node.js 24에서 `npm test`로 실행합니다. DB 변경 테스트는 임시 SQLite를 사용하며 실제 D1에 접속하지 않습니다.
+
 ## 배포 절차
 
 ```bash

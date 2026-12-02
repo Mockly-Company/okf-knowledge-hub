@@ -61,11 +61,20 @@ export interface PrNotificationEvent {
 
 export interface ChatAttachmentRecord {
   id: string;
+  fileName?: string;
   mimeType: "image/webp" | string;
   width: number;
   height: number;
   sizeBytes: number;
 }
+
+export interface ChatReaction {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+}
+
+export type ChatReactionsByMessage = Record<string, ChatReaction[]>;
 
 export interface ChatMessageRecord {
   id: string;

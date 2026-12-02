@@ -1,15 +1,19 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::error::{AppError, CommandResult, ErrorCode};
 use crate::realtime::model::{
     ChatAttachmentRecord, ChatHistoryPage, ChatMessageDeletedEvent, ChatMessageRecord,
-    ChatParticipantRecord, ChatSyncResult, PrNotificationEvent, PresenceUser,
-    PublishSharedWorkspaceInput, RealtimeStatus, SharedWorkspaceRecord,
+    ChatParticipantRecord, ChatReactionRecord, ChatReactionsByMessage, ChatSyncResult,
+    PrNotificationEvent, PresenceUser, PublishSharedWorkspaceInput, RealtimeStatus,
+    SharedWorkspaceRecord,
 };
+use crate::realtime::service::valid_chat_file_name;
 use crate::state::AppServices;
 
 #[tauri::command]
@@ -104,6 +108,180 @@ pub async fn upload_workspace_chat_image(
     state
         .realtime
         .upload_chat_image(&workspace_id, &bytes_base64, width, height)
+        .await
+}
+
+#[tauri::command]
+pub async fn realtime_upload_chat_file(
+    state: State<'_, AppServices>,
+    workspace_id: String,
+    file_name: String,
+    data_base64: String,
+) -> CommandResult<ChatAttachmentRecord> {
+    state
+        .realtime
+        .upload_chat_file(&workspace_id, &file_name, &data_base64)
+        .await
+}
+
+#[tauri::command]
+pub async fn realtime_save_chat_file(
+    window: WebviewWindow,
+    state: State<'_, AppServices>,
+    workspace_id: String,
+    attachment_id: String,
+    file_name: String,
+) -> CommandResult<bool> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let dialog = window
+        .dialog()
+        .file()
+        .set_file_name(save_file_suggestion(&file_name));
+    #[cfg(desktop)]
+    let dialog = dialog.set_parent(&window);
+    dialog.save_file(move |selection| {
+        let destination = selection.map(|file| {
+            ChatFileDestination::capture(file.into_path().map_err(|_| chat_file_save_error())?)
+        });
+        let _ = send.send(destination.transpose());
+    });
+    let Some(destination) = receive.await.map_err(|_| chat_file_save_error())?? else {
+        return Ok(false);
+    };
+    let bytes = state
+        .realtime
+        .download_chat_file(&workspace_id, &attachment_id)
+        .await?;
+    tokio::task::spawn_blocking(move || destination.write(&bytes))
+        .await
+        .map_err(|_| chat_file_save_error())??;
+    Ok(true)
+}
+
+fn chat_file_save_error() -> AppError {
+    AppError::new(
+        ErrorCode::LocalSettingsUnavailable,
+        "첨부파일을 저장하지 못했습니다.",
+    )
+}
+
+fn save_file_suggestion(name: &str) -> &str {
+    valid_chat_file_name(name)
+        .filter(|name| {
+            let stem = name
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim_end()
+                .to_ascii_uppercase();
+            let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                || stem
+                    .strip_prefix("COM")
+                    .or_else(|| stem.strip_prefix("LPT"))
+                    .is_some_and(|suffix| {
+                        matches!(
+                            suffix,
+                            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                        )
+                    });
+            !reserved && !name.ends_with('.') && !name.contains(['<', '>', ':', '"', '|', '?', '*'])
+        })
+        .unwrap_or("attachment")
+}
+
+struct ChatFileDestination {
+    path: PathBuf,
+    existing: Option<ExistingChatFile>,
+}
+
+#[derive(PartialEq, Eq)]
+struct ExistingChatFile {
+    identity: same_file::Handle,
+    modified: std::time::SystemTime,
+    len: u64,
+}
+
+impl ChatFileDestination {
+    fn capture(path: PathBuf) -> CommandResult<Self> {
+        if !path.is_absolute() || path.file_name().is_none() {
+            return Err(chat_file_save_error());
+        }
+        let existing = Self::existing_file(&path).map_err(|_| chat_file_save_error())?;
+        Ok(Self { path, existing })
+    }
+
+    fn existing_file(path: &Path) -> io::Result<Option<ExistingChatFile>> {
+        let metadata = match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Err(io::Error::other("destination is not a regular file")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(Some(ExistingChatFile {
+            identity: same_file::Handle::from_path(path)?,
+            modified: metadata.modified()?,
+            len: metadata.len(),
+        }))
+    }
+
+    fn write(self, bytes: &[u8]) -> CommandResult<()> {
+        let parent = self.path.parent().ok_or_else(chat_file_save_error)?;
+        let mut staged =
+            tempfile::NamedTempFile::new_in(parent).map_err(|_| chat_file_save_error())?;
+        staged
+            .write_all(bytes)
+            .map_err(|_| chat_file_save_error())?;
+        let changed = || {
+            AppError::new(
+                ErrorCode::LocalSettingsUnavailable,
+                "저장 위치의 파일이 변경되었습니다. 저장 위치를 다시 선택해 주세요.",
+            )
+        };
+        if let Some(existing) = self.existing {
+            let current = Self::existing_file(&self.path).map_err(|_| changed())?;
+            if current.as_ref() != Some(&existing) {
+                return Err(changed());
+            }
+            drop((existing, current));
+            staged
+                .persist(&self.path)
+                .map_err(|_| chat_file_save_error())?;
+        } else {
+            staged.persist_noclobber(&self.path).map_err(|err| {
+                if err.error.kind() == io::ErrorKind::AlreadyExists {
+                    changed()
+                } else {
+                    chat_file_save_error()
+                }
+            })?;
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn realtime_list_chat_reactions(
+    state: State<'_, AppServices>,
+    workspace_id: String,
+    message_ids: Vec<String>,
+) -> CommandResult<ChatReactionsByMessage> {
+    state
+        .realtime
+        .list_chat_reactions(&workspace_id, &message_ids)
+        .await
+}
+
+#[tauri::command]
+pub async fn realtime_set_chat_reaction(
+    state: State<'_, AppServices>,
+    workspace_id: String,
+    message_id: String,
+    emoji: String,
+    active: bool,
+) -> CommandResult<Vec<ChatReactionRecord>> {
+    state
+        .realtime
+        .set_chat_reaction(&workspace_id, &message_id, &emoji, active)
         .await
 }
 
@@ -290,4 +468,45 @@ pub async fn set_chat_window_always_on_top(
         )
         .with_detail("reason", error.to_string())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_file_suggestion_handles_nonportable_basenames() {
+        assert_eq!(save_file_suggestion("회의록 + Q&A.pdf"), "회의록 + Q&A.pdf");
+        assert_eq!(save_file_suggestion("COM2.txt"), "attachment");
+        assert_eq!(save_file_suggestion("D:notes.txt"), "attachment");
+    }
+
+    #[test]
+    fn saving_does_not_replace_a_file_created_after_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("download.bin");
+        let selection = ChatFileDestination::capture(path.clone()).unwrap();
+        std::fs::write(&path, b"another file").unwrap();
+
+        assert!(selection.write(b"chat file").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"another file");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn saving_replaces_the_confirmed_file_only_if_it_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("download.bin");
+        std::fs::write(&path, b"original").unwrap();
+        let selection = ChatFileDestination::capture(path.clone()).unwrap();
+        std::fs::write(&path, b"updated during download").unwrap();
+        assert!(selection.write(b"chat file").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"updated during download");
+
+        ChatFileDestination::capture(path.clone())
+            .unwrap()
+            .write(b"chat file")
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"chat file");
+    }
 }

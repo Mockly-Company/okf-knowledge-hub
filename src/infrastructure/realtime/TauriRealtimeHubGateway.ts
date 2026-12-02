@@ -10,6 +10,8 @@ import type {
   ChatMessageDeletedEvent,
   ChatMessageRecord,
   ChatParticipantRecord,
+  ChatReaction,
+  ChatReactionsByMessage,
   ChatSyncResult,
   ChatTypingEvent,
   PrNotificationEvent,
@@ -175,6 +177,66 @@ export class TauriRealtimeHubGateway implements RealtimeHubGateway {
     return invoke<string>("get_workspace_chat_image_data_url", {
       workspaceId,
       attachmentId,
+    });
+  }
+
+  async uploadChatFile(
+    workspaceId: string,
+    fileName: string,
+    dataBase64: string,
+  ): Promise<ChatAttachmentRecord> {
+    if (!isTauriRuntime()) {
+      throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
+    }
+    return invoke<ChatAttachmentRecord>("realtime_upload_chat_file", {
+      workspaceId,
+      fileName,
+      dataBase64,
+    });
+  }
+
+  async saveChatFile(
+    workspaceId: string,
+    attachmentId: string,
+    fileName: string,
+  ): Promise<boolean> {
+    if (!isTauriRuntime()) {
+      throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
+    }
+    return invoke<boolean>("realtime_save_chat_file", {
+      workspaceId,
+      attachmentId,
+      fileName,
+    });
+  }
+
+  async listChatReactions(
+    workspaceId: string,
+    messageIds: string[],
+  ): Promise<ChatReactionsByMessage> {
+    if (!isTauriRuntime()) {
+      return {};
+    }
+    return invoke<ChatReactionsByMessage>("realtime_list_chat_reactions", {
+      workspaceId,
+      messageIds,
+    });
+  }
+
+  async setChatReaction(
+    workspaceId: string,
+    messageId: string,
+    emoji: string,
+    active: boolean,
+  ): Promise<ChatReaction[]> {
+    if (!isTauriRuntime()) {
+      throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
+    }
+    return invoke<ChatReaction[]>("realtime_set_chat_reaction", {
+      workspaceId,
+      messageId,
+      emoji,
+      active,
     });
   }
 
