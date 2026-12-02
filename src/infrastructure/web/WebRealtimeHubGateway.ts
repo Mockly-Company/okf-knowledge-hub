@@ -45,6 +45,7 @@ const HEARTBEAT_MS = 25_000;
 const BASE_RECONNECT_MS = 2_000;
 const MAX_RECONNECT_MS = 30_000;
 const MAX_CACHED_MESSAGES = 200;
+const MAX_IMAGE_URL_CACHE = 50;
 
 function base64ToUint8Array(base64: string): Uint8Array {
   const binary = atob(base64);
@@ -120,6 +121,7 @@ export class WebRealtimeHubGateway implements RealtimeHubGateway {
       if (!this.session.getAuth()) {
         this.disconnectSockets();
         this.chatCache.clear();
+        this.clearImageUrlCache();
         this.updateStatus({
           state: "disconnected",
           hubUrl: this.session.getHubUrl(),
@@ -324,6 +326,7 @@ export class WebRealtimeHubGateway implements RealtimeHubGateway {
 
     const hubUrl = this.session.getHubUrl();
     if (!this.session.getAuth()) {
+      this.clearImageUrlCache();
       const next: RealtimeStatus = {
         state: "disconnected",
         hubUrl,
@@ -353,58 +356,62 @@ export class WebRealtimeHubGateway implements RealtimeHubGateway {
         const ticketRes = await this.session.hubFetch("/api/realtime/ws-ticket", {
           method: "POST",
         });
-        if (ticketRes.ok) {
-          const { ticket } = (await ticketRes.json()) as { ticket: string };
-          const wsBase = toWebSocketBase(hubUrl);
-          for (const installationId of installationIds) {
-            const wsUrl = `${wsBase}/api/realtime/ws?installationId=${installationId}&ticket=${encodeURIComponent(ticket)}`;
-            const ws = new this.WebSocketImpl(wsUrl);
-            this.sockets.set(installationId, ws);
+        if (!ticketRes.ok) {
+          throw new Error(`실시간 인증 티켓 발급 실패 (HTTP ${ticketRes.status})`);
+        }
+        const { ticket } = (await ticketRes.json()) as { ticket?: string };
+        if (!ticket) {
+          throw new Error("실시간 인증 티켓이 비어 있습니다.");
+        }
+        const wsBase = toWebSocketBase(hubUrl);
+        for (const installationId of installationIds) {
+          const wsUrl = `${wsBase}/api/realtime/ws?installationId=${installationId}&ticket=${encodeURIComponent(ticket)}`;
+          const ws = new this.WebSocketImpl(wsUrl);
+          this.sockets.set(installationId, ws);
 
-            ws.onmessage = (event) => {
-              if (typeof event.data !== "string" || event.data === "pong") {
-                return;
-              }
+          ws.onmessage = (event) => {
+            if (typeof event.data !== "string" || event.data === "pong") {
+              return;
+            }
+            try {
+              const frame = JSON.parse(event.data) as WsServerFrame;
+              this.handleWsFrame(frame);
+            } catch {
+              // ignore malformed frames
+            }
+          };
+
+          ws.onclose = () => {
+            if (this.sockets.get(installationId) === ws) {
+              this.sockets.delete(installationId);
+            }
+            if (this.sockets.size === 0 && !this.manualDisconnect && this.session.getAuth()) {
+              this.updateStatus({
+                state: "disconnected",
+                hubUrl: this.session.getHubUrl(),
+                installationIds,
+                lastError: null,
+              });
+              this.scheduleReconnect();
+            }
+          };
+
+          ws.onerror = () => {
+            // onclose handles reconnect backoff
+          };
+        }
+
+        this.heartbeatTimer = setInterval(() => {
+          for (const ws of this.sockets.values()) {
+            if (ws.readyState === ws.OPEN) {
               try {
-                const frame = JSON.parse(event.data) as WsServerFrame;
-                this.handleWsFrame(frame);
+                ws.send(JSON.stringify({ type: "ping" }));
               } catch {
-                // ignore malformed frames
-              }
-            };
-
-            ws.onclose = () => {
-              if (this.sockets.get(installationId) === ws) {
-                this.sockets.delete(installationId);
-              }
-              if (this.sockets.size === 0 && !this.manualDisconnect && this.session.getAuth()) {
-                this.updateStatus({
-                  state: "disconnected",
-                  hubUrl: this.session.getHubUrl(),
-                  installationIds,
-                  lastError: null,
-                });
-                this.scheduleReconnect();
-              }
-            };
-
-            ws.onerror = () => {
-              // onclose handles reconnect backoff
-            };
-          }
-
-          this.heartbeatTimer = setInterval(() => {
-            for (const ws of this.sockets.values()) {
-              if (ws.readyState === ws.OPEN) {
-                try {
-                  ws.send(JSON.stringify({ type: "ping" }));
-                } catch {
-                  // ignore
-                }
+                // ignore
               }
             }
-          }, HEARTBEAT_MS);
-        }
+          }
+        }, HEARTBEAT_MS);
       }
 
       this.reconnectAttempt = 0;
@@ -623,6 +630,23 @@ export class WebRealtimeHubGateway implements RealtimeHubGateway {
     return data.attachment;
   }
 
+  private revokeImageUrl(url: string): void {
+    if (
+      url.startsWith("blob:") &&
+      typeof URL !== "undefined" &&
+      typeof URL.revokeObjectURL === "function"
+    ) {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  private clearImageUrlCache(): void {
+    for (const url of this.imageUrlCache.values()) {
+      this.revokeImageUrl(url);
+    }
+    this.imageUrlCache.clear();
+  }
+
   async getChatImageDataUrl(
     workspaceId: string,
     attachmentId: string,
@@ -630,6 +654,9 @@ export class WebRealtimeHubGateway implements RealtimeHubGateway {
     const cacheKey = `${workspaceId}:${attachmentId}`;
     const cached = this.imageUrlCache.get(cacheKey);
     if (cached) {
+      // Refresh insertion order for LRU eviction.
+      this.imageUrlCache.delete(cacheKey);
+      this.imageUrlCache.set(cacheKey, cached);
       return cached;
     }
     const installationId = await this.resolveInstallationId(workspaceId);
@@ -649,6 +676,24 @@ export class WebRealtimeHubGateway implements RealtimeHubGateway {
             reader.onerror = () => reject(new Error("이미지 디코딩 실패"));
             reader.readAsDataURL(blob);
           });
+    if (this.imageUrlCache.has(cacheKey)) {
+      const previous = this.imageUrlCache.get(cacheKey);
+      this.imageUrlCache.delete(cacheKey);
+      if (previous) {
+        this.revokeImageUrl(previous);
+      }
+    }
+    while (this.imageUrlCache.size >= MAX_IMAGE_URL_CACHE) {
+      const oldestKey = this.imageUrlCache.keys().next().value;
+      if (!oldestKey) {
+        break;
+      }
+      const oldestUrl = this.imageUrlCache.get(oldestKey);
+      this.imageUrlCache.delete(oldestKey);
+      if (oldestUrl) {
+        this.revokeImageUrl(oldestUrl);
+      }
+    }
     this.imageUrlCache.set(cacheKey, url);
     return url;
   }

@@ -55,6 +55,7 @@ export async function copyToClipboard(text: string): Promise<void> {
 
 export function registerPwaServiceWorker(): void {
   if (
+    import.meta.env.DEV ||
     isDesktopTauriRuntime() ||
     typeof window === "undefined" ||
     typeof navigator === "undefined" ||

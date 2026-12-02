@@ -38,7 +38,10 @@ export function createWebCompanionGateways(
     sessionStore,
     realtimeHubGateway,
   );
-  const projectBoardGateway = new WebProjectBoardGateway(sessionStore);
+  const projectBoardGateway = new WebProjectBoardGateway(
+    sessionStore,
+    () => realtimeHubGateway.listSharedWorkspaces(),
+  );
   const documentsGateway = new WebDocumentsGateway(sessionStore);
   const personalDashboardGateway = new WebPersonalDashboardGateway(
     sessionStore,
