@@ -472,6 +472,10 @@ export class WebRealtimeHubGateway implements RealtimeHubGateway {
       throw new Error(`워크스페이스 공유 저장 실패 (HTTP ${res.status})`);
     }
     const data = (await res.json()) as { workspace: SharedWorkspaceRecord };
+    const existing = this.session
+      .getSharedWorkspaces()
+      .filter((item) => item.workspaceId !== data.workspace.workspaceId);
+    this.session.setSharedWorkspaces([data.workspace, ...existing]);
     return data.workspace;
   }
 
@@ -483,6 +487,11 @@ export class WebRealtimeHubGateway implements RealtimeHubGateway {
     if (!res.ok) {
       throw new Error(`공유 워크스페이스 삭제 실패 (HTTP ${res.status})`);
     }
+    this.session.setSharedWorkspaces(
+      this.session
+        .getSharedWorkspaces()
+        .filter((item) => item.workspaceId !== workspaceId),
+    );
   }
 
   async listNotifications(
