@@ -735,4 +735,133 @@ describe("ChatPage", () => {
       globalThis.IntersectionObserver = originalObserver;
     }
   });
+
+  it("uses bottom-sheet roster and long-press message action sheet on mobile without duplicate reaction icons", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    }));
+
+    try {
+      const docsGateway = new FakeDocsRepositoryGateway();
+      docsGateway.workspaces = [
+        {
+          id: "ws-mobile",
+          title: "Mobile Workspace",
+          project: null,
+          docsRepository: {
+            repositoryId: "repo-1",
+            fullName: "Mockly-Company/mobile-docs",
+          },
+        },
+      ];
+      docsGateway.activeWorkspaceId = "ws-mobile";
+
+      const realtimeGateway = FakeRealtimeHubGateway.connected();
+      realtimeGateway.onlineUsers = [
+        { userId: 99, login: "donggeun", avatarUrl: "" },
+      ];
+      realtimeGateway.chatByWorkspace.set("ws-mobile", [
+        {
+          id: "m-other",
+          workspaceId: "ws-mobile",
+          installationId: 1001,
+          authorId: 99,
+          authorLogin: "VeryLongGithubUsernameExample",
+          authorAvatarUrl: "",
+          body: "모바일 메시지 확인",
+          createdAt: "2026-12-01T09:00:00Z",
+        },
+        {
+          id: "m-mine",
+          workspaceId: "ws-mobile",
+          installationId: 1001,
+          authorId: 7,
+          authorLogin: "hyeeun",
+          authorAvatarUrl: "",
+          body: "내가 보낸 모바일 메시지",
+          createdAt: "2026-12-01T09:05:00Z",
+        },
+      ]);
+
+      render(
+        <TestQueryProvider>
+          <MemoryRouter>
+            <WorkspaceConnectionProvider
+              gateway={FakeWorkspaceConnectionGateway.connected()}
+            >
+              <ActiveProjectProvider
+                projectGateway={FakeProjectBoardGateway.empty()}
+                docsRepositoryGateway={docsGateway}
+              >
+                <RealtimeHubProvider gateway={realtimeGateway}>
+                  <ChatPage />
+                </RealtimeHubProvider>
+              </ActiveProjectProvider>
+            </WorkspaceConnectionProvider>
+          </MemoryRouter>
+        </TestQueryProvider>,
+      );
+
+      expect(await screen.findByText("모바일 메시지 확인")).toBeVisible();
+      expect(await screen.findByText("내가 보낸 모바일 메시지")).toBeVisible();
+
+      // Inline right-hand roster is hidden on mobile; header exposes a bottom-sheet trigger instead.
+      expect(screen.queryByRole("complementary", { name: "팀원 목록" })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "참여자 목록" }));
+      const rosterSheet = await screen.findByRole("dialog", { name: "참여자 목록" });
+      await user.click(within(rosterSheet).getByRole("button", { name: "@donggeun" }));
+      expect(screen.queryByRole("dialog", { name: "참여자 목록" })).not.toBeInTheDocument();
+      expect(screen.getByLabelText("팀 채팅 메시지 입력")).toHaveValue("@donggeun ");
+
+      // Floating top-right action buttons are not rendered on mobile messages.
+      expect(screen.queryByRole("button", { name: "빠른 반응 추가" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "메시지 수정" })).not.toBeInTheDocument();
+
+      // Wait until reactions query settles so reacting is enabled.
+      await waitFor(() =>
+        expect(
+          realtimeGateway.calls.some((c) => c.method === "listChatReactions"),
+        ).toBe(true),
+      );
+
+      // Long-press (contextmenu) on another user's message shows quick reactions & copy, without edit/delete.
+      const otherMessageRow = screen.getByText("모바일 메시지 확인").closest(".chat-message")!;
+      fireEvent.contextMenu(otherMessageRow);
+      const otherSheet = await screen.findByRole("dialog", { name: "메시지 동작" });
+      expect(within(otherSheet).getByRole("button", { name: "메시지 복사" })).toBeVisible();
+      expect(within(otherSheet).queryByRole("button", { name: "메시지 수정" })).not.toBeInTheDocument();
+      await user.click(within(otherSheet).getByRole("button", { name: "닫기" }));
+
+      // Long-press on own message allows reacting without creating duplicate SmilePlus buttons.
+      const ownMessageItem = screen.getByText("내가 보낸 모바일 메시지").closest("li")!;
+      fireEvent.contextMenu(ownMessageItem.querySelector(".chat-message")!);
+      const ownSheet = await screen.findByRole("dialog", { name: "메시지 동작" });
+      await user.click(within(ownSheet).getByRole("button", { name: "하트" }));
+
+      expect(await within(ownMessageItem).findByRole("button", { name: "하트 반응 1개" })).toBeVisible();
+      expect(within(ownMessageItem).getAllByRole("button", { name: /반응 추가/ })).toHaveLength(1);
+      expect(within(ownMessageItem).queryByRole("button", { name: "빠른 반응 추가" })).not.toBeInTheDocument();
+
+      // Tapping the single inline + reaction button opens the full emoji picker inside the bottom sheet.
+      await user.click(within(ownMessageItem).getByRole("button", { name: "반응 추가" }));
+      const emojiSheet = await screen.findByRole("dialog", { name: "메시지 동작" });
+      expect(within(emojiSheet).getByRole("searchbox", { name: "이모지 검색" })).toBeVisible();
+      await user.click(within(emojiSheet).getByRole("button", { name: "닫기" }));
+
+      // Long-press own message to open edit mode.
+      fireEvent.contextMenu(ownMessageItem.querySelector(".chat-message")!);
+      const editSheet = await screen.findByRole("dialog", { name: "메시지 동작" });
+      await user.click(within(editSheet).getByRole("button", { name: "메시지 수정" }));
+      const editInput = await screen.findByLabelText("메시지 수정 입력");
+      expect(editInput).toHaveValue("내가 보낸 모바일 메시지");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

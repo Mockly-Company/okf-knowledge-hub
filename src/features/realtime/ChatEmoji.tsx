@@ -5,10 +5,11 @@ import { Button, IconButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ChatReaction } from "./model";
 
-const emojiChoices = [
+export const QUICK_EMOJI_CHOICES = [
   ["👍", "좋아요"], ["🙌", "축하"], ["❤️", "하트"], ["😊", "미소"],
   ["👀", "확인"], ["🎉", "파티"], ["✅", "완료"],
 ] as const;
+const emojiChoices = QUICK_EMOJI_CHOICES;
 const emojiNames = new Map<string, string>(emojiChoices);
 const categories = [
   [-1, "전체"], [0, "표정"], [1, "사람·손"], [3, "동물·자연"], [4, "음식"],
@@ -96,7 +97,7 @@ function EmojiCategoryStrip({ selected, onSelect }: { selected: number; onSelect
   );
 }
 
-function FullEmojiPicker({ onChoose }: { onChoose: (emoji: string) => void }) {
+export function FullEmojiPicker({ onChoose }: { onChoose: (emoji: string) => void }) {
   const [catalog, setCatalog] = useState<EmojiEntry[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -262,12 +263,14 @@ export function ChatEmojiPicker({
 }
 
 export function ChatMessageReactions({
-  enabled, reactions, setReaction, actions,
+  enabled, reactions, setReaction, actions, hideTools = false, onOpenInlinePicker,
 }: {
   enabled: boolean;
   reactions: ChatReaction[];
   setReaction: (emoji: string, active: boolean) => Promise<void>;
   actions?: ReactNode;
+  hideTools?: boolean;
+  onOpenInlinePicker?: () => void;
 }) {
   const quickTrigger = useRef<HTMLButtonElement>(null);
   const inlineTrigger = useRef<HTMLButtonElement>(null);
@@ -296,10 +299,11 @@ export function ChatMessageReactions({
     close();
     void toggle(emoji);
   }
-  if (!enabled && !hasReactions && !actions) return null;
+  const showTools = !hideTools && (enabled || Boolean(actions));
+  if (!showTools && !hasReactions && !pending && !error) return null;
   return (
     <>
-      {(enabled || actions) && (
+      {showTools && (
         <div className="chat-message__tools">
           {enabled && (
             <IconButton type="button" ref={quickTrigger} label="빠른 반응 추가"
@@ -312,7 +316,7 @@ export function ChatMessageReactions({
           {actions}
         </div>
       )}
-      {enabled && picker === "quick" && (
+      {!hideTools && enabled && picker === "quick" && (
         <ChatEmojiPicker placement="quick" label="이모지로 반응" trigger={quickTrigger} onClose={close} onChoose={choose} />
       )}
       {(hasReactions || pending || error) && (
@@ -326,12 +330,19 @@ export function ChatMessageReactions({
           ))}
           {enabled && hasReactions && (
             <IconButton type="button" ref={inlineTrigger} label="반응 추가"
-              tooltip className="chat-reactions__add" aria-expanded={picker === "inline"}
-              onClick={() => setPicker((current) => current === "inline" ? null : "inline")}>
+              tooltip={!onOpenInlinePicker} className="chat-reactions__add"
+              aria-expanded={onOpenInlinePicker ? undefined : picker === "inline"}
+              onClick={() => {
+                if (onOpenInlinePicker) {
+                  onOpenInlinePicker();
+                  return;
+                }
+                setPicker((current) => current === "inline" ? null : "inline");
+              }}>
               <SmilePlus aria-hidden="true" strokeWidth={1.75} />
             </IconButton>
           )}
-          {enabled && hasReactions && picker === "inline" && (
+          {!onOpenInlinePicker && enabled && hasReactions && picker === "inline" && (
             <ChatEmojiPicker placement="inline" label="이모지로 반응" trigger={inlineTrigger} onClose={close} onChoose={choose} />
           )}
           {pending && <span className="sr-only" role="status">반응을 저장하는 중</span>}
