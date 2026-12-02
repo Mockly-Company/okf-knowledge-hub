@@ -39,10 +39,12 @@ import {
   ALLOWED_IMAGE_MIME_TYPES,
   type CompressedWebpImage,
 } from "@/features/realtime/imageCompression";
+import { ChatMessageReactions } from "@/features/realtime/ChatEmoji";
 import type {
   ChatAttachmentRecord,
   ChatHistoryPage,
   ChatMessageRecord,
+  ChatReactionsByMessage,
 } from "@/features/realtime/model";
 import type { RealtimeHubGateway } from "@/features/realtime/RealtimeHubGateway";
 import {
@@ -448,6 +450,41 @@ export function ChatPage({
   const nextBefore = !olderExhausted ? (chatQuery.data?.nextBefore ?? null) : null;
   const lastMessageId = messages.at(-1)?.id;
   const lastMessageAt = messages.at(-1)?.createdAt;
+  const messageIds = useMemo(() => messages.filter((item) => !item.deletedAt).map((item) => item.id), [messages]);
+  const reactionKey = ["realtime", "chat-reactions", workspaceId, currentUserId, messageIds] as const;
+  const reactionsQuery = useQuery({
+    queryKey: reactionKey,
+    queryFn: async (): Promise<ChatReactionsByMessage> => {
+      if (!realtime || !workspaceId) return {};
+      const batches: ChatReactionsByMessage[] = [];
+      for (let i = 0; i < messageIds.length; i += 40) {
+        batches.push(await realtime.gateway.listChatReactions(workspaceId, messageIds.slice(i, i + 40)));
+      }
+      const result: ChatReactionsByMessage = Object.assign({}, ...batches);
+      return Object.fromEntries(messageIds.map((id) => [id, Object.hasOwn(result, id) ? result[id] : []]));
+    },
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[2] === workspaceId && previousQuery?.queryKey[3] === currentUserId ? previous : undefined,
+    enabled: isRealtimeReady && messageIds.length > 0,
+    refetchInterval: 4_000,
+    retry: false,
+  });
+
+  async function setChatReaction(messageId: string, emoji: string, active: boolean) {
+    if (!isRealtimeReady || !realtime || !workspaceId) return;
+    const prefix = reactionKey.slice(0, 4);
+    await queryClient.cancelQueries({ queryKey: prefix });
+    if (scopeRef.current !== chatScope) return;
+    const reactions = await realtime.gateway.setChatReaction(workspaceId, messageId, emoji, active);
+    // Cancel snapshots read before the mutation settled so they cannot overwrite its result.
+    await queryClient.cancelQueries({ queryKey: prefix });
+    queryClient.setQueriesData<ChatReactionsByMessage>({
+      queryKey: prefix,
+      predicate: (query) => Array.isArray(query.queryKey[4]) && query.queryKey[4].includes(messageId),
+    }, (old) => ({ ...old, [messageId]: reactions }));
+    void queryClient.invalidateQueries({ queryKey: prefix });
+  }
+
   // 통합 팀 멤버 리스트 (DO 온라인 + D1 채팅 참여자 + GitHub 팀 멤버)
   const mergedMembers = useMemo<MergedMemberItem[]>(() => {
     const map = new Map<string, MergedMemberItem>();
@@ -1292,8 +1329,13 @@ export function ChatPage({
                                 )}
                               </>
                             )}
-                            {!isDeleted && !isEditing && isMine && isRealtimeReady && (
-                              <div className="chat-message__tools">
+                            {!isDeleted && !isEditing && (
+                              <ChatMessageReactions
+                                enabled={isRealtimeReady && Object.hasOwn(reactionsQuery.data ?? {}, msg.id)}
+                                reactions={Object.hasOwn(reactionsQuery.data ?? {}, msg.id) ? reactionsQuery.data![msg.id] : []}
+                                setReaction={(emoji, active) => setChatReaction(msg.id, emoji, active)}
+                                actions={isMine && isRealtimeReady ? (
+                                  <>
                                     <IconButton type="button" label="메시지 수정" tooltip className="chat-message__action"
                                       onClick={() => { setEditingId(msg.id); setEditingBody(msg.body); }}>
                                       <Pencil aria-hidden="true" strokeWidth={1.75} />
@@ -1302,7 +1344,9 @@ export function ChatPage({
                                       disabled={deleteMutation.isPending} onClick={() => setPendingDeleteId(msg.id)}>
                                       <Trash2 aria-hidden="true" strokeWidth={1.75} />
                                     </IconButton>
-                              </div>
+                                  </>
+                                ) : undefined}
+                              />
                             )}
                           </div>
                         </div>

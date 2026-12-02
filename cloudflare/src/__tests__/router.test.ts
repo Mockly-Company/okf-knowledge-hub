@@ -27,6 +27,7 @@ class InMemoryD1 {
   workspaces = new Map<string, Record<string, unknown>>();
   notifications = new Map<string, Record<string, unknown>>();
   chatMessages: Array<Record<string, unknown>> = [];
+  chatReactions: Array<{ messageId: unknown; emoji: unknown; userId: unknown }> = [];
   fileLinks = new Map<string, string>();
   readCursors = new Map<string, Record<string, unknown>>();
 
@@ -191,6 +192,25 @@ class InMemoryStatement {
       return { success: true, meta: { changes: 1 } };
     }
 
+    if (q.startsWith("INSERT INTO chat_reactions")) {
+      const [emoji, userId, messageId, workspaceId, installationId] = this.args;
+      if (this.db.chatMessages.some((message) => message.id === messageId &&
+          message.workspace_id === workspaceId && message.installation_id === installationId &&
+          !message.deleted_at) &&
+          !this.db.chatReactions.some((reaction) => reaction.emoji === emoji &&
+            reaction.userId === userId && reaction.messageId === messageId)) {
+        this.db.chatReactions.push({ emoji, userId, messageId });
+      }
+      return { success: true };
+    }
+
+    if (q.startsWith("DELETE FROM chat_reactions")) {
+      const [messageId, emoji, userId] = this.args;
+      this.db.chatReactions = this.db.chatReactions.filter((reaction) =>
+        reaction.messageId !== messageId || reaction.emoji !== emoji || reaction.userId !== userId);
+      return { success: true };
+    }
+
     if (q.startsWith("UPDATE chat_messages SET body = ?, edited_at = ?")) {
       const [body, edited_at, workspace_id, id] = this.args;
       const target = this.db.chatMessages.find(
@@ -257,6 +277,24 @@ class InMemoryStatement {
         messageIds.has(String(message.id)) && message.workspace_id === workspaceId &&
         message.installation_id === installationId);
       return { results: results as T[] };
+    }
+    if (q.includes("FROM chat_reactions r")) {
+      const [userId, workspaceId, installationId, ...ids] = this.args;
+      const result = new Map<string, { message_id: unknown; emoji: unknown; reaction_count: number; reacted_by_me: number }>();
+      for (const reaction of this.db.chatReactions) {
+        if (!ids.includes(reaction.messageId) ||
+            !this.db.chatMessages.some((message) => message.id === reaction.messageId &&
+              message.workspace_id === workspaceId && message.installation_id === installationId &&
+              !message.deleted_at)) continue;
+        const key = JSON.stringify([reaction.messageId, reaction.emoji]);
+        const row = result.get(key) ?? {
+          message_id: reaction.messageId, emoji: reaction.emoji, reaction_count: 0, reacted_by_me: 0,
+        };
+        row.reaction_count++;
+        if (reaction.userId === userId) row.reacted_by_me = 1;
+        result.set(key, row);
+      }
+      return { results: Array.from(result.values()) as T[] };
     }
     if (q.includes("FROM workspace_registry")) {
       const allowed = new Set(this.args.map(Number));
@@ -1388,4 +1426,62 @@ describe("Cloudflare Realtime Hub router", () => {
     expect(messages[0].attachments).toHaveLength(10);
   });
 
+  it("sets reactions idempotently and includes the requesting member's own reaction", async () => {
+    const { env } = chatMediaFixture();
+    const alice = await signSessionJwt(
+      { sub: 10, login: "alice", avatarUrl: "", installationIds: [1001, 1002] },
+      "jwt-secret",
+    );
+    const bob = await signSessionJwt(
+      { sub: 20, login: "bob", avatarUrl: "", installationIds: [1001] },
+      "jwt-secret",
+    );
+    const chat = "https://hub.example/api/workspaces/ws-reactions/chat";
+    const post = (url: string, token: string, body: object) => handleRequest(new Request(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }), env);
+    const sent = await post(chat, alice, { installationId: 1001, body: "hello" });
+    expect(sent.status).toBe(201);
+    const { message } = await sent.json<{ message: { id: string } }>();
+    const react = (token: string, active: boolean, extra: object = {}, url = chat) =>
+      post(`${url}/reactions`, token, { installationId: 1001, messageId: message.id, emoji: "👍", active, ...extra });
+    const get = (token: string, ids = message.id, installationId = 1001, url = chat) =>
+      handleRequest(new Request(`${url}/reactions?installationId=${installationId}&messageIds=${ids}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }), env);
+    const aliceReaction = await react(alice, true);
+    expect(aliceReaction.status).toBe(200);
+    const onlyAlice = { reactions: [{ emoji: "👍", count: 1, reactedByMe: true }] };
+    expect(await aliceReaction.json()).toEqual(onlyAlice);
+    expect(await (await react(alice, true)).json()).toEqual(onlyAlice);
+    const bobView = await get(bob, `${message.id},absent-id`);
+    expect(bobView.status).toBe(200);
+    expect(await bobView.json()).toEqual({
+      reactionsByMessage: { [message.id]: [{ emoji: "👍", count: 1, reactedByMe: false }] },
+    });
+    expect(await (await react(bob, true)).json()).toEqual({
+      reactions: [{ emoji: "👍", count: 2, reactedByMe: true }],
+    });
+    const removed = { reactions: [{ emoji: "👍", count: 1, reactedByMe: false }] };
+    expect(await (await react(alice, false)).json()).toEqual(removed);
+    expect(await (await react(alice, false)).json()).toEqual(removed);
+    expect((await react(alice, true, { emoji: "🐈👍" })).status).toBe(400);
+    expect((await react(alice, true, { emoji: "고양이" })).status).toBe(400);
+    expect((await react(alice, true, { active: "true" })).status).toBe(400);
+    expect((await react(bob, true, { installationId: 1002 })).status).toBe(403);
+    expect((await react(alice, true, { installationId: 1002 })).status).toBe(404);
+    expect((await react(alice, true, {}, chat.replace("ws-reactions", "ws-other"))).status).toBe(404);
+    expect(await (await get(alice, message.id, 1002)).json()).toEqual({ reactionsByMessage: {} });
+    expect(await (await get(alice, message.id, 1001, chat.replace("ws-reactions", "ws-other"))).json()).toEqual({ reactionsByMessage: {} });
+    expect((await get(alice, Array.from({ length: 81 }, (_, index) => `message-${index}`).join(","))).status).toBe(400);
+
+    const deleted = await handleRequest(new Request(`${chat}/${message.id}`, {
+      method: "DELETE", headers: { Authorization: `Bearer ${alice}` },
+    }), env);
+    expect(deleted.status).toBe(200);
+    expect((await react(bob, true)).status).toBe(404);
+    expect(await (await get(bob)).json()).toEqual({ reactionsByMessage: {} });
+  });
 });

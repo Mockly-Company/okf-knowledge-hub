@@ -295,8 +295,9 @@ describe("ChatPage", () => {
     expect(await screen.findAllByRole("button", { name: "메시지 수정" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "메시지 삭제" })).toHaveLength(1);
     const ownMessage = screen.getByRole("button", { name: "메시지 수정" }).closest("li")!;
+    await within(ownMessage).findByRole("button", { name: "빠른 반응 추가" });
     expect(within(ownMessage).getAllByRole("button").map(button => button.getAttribute("aria-label")))
-      .toEqual(["메시지 수정", "메시지 삭제"]);
+      .toEqual(["빠른 반응 추가", "메시지 수정", "메시지 삭제"]);
     expect(screen.queryByRole("button", { name: "내 메시지 메뉴" })).not.toBeInTheDocument();
     await user.click(within(ownMessage).getByRole("button", { name: "메시지 수정" }));
     const editInput = screen.getByLabelText("메시지 수정 입력");
@@ -556,6 +557,40 @@ describe("ChatPage", () => {
     expect(within(sentAttachments).getByRole("button", { name: "검토 목록.txt 저장" })).toBeVisible();
     expect(within(sentAttachments).getByRole("button", { name: "notes-6.txt 저장" })).toBeVisible();
     expect(screen.queryByRole("progressbar", { name: "첨부 파일 전송 진행 상태" })).not.toBeInTheDocument();
+    expect(inMessage.queryByRole("button", { name: "반응 추가" })).not.toBeInTheDocument();
+    await user.click(inMessage.getByRole("button", { name: "빠른 반응 추가" }));
+    const reactionPicker = within(screen.getByRole("group", { name: "이모지로 반응" }));
+    expect(reactionPicker.queryByText("이모지로 반응")).not.toBeInTheDocument();
+    expect(reactionPicker.getAllByRole("button").map(button => button.getAttribute("aria-label")))
+      .toEqual(["좋아요", "축하", "하트", "미소", "확인", "파티", "완료"]);
+    await user.click(within(screen.getByRole("group", { name: "이모지로 반응" })).getByRole("button", { name: "하트" }));
+    const chip = await inMessage.findByRole("button", { name: "하트 반응 1개" });
+    expect(chip).toHaveAttribute("aria-pressed", "true");
+    expect(inMessage.getByRole("button", { name: "반응 추가" })).toBeEnabled();
+    const reactionReads = vi.spyOn(realtimeGateway, "listChatReactions");
+    let finishReactionRead!: () => void;
+    reactionReads.mockImplementationOnce(() => new Promise((resolve) => {
+      finishReactionRead = () => resolve({});
+    }));
+    act(() => {
+      realtimeGateway.emitChatMessage({
+        id: "unrelated-message",
+        workspaceId: "ws-alpha",
+        installationId: 1001,
+        authorId: 8,
+        authorLogin: "jun",
+        authorAvatarUrl: "",
+        body: "다른 메시지가 도착했어요",
+        createdAt: "2026-12-02T01:28:00Z",
+      });
+    });
+    expect(await screen.findByText("다른 메시지가 도착했어요")).toBeVisible();
+    expect(inMessage.getByRole("button", { name: "하트 반응 1개" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(chip);
+    await waitFor(() => expect(inMessage.queryByRole("button", { name: "하트 반응 1개" })).not.toBeInTheDocument());
+    expect(inMessage.queryByRole("button", { name: "반응 추가" })).not.toBeInTheDocument();
+    finishReactionRead?.();
+
     compressSpy.mockRestore();
   });
 

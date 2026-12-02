@@ -4,6 +4,7 @@ import type {
   ChatAttachmentRecord,
   ChatMessageRecord,
   ChatParticipantRecord,
+  ChatReactionRecord,
   Env,
   PresenceUser,
   PrNotificationEvent,
@@ -19,8 +20,11 @@ const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_CHAT_FILE_NAME_BYTES = 180;
 const ATTACHMENT_ID_RE = /^[a-zA-Z0-9-]{8,64}$/;
+const REACTION_MESSAGE_ID_RE = /^[a-zA-Z0-9-]{1,64}$/;
 const BINARY_ID_PREFIX = "file-";
 const BINARY_MIME = "application/octet-stream";
+const MAX_REACTION_MESSAGE_IDS = 80;
+const REACTION_EMOJI = new Set(["👍", "🙌", "❤️", "😊", "👀", "🎉", "✅"]);
 
 export function isWebpMagicBytes(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 12) {
@@ -314,6 +318,37 @@ function hasInstallationAccess(
 
 function placeholders(count: number): string {
   return Array.from({ length: count }, () => "?").join(", ");
+}
+
+async function readChatReactions(
+  env: Env,
+  workspaceId: string,
+  installationId: number,
+  messageIds: string[],
+  userId: number,
+): Promise<Record<string, ChatReactionRecord[]>> {
+  const byMessage: Record<string, ChatReactionRecord[]> = Object.create(null);
+  if (messageIds.length === 0) return byMessage;
+  const { results } = await env.DB.prepare(
+    `SELECT r.message_id, r.emoji, COUNT(*) AS reaction_count,
+            MAX(CASE WHEN r.user_id = ? THEN 1 ELSE 0 END) AS reacted_by_me
+     FROM chat_reactions r
+     JOIN chat_messages m ON m.id = r.message_id
+     WHERE m.workspace_id = ? AND m.installation_id = ? AND m.deleted_at IS NULL
+           AND r.message_id IN (${placeholders(messageIds.length)})
+     GROUP BY r.message_id, r.emoji
+     ORDER BY r.message_id, r.emoji`,
+  )
+    .bind(userId, workspaceId, installationId, ...messageIds)
+    .all<{ message_id: string; emoji: string; reaction_count: number; reacted_by_me: number }>();
+  for (const row of results) {
+    (byMessage[row.message_id] ??= []).push({
+      emoji: row.emoji,
+      count: row.reaction_count,
+      reactedByMe: row.reacted_by_me === 1,
+    });
+  }
+  return byMessage;
 }
 
 function clampLimit(raw: string | null, defaultVal: number, maxVal: number): number {
@@ -1205,6 +1240,74 @@ export async function handleRequest(
     return new Response(object.body, { status: 200, headers });
   }
 
+  const chatReactionsMatch = path.match(
+    /^\/api\/workspaces\/([^/]+)\/chat\/reactions$/,
+  );
+  if (chatReactionsMatch && (request.method === "GET" || request.method === "POST")) {
+    const workspaceId = decodeURIComponent(chatReactionsMatch[1]).trim();
+    if (!isValidWorkspaceId(workspaceId)) {
+      return jsonError(400, "Invalid workspace id");
+    }
+    let body: { installationId?: unknown; messageId?: unknown; emoji?: unknown; active?: unknown } = {};
+    if (request.method === "POST") {
+      try {
+        body = await request.json<typeof body>();
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          return jsonError(400, "Invalid JSON request body");
+        }
+      } catch {
+        return jsonError(400, "Invalid JSON request body");
+      }
+    }
+    const installationId = Number(request.method === "GET"
+      ? url.searchParams.get("installationId")
+      : body.installationId);
+    if (!hasInstallationAccess(session, installationId)) {
+      return jsonError(403, "Forbidden installation");
+    }
+    const chatGuard = await ensureChatWorkspaceInstallation(env, workspaceId, installationId);
+    if (chatGuard) return chatGuard;
+
+    if (request.method === "GET") {
+      const ids = url.searchParams.get("messageIds");
+      const messageIds = ids ? ids.split(",") : [];
+      if (messageIds.length > MAX_REACTION_MESSAGE_IDS ||
+          messageIds.some((id) => !REACTION_MESSAGE_ID_RE.test(id))) {
+        return jsonError(400, "Invalid or too many chat reaction message ids");
+      }
+      const reactionsByMessage = await readChatReactions(
+        env, workspaceId, installationId, [...new Set(messageIds)], session.sub,
+      );
+      return Response.json({ reactionsByMessage }, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    const { messageId, emoji, active } = body;
+    if (typeof messageId !== "string" || !REACTION_MESSAGE_ID_RE.test(messageId) ||
+        typeof emoji !== "string" || !REACTION_EMOJI.has(emoji) ||
+        typeof active !== "boolean") {
+      return jsonError(400, "Invalid chat reaction payload");
+    }
+    const scope = "id = ? AND workspace_id = ? AND installation_id = ? AND deleted_at IS NULL";
+    const message = await env.DB.prepare(`SELECT id FROM chat_messages WHERE ${scope}`)
+      .bind(messageId, workspaceId, installationId)
+      .first();
+    if (!message) return jsonError(404, "Chat message not found");
+
+    if (active) {
+      await env.DB.prepare(
+        `INSERT INTO chat_reactions (message_id, emoji, user_id)
+         SELECT id, ?, ? FROM chat_messages WHERE ${scope}
+         ON CONFLICT(message_id, emoji, user_id) DO NOTHING`,
+      ).bind(emoji, session.sub, messageId, workspaceId, installationId).run();
+    } else {
+      await env.DB.prepare(
+        "DELETE FROM chat_reactions WHERE message_id = ? AND emoji = ? AND user_id = ?",
+      ).bind(messageId, emoji, session.sub).run();
+    }
+    const reactions = await readChatReactions(env, workspaceId, installationId, [messageId], session.sub);
+    return Response.json({ reactions: reactions[messageId] ?? [] });
+  }
+
   const chatMessageMatch = path.match(
     /^\/api\/workspaces\/([^/]+)\/chat\/([^/]+)$/,
   );
@@ -1212,7 +1315,8 @@ export async function handleRequest(
     chatMessageMatch &&
     chatMessageMatch[2] !== "read" &&
     chatMessageMatch[2] !== "participants" &&
-    chatMessageMatch[2] !== "attachments"
+    chatMessageMatch[2] !== "attachments" &&
+    chatMessageMatch[2] !== "reactions"
   ) {
     const workspaceId = decodeURIComponent(chatMessageMatch[1]).trim();
     const messageId = decodeURIComponent(chatMessageMatch[2]).trim();

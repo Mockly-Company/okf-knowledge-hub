@@ -277,6 +277,27 @@ pub struct ChatAttachmentUploadResponse {
     pub attachment: ChatAttachmentRecord,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatReactionRecord {
+    pub emoji: String,
+    pub count: u64,
+    pub reacted_by_me: bool,
+}
+
+pub type ChatReactionsByMessage = HashMap<String, Vec<ChatReactionRecord>>;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatReactionsResponse {
+    pub reactions_by_message: ChatReactionsByMessage,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChatReactionUpdateResponse {
+    pub reactions: Vec<ChatReactionRecord>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatDeleteResponse {
@@ -332,6 +353,21 @@ mod tests {
         });
         let attachment: ChatAttachmentRecord = serde_json::from_value(payload.clone()).unwrap();
         assert_eq!(serde_json::to_value(&attachment).unwrap(), payload);
+    }
+
+    #[test]
+    fn preserves_viewer_reaction_state_for_ipc() {
+        let reactions = serde_json::json!([{"emoji": "👍", "count": 2, "reactedByMe": true}]);
+        let list: ChatReactionsResponse = serde_json::from_value(serde_json::json!({
+            "reactionsByMessage": {"message-1": reactions.clone()}
+        }))
+        .unwrap();
+        let update: ChatReactionUpdateResponse = serde_json::from_value(serde_json::json!({
+            "reactions": reactions.clone()
+        }))
+        .unwrap();
+        assert_eq!(list.reactions_by_message["message-1"], update.reactions);
+        assert_eq!(serde_json::to_value(update.reactions).unwrap(), reactions);
     }
 
     #[test]

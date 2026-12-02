@@ -41,4 +41,33 @@ describe("TauriRealtimeHubGateway chat commands", () => {
     });
   });
 
+  it("lists reactions for the requested workspace and message IDs", async () => {
+    const reactions = { "msg-1": [{ emoji: "👍", count: 2, reactedByMe: true }] };
+    const ipc = vi.fn(() => reactions);
+    mockIPC(ipc);
+
+    await expect(
+      gateway.listChatReactions("wk-1", ["msg-1", "msg-2"]),
+    ).resolves.toEqual(reactions);
+    expect(ipc).toHaveBeenCalledWith("realtime_list_chat_reactions", {
+      workspaceId: "wk-1",
+      messageIds: ["msg-1", "msg-2"],
+    });
+  });
+
+  it("requests an explicit inactive reaction state and returns server counts", async () => {
+    const reactions = [{ emoji: "👍", count: 1, reactedByMe: false }];
+    const ipc = vi.fn(() => reactions);
+    mockIPC(ipc);
+
+    await expect(
+      gateway.setChatReaction("wk-1", "msg-1", "👍", false),
+    ).resolves.toEqual(reactions);
+    expect(ipc).toHaveBeenCalledWith("realtime_set_chat_reaction", {
+      workspaceId: "wk-1",
+      messageId: "msg-1",
+      emoji: "👍",
+      active: false,
+    });
+  });
 });

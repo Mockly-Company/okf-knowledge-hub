@@ -23,9 +23,9 @@ use super::client::{
 };
 use super::model::{
     ChatAttachmentRecord, ChatHistoryPage, ChatMessageDeletedEvent, ChatMessageRecord,
-    ChatParticipantRecord, ChatSyncResult, ChatTypingEvent, PrNotificationEvent, PresenceUser,
-    PublishSharedWorkspaceInput, RealtimeConnectionState, RealtimeServerFrame, RealtimeStatus,
-    SharedWorkspaceRecord,
+    ChatParticipantRecord, ChatReactionRecord, ChatReactionsByMessage, ChatSyncResult,
+    ChatTypingEvent, PrNotificationEvent, PresenceUser, PublishSharedWorkspaceInput,
+    RealtimeConnectionState, RealtimeServerFrame, RealtimeStatus, SharedWorkspaceRecord,
 };
 use base64::Engine as _;
 
@@ -595,6 +595,48 @@ impl RealtimeHubService {
                 workspace_id,
                 installation_id,
                 attachment_id,
+            )
+            .await
+    }
+
+    pub async fn list_chat_reactions(
+        &self,
+        workspace_id: &str,
+        message_ids: &[String],
+    ) -> Result<ChatReactionsByMessage, AppError> {
+        if message_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let (hub_url, auth) = self.require_configured_and_authed()?;
+        let installation_id = self
+            .resolve_installation_for_workspace(&hub_url, &auth, workspace_id)
+            .await?;
+        self.client
+            .list_chat_reactions(&hub_url, &auth, workspace_id, installation_id, message_ids)
+            .await
+    }
+
+    pub async fn set_chat_reaction(
+        &self,
+        workspace_id: &str,
+        message_id: &str,
+        emoji: &str,
+        active: bool,
+    ) -> Result<Vec<ChatReactionRecord>, AppError> {
+        let (hub_url, auth) = self.require_configured_and_authed()?;
+        let installation_id = self
+            .resolve_installation_for_workspace(&hub_url, &auth, workspace_id)
+            .await?;
+        self.client
+            .set_chat_reaction(
+                &hub_url,
+                &auth,
+                workspace_id,
+                installation_id,
+                message_id,
+                emoji,
+                active,
             )
             .await
     }

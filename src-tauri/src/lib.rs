@@ -219,6 +219,8 @@ pub fn run() {
             commands::realtime::upload_workspace_chat_image,
             commands::realtime::realtime_upload_chat_file,
             commands::realtime::realtime_save_chat_file,
+            commands::realtime::realtime_list_chat_reactions,
+            commands::realtime::realtime_set_chat_reaction,
             commands::realtime::get_workspace_chat_image_data_url,
             commands::realtime::open_chat_window,
             commands::realtime::set_chat_window_always_on_top,

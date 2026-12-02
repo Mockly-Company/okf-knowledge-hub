@@ -9,8 +9,9 @@ use tauri_plugin_dialog::DialogExt;
 use crate::error::{AppError, CommandResult, ErrorCode};
 use crate::realtime::model::{
     ChatAttachmentRecord, ChatHistoryPage, ChatMessageDeletedEvent, ChatMessageRecord,
-    ChatParticipantRecord, ChatSyncResult, PrNotificationEvent, PresenceUser,
-    PublishSharedWorkspaceInput, RealtimeStatus, SharedWorkspaceRecord,
+    ChatParticipantRecord, ChatReactionRecord, ChatReactionsByMessage, ChatSyncResult,
+    PrNotificationEvent, PresenceUser, PublishSharedWorkspaceInput, RealtimeStatus,
+    SharedWorkspaceRecord,
 };
 use crate::realtime::service::valid_chat_file_name;
 use crate::state::AppServices;
@@ -256,6 +257,32 @@ impl ChatFileDestination {
         }
         Ok(())
     }
+}
+
+#[tauri::command]
+pub async fn realtime_list_chat_reactions(
+    state: State<'_, AppServices>,
+    workspace_id: String,
+    message_ids: Vec<String>,
+) -> CommandResult<ChatReactionsByMessage> {
+    state
+        .realtime
+        .list_chat_reactions(&workspace_id, &message_ids)
+        .await
+}
+
+#[tauri::command]
+pub async fn realtime_set_chat_reaction(
+    state: State<'_, AppServices>,
+    workspace_id: String,
+    message_id: String,
+    emoji: String,
+    active: bool,
+) -> CommandResult<Vec<ChatReactionRecord>> {
+    state
+        .realtime
+        .set_chat_reaction(&workspace_id, &message_id, &emoji, active)
+        .await
 }
 
 #[tauri::command]

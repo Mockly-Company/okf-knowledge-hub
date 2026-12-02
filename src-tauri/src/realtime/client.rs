@@ -14,7 +14,8 @@ use crate::error::{AppError, ErrorCode, RecoveryAction};
 use super::model::{
     AuthExchangeResponse, ChatAttachmentRecord, ChatAttachmentUploadResponse, ChatDeleteResponse,
     ChatHistoryPage, ChatMessageDeletedEvent, ChatMessageRecord, ChatParticipantRecord,
-    ChatPostResponse, NotificationsResponse, ParticipantsResponse, PrNotificationEvent,
+    ChatPostResponse, ChatReactionRecord, ChatReactionUpdateResponse, ChatReactionsByMessage,
+    ChatReactionsResponse, NotificationsResponse, ParticipantsResponse, PrNotificationEvent,
     PresenceResponse, PresenceUser, PublishSharedWorkspaceInput, SharedWorkspaceRecord,
     UnreadCountsResponse, WorkspacePutResponse, WorkspacesResponse,
 };
@@ -554,6 +555,69 @@ impl CloudflareRealtimeClient {
         Ok(bytes)
     }
 
+    pub async fn list_chat_reactions(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        installation_id: u64,
+        message_ids: &[String],
+    ) -> Result<ChatReactionsByMessage, AppError> {
+        let session = self.ensure_session(hub_url, auth).await?;
+        let mut url = url::Url::parse(&chat_endpoint(hub_url, workspace_id, "reactions"))
+            .map_err(|_| realtime_unavailable_error("잘못된 실시간 허브 URL입니다."))?;
+        url.query_pairs_mut()
+            .append_pair("installationId", &installation_id.to_string())
+            .append_pair("messageIds", &message_ids.join(","));
+        let res = self
+            .send_authed_get(url.as_str(), &session.session_token, hub_url, auth)
+            .await?;
+        let payload: ChatReactionsResponse = parse_json_response(res).await?;
+        Ok(payload.reactions_by_message)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn set_chat_reaction(
+        &self,
+        hub_url: &str,
+        auth: &AuthService,
+        workspace_id: &str,
+        installation_id: u64,
+        message_id: &str,
+        emoji: &str,
+        active: bool,
+    ) -> Result<Vec<ChatReactionRecord>, AppError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SetReaction<'a> {
+            installation_id: u64,
+            message_id: &'a str,
+            emoji: &'a str,
+            active: bool,
+        }
+
+        let session = self.ensure_session(hub_url, auth).await?;
+        let url = chat_endpoint(hub_url, workspace_id, "reactions");
+        let body = SetReaction {
+            installation_id,
+            message_id,
+            emoji,
+            active,
+        };
+        let res = self
+            .send_authed_json(
+                reqwest::Method::POST,
+                &url,
+                &session.session_token,
+                hub_url,
+                auth,
+                Some(&body),
+            )
+            .await?;
+        let payload: ChatReactionUpdateResponse = parse_json_response(res).await?;
+        Ok(payload.reactions)
+    }
+
     pub async fn mark_chat_read(
         &self,
         hub_url: &str,
@@ -707,6 +771,14 @@ pub fn to_websocket_url(hub_url: &str, installation_id: u64) -> Result<String, A
 
 fn urlencoding_component(raw: &str) -> String {
     url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
+}
+
+fn chat_endpoint(hub_url: &str, workspace_id: &str, endpoint: &str) -> String {
+    format!(
+        "{}/api/workspaces/{}/chat/{endpoint}",
+        hub_url.trim_end_matches('/'),
+        urlencoding_component(workspace_id)
+    )
 }
 
 fn compute_session_ttl(expires_at_iso: &str) -> Duration {

@@ -4,6 +4,8 @@ import type {
   ChatMessageDeletedEvent,
   ChatMessageRecord,
   ChatParticipantRecord,
+  ChatReaction,
+  ChatReactionsByMessage,
   ChatSyncResult,
   ChatTypingEvent,
   PrNotificationEvent,
@@ -54,6 +56,16 @@ export interface RealtimeHubGateway {
     attachmentId: string,
     fileName: string,
   ): Promise<boolean>;
+  listChatReactions(
+    workspaceId: string,
+    messageIds: string[],
+  ): Promise<ChatReactionsByMessage>;
+  setChatReaction(
+    workspaceId: string,
+    messageId: string,
+    emoji: string,
+    active: boolean,
+  ): Promise<ChatReaction[]>;
   editChatMessage(
     workspaceId: string,
     messageId: string,

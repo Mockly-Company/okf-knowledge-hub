@@ -17,6 +17,12 @@ export type ChatAttachmentRecord = AttachmentMetadata & (
   | { mimeType: "application/octet-stream"; fileName: string; width: 0; height: 0 }
 );
 
+export interface ChatReactionRecord {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+}
+
 export interface GithubUser {
   id: number;
   login: string;

@@ -68,6 +68,14 @@ export interface ChatAttachmentRecord {
   sizeBytes: number;
 }
 
+export interface ChatReaction {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+}
+
+export type ChatReactionsByMessage = Record<string, ChatReaction[]>;
+
 export interface ChatMessageRecord {
   id: string;
   workspaceId: string;
