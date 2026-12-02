@@ -114,6 +114,8 @@
   --focus-ring-offset: 0px;
   --motion-control-duration: 180ms;
   --motion-control-easing: cubic-bezier(0.2, 0, 0, 1);
+  --app-header-row-size: 64px;
+  --app-account-row-size: 64px;
   --page-block-start: var(--space-8);
   --page-padding-inline: var(--space-8);
   --panel-padding: 24px;
