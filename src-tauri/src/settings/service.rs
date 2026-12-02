@@ -30,8 +30,12 @@ pub const ACTIVE_HUB_WORKSPACE_KEY: &str = "active-hub-workspace-id";
 pub const CODE_REPOSITORY_PATHS_KEY: &str = "code-repository-paths";
 pub const TEAM_MEMBERS_CACHE_KEY: &str = "okhub.team_members_cache";
 pub const REALTIME_HUB_URL_KEY: &str = "realtime-hub-url";
-pub const OFFICIAL_REALTIME_HUB_URL: &str = "https://okhub-realtime-hub.okhub-realtime-hub.workers.dev";
-pub const DEV_REALTIME_HUB_URL: &str = "https://okhub-realtime-hub-dev.okhub-realtime-hub.workers.dev";
+pub const OFFICIAL_REALTIME_HUB_URL: &str =
+    "https://okhub-realtime-hub.okhub-realtime-hub.workers.dev";
+pub const DEV_REALTIME_HUB_URL: &str =
+    "https://okhub-realtime-hub-dev.okhub-realtime-hub.workers.dev";
+const LEGACY_OFFICIAL_REALTIME_HUB_URL: &str =
+    "https://okhub-realtime-hub.ehdrmsdl9999.workers.dev";
 
 pub const fn default_realtime_hub_url() -> &'static str {
     default_realtime_hub_url_for_mode(cfg!(debug_assertions))
@@ -1094,7 +1098,11 @@ impl LocalSettingsService {
                 return Ok(None);
             }
             if !trimmed.is_empty() {
-                return normalize_realtime_hub_url(trimmed).map(Some);
+                let normalized = normalize_realtime_hub_url(trimmed)?;
+                if normalized == LEGACY_OFFICIAL_REALTIME_HUB_URL {
+                    return Ok(Some(OFFICIAL_REALTIME_HUB_URL.to_owned()));
+                }
+                return Ok(Some(normalized));
             }
         }
         let runtime = std::env::var("OKHUB_REALTIME_HUB_URL").ok();
@@ -2349,7 +2357,10 @@ mod tests {
             service.get_realtime_hub_url().unwrap().as_deref(),
             Some(default_realtime_hub_url())
         );
-        assert_eq!(default_realtime_hub_url_for_mode(true), DEV_REALTIME_HUB_URL);
+        assert_eq!(
+            default_realtime_hub_url_for_mode(true),
+            DEV_REALTIME_HUB_URL
+        );
         assert_eq!(
             default_realtime_hub_url_for_mode(false),
             OFFICIAL_REALTIME_HUB_URL
@@ -2371,6 +2382,14 @@ mod tests {
             .set_realtime_hub_url(Some("http://localhost:8787/"))
             .unwrap();
         assert_eq!(local.as_deref(), Some("http://localhost:8787"));
+
+        service
+            .set_realtime_hub_url(Some("https://okhub-realtime-hub.ehdrmsdl9999.workers.dev/"))
+            .unwrap();
+        assert_eq!(
+            service.get_realtime_hub_url().unwrap().as_deref(),
+            Some(OFFICIAL_REALTIME_HUB_URL)
+        );
 
         assert!(service
             .set_realtime_hub_url(Some("http://insecure.example.com"))

@@ -26,11 +26,7 @@ fn default_github_client_id(is_dev: bool) -> &'static str {
 
 pub(crate) fn github_client_id() -> String {
     let runtime = std::env::var("OKHUB_GITHUB_CLIENT_ID").ok();
-    select_github_client_id_for_mode(
-        runtime.as_deref(),
-        option_env!("OKHUB_GITHUB_CLIENT_ID"),
-        cfg!(debug_assertions),
-    )
+    select_github_client_id(runtime.as_deref(), option_env!("OKHUB_GITHUB_CLIENT_ID"))
 }
 
 fn select_github_client_id(runtime: Option<&str>, compiled: Option<&str>) -> String {
