@@ -26,6 +26,23 @@ jobs:
       - run: pnpm test:run
       - run: pnpm build
 
+  chat-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cloudflare
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.0.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: pnpm install --ignore-workspace --frozen-lockfile
+      - run: npm run typecheck && npm test
+
   desktop:
     strategy:
       fail-fast: false
