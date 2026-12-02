@@ -1,7 +1,11 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import { App } from "@/app/App";
+import { MobileBottomNav } from "@/components/patterns/MobileCompanionChrome";
+import { WorkspaceConnectionProvider } from "@/features/workspace-connection/WorkspaceConnectionProvider";
 import { FakeAiGateway } from "@/test/FakeAiGateway";
 import { FakeDocsRepositoryGateway } from "@/test/FakeDocsRepositoryGateway";
 import { FakeDocumentsGateway } from "@/test/FakeDocumentsGateway";
@@ -21,7 +25,10 @@ describe("Mobile PWA companion mode", () => {
     localStorage.clear();
   });
 
-  function renderWebPwaApp(initialHash = "#/home") {
+  function renderWebPwaApp(
+    initialHash = "#/home",
+    overrides?: { realtimeHubGateway?: FakeRealtimeHubGateway },
+  ) {
     window.location.hash = initialHash;
     const workspaceGateway = new FakeWorkspaceConnectionGateway();
     workspaceGateway.authState = {
@@ -35,7 +42,8 @@ describe("Mobile PWA companion mode", () => {
     const docsRepositoryGateway = new FakeDocsRepositoryGateway();
     const projectBoardGateway = new FakeProjectBoardGateway();
     const documentsGateway = new FakeDocumentsGateway();
-    const realtimeHubGateway = FakeRealtimeHubGateway.connected();
+    const realtimeHubGateway =
+      overrides?.realtimeHubGateway ?? FakeRealtimeHubGateway.connected();
     const personalDashboardGateway = new FakePersonalDashboardGateway();
 
     return render(
@@ -98,5 +106,38 @@ describe("Mobile PWA companion mode", () => {
     expect(
       screen.queryByRole("button", { name: "AI 연동" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("renders MobileBottomNav safely outside DocumentsProvider and exposes unread badge count in aria-label", async () => {
+    const workspaceGateway = new FakeWorkspaceConnectionGateway();
+    workspaceGateway.authState = {
+      status: "authenticated",
+      user: { id: 7, login: "hyeeun", avatarUrl: "https://example.test/avatar.png" },
+    };
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const standalone = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/home"]}>
+          <WorkspaceConnectionProvider gateway={workspaceGateway}>
+            <MobileBottomNav />
+          </WorkspaceConnectionProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("link", { name: "문서" })).toBeInTheDocument();
+    standalone.unmount();
+
+    const realtimeHubGateway = FakeRealtimeHubGateway.connected();
+    realtimeHubGateway.unreadCounts = { "ws-1": 3 };
+    renderWebPwaApp("#/home", { realtimeHubGateway });
+
+    expect(
+      await screen.findByRole("link", {
+        name: "채팅 (읽지 않은 항목 3개)",
+      }),
+    ).toBeInTheDocument();
   });
 });

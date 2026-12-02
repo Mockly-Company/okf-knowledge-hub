@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createWebCompanionGateways } from "./createWebCompanionGateways";
+import { WebDocsRepositoryGateway } from "./WebDocsRepositoryGateway";
+import { WebDocumentsGateway } from "./WebDocumentsGateway";
+import { WebProjectBoardGateway } from "./WebProjectBoardGateway";
 import { WebRealtimeHubGateway } from "./WebRealtimeHubGateway";
 import {
   DEV_REALTIME_HUB_URL,
@@ -525,5 +528,408 @@ describe("Web companion gateways (PWA)", () => {
     const updated = await gateway.setChatReaction("ws-1", "m-1", "🎉", true);
     expect(updated).toEqual([{ emoji: "🎉", count: 1, reactedByMe: true }]);
     expect(calls.some((c) => c.url.includes("fileName=report.pdf"))).toBe(true);
+  });
+
+  it("marks realtime status as error when /api/realtime/ws-ticket fails during reconnect", async () => {
+    const fetchMock: typeof fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/auth/exchange")) {
+        return Response.json({
+          sessionToken: "hub_jwt_1",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          installationIds: [901],
+        });
+      }
+      if (url.endsWith("/api/workspaces")) {
+        return Response.json({ workspaces: [] });
+      }
+      if (url.endsWith("/api/realtime/ws-ticket")) {
+        return new Response("ticket failure", { status: 500 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const session = new WebSessionStore({
+      fetchImpl: fetchMock,
+      storage: createMemoryStorage(),
+      defaultHubUrl: "https://hub.example.workers.dev",
+    });
+    session.setAuth({
+      accessToken: "ghu_test",
+      refreshToken: null,
+      expiresAtMs: Date.now() + 3_600_000,
+      user: { id: 1, login: "alice", avatarUrl: "" },
+    });
+
+    const FakeWs = vi.fn() as unknown as typeof WebSocket;
+    const gateway = new WebRealtimeHubGateway(session, FakeWs);
+    try {
+      const status = await gateway.reconnect();
+      expect(status.state).toBe("error");
+      expect(status.lastError).toContain("500");
+      expect(FakeWs).not.toHaveBeenCalled();
+    } finally {
+      session.clearAuth();
+    }
+  });
+
+  it("evicts LRU image blob URLs past cache cap and revokes them on sign-out", async () => {
+    let seq = 0;
+    const createSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation(() => `blob:mock-${++seq}`);
+    const revokeSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => undefined);
+
+    try {
+      const fetchMock: typeof fetch = vi.fn(async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.endsWith("/api/auth/exchange")) {
+          return Response.json({
+            sessionToken: "hub_jwt_1",
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            installationIds: [77],
+          });
+        }
+        if (url.includes("/chat/attachments/")) {
+          return new Response(new Blob(["img"], { type: "image/png" }), {
+            status: 200,
+          });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      });
+      const session = new WebSessionStore({
+        fetchImpl: fetchMock,
+        storage: createMemoryStorage(),
+        defaultHubUrl: "https://hub.example.workers.dev",
+      });
+      session.setAuth({
+        accessToken: "ghu_test",
+        refreshToken: null,
+        expiresAtMs: Date.now() + 3_600_000,
+        user: { id: 1, login: "alice", avatarUrl: "" },
+      });
+      session.setSharedWorkspaces([
+        {
+          workspaceId: "ws-1",
+          installationId: 77,
+          baseRepositoryId: "repo-1",
+          baseRepositoryFullName: "acme/docs",
+          name: "Workspace 1",
+          docsRepositoryId: "repo-1",
+          docsRepositoryFullName: "acme/docs",
+          projectId: "PVT_1",
+          projectOwner: "acme",
+          projectNumber: 1,
+          projectTitle: "Roadmap",
+          projectScope: "organization",
+          updatedAt: "2026-12-01T00:00:00Z",
+          updatedByLogin: "alice",
+        },
+      ]);
+
+      const gateway = new WebRealtimeHubGateway(session);
+      for (let i = 1; i <= 51; i += 1) {
+        await gateway.getChatImageDataUrl("ws-1", `att-${i}`);
+      }
+      expect(createSpy).toHaveBeenCalledTimes(51);
+      expect(revokeSpy).toHaveBeenCalledWith("blob:mock-1");
+
+      session.clearAuth();
+      expect(revokeSpy).toHaveBeenCalledWith("blob:mock-51");
+      expect(revokeSpy).toHaveBeenCalledTimes(51);
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
+  });
+
+  it("disambiguates same issue numbers across multiple repositories in project board lookup", async () => {
+    const fetchMock: typeof fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://api.github.com/graphql") {
+        return Response.json({
+          data: {
+            organization: {
+              projectV2: {
+                id: "PVT_multi",
+                title: "Multi Repo Board",
+                fields: { nodes: [] },
+                items: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    {
+                      id: "PVTI_a",
+                      content: {
+                        __typename: "Issue",
+                        id: "I_a",
+                        number: 10,
+                        title: "Issue 10 in Repo A",
+                        url: "https://github.com/acme/repo-a/issues/10",
+                        body: "Body A",
+                        repository: { nameWithOwner: "acme/repo-a" },
+                        assignees: { nodes: [] },
+                        labels: { nodes: [] },
+                        subIssues: { nodes: [] },
+                      },
+                      fieldValues: { nodes: [] },
+                    },
+                    {
+                      id: "PVTI_b",
+                      content: {
+                        __typename: "Issue",
+                        id: "I_b",
+                        number: 10,
+                        title: "Issue 10 in Repo B",
+                        url: "https://github.com/acme/repo-b/issues/10",
+                        body: "Body B",
+                        repository: { nameWithOwner: "acme/repo-b" },
+                        assignees: { nodes: [] },
+                        labels: { nodes: [] },
+                        subIssues: { nodes: [] },
+                      },
+                      fieldValues: { nodes: [] },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const session = new WebSessionStore({
+      fetchImpl: fetchMock,
+      storage: createMemoryStorage(),
+      defaultHubUrl: "https://hub.example.workers.dev",
+    });
+    session.setAuth({
+      accessToken: "ghu_test",
+      refreshToken: null,
+      expiresAtMs: Date.now() + 3_600_000,
+      user: { id: 1, login: "alice", avatarUrl: "" },
+    });
+    session.setSharedWorkspaces([
+      {
+        workspaceId: "ws-1",
+        installationId: 77,
+        baseRepositoryId: "repo-1",
+        baseRepositoryFullName: "acme/docs",
+        name: "Workspace 1",
+        docsRepositoryId: "repo-1",
+        docsRepositoryFullName: "acme/docs",
+        projectId: "PVT_multi",
+        projectOwner: "acme",
+        projectNumber: 1,
+        projectTitle: "Multi Repo Board",
+        projectScope: "organization",
+        updatedAt: "2026-12-01T00:00:00Z",
+        updatedByLogin: "alice",
+      },
+    ]);
+    session.setActiveWorkspaceId("ws-1");
+
+    const gateway = new WebProjectBoardGateway(session);
+    await expect(gateway.getIssueDetail(10)).rejects.toThrow("여러 저장소");
+
+    const detailA = await gateway.getIssueDetail(10, "acme/repo-a");
+    expect(detailA.title).toBe("Issue 10 in Repo A");
+    expect(detailA.repositoryFullName).toBe("acme/repo-a");
+
+    const detailB = await gateway.getIssueDetail(10, "acme/repo-b");
+    expect(detailB.title).toBe("Issue 10 in Repo B");
+    expect(detailB.repositoryFullName).toBe("acme/repo-b");
+  });
+
+  it("loads shared workspace GitHub projects on cold start and refreshes stale workspace caches", async () => {
+    let apiWorkspacesCalls = 0;
+    const fetchMock: typeof fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/auth/exchange")) {
+        return Response.json({
+          sessionToken: "hub_jwt_1",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          installationIds: [55],
+        });
+      }
+      if (url.endsWith("/api/workspaces")) {
+        apiWorkspacesCalls += 1;
+        return Response.json({
+          workspaces: [
+            {
+              workspaceId: "ws-team",
+              installationId: 55,
+              baseRepositoryId: "repo-team",
+              baseRepositoryFullName: "acme/docs",
+              name: "Team Workspace",
+              docsRepositoryId: "repo-team",
+              docsRepositoryFullName: "acme/docs",
+              projectId: "PVT_12",
+              projectOwner: "acme",
+              projectNumber: 12,
+              projectTitle: "Team Roadmap",
+              projectScope: "organization",
+              updatedAt: "2026-12-02T00:00:00Z",
+              updatedByLogin: "teammate",
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const session = new WebSessionStore({
+      fetchImpl: fetchMock,
+      storage: createMemoryStorage(),
+      defaultHubUrl: "https://hub.example.workers.dev",
+    });
+    session.setAuth({
+      accessToken: "ghu_test",
+      refreshToken: null,
+      expiresAtMs: Date.now() + 3_600_000,
+      user: { id: 1, login: "alice", avatarUrl: "" },
+    });
+
+    const realtime = new WebRealtimeHubGateway(session);
+    const boardGateway = new WebProjectBoardGateway(session, () =>
+      realtime.listSharedWorkspaces(),
+    );
+
+    const linkedProjects = await boardGateway.listLinkedProjects();
+    expect(linkedProjects).toEqual([
+      {
+        id: "PVT_12",
+        owner: "acme",
+        number: 12,
+        title: "Team Roadmap",
+        scope: "organization",
+      },
+    ]);
+    expect(apiWorkspacesCalls).toBe(1);
+
+    // Even if session has stale cached workspaces without project info, listWorkspaces refreshes from Worker.
+    session.setSharedWorkspaces([
+      {
+        workspaceId: "ws-stale",
+        installationId: 55,
+        baseRepositoryId: "repo-old",
+        baseRepositoryFullName: "acme/old",
+        name: "Old Workspace",
+        docsRepositoryId: "repo-old",
+        docsRepositoryFullName: "acme/old",
+        projectOwner: null,
+        projectNumber: null,
+        projectTitle: null,
+        updatedAt: "2026-11-01T00:00:00Z",
+        updatedByLogin: "alice",
+      },
+    ]);
+    const docsRepoGateway = new WebDocsRepositoryGateway(session, realtime);
+    const refreshed = await docsRepoGateway.listWorkspaces();
+    expect(apiWorkspacesCalls).toBe(2);
+    expect(refreshed.workspaces).toHaveLength(1);
+    expect(refreshed.workspaces[0]?.project?.number).toBe(12);
+  });
+
+  it("paginates document history across multiple pages using cursor", async () => {
+    const requestedUrls: string[] = [];
+    const page1Commits = Array.from({ length: 21 }, (_, idx) => ({
+      sha: `sha-${idx + 1}`,
+      commit: {
+        message: `Commit ${idx + 1}`,
+        author: { name: "Alice", date: "2026-12-01T00:00:00Z" },
+      },
+    }));
+    const page2Commits = [
+      page1Commits[19], // boundary commit returned by GitHub ?sha=sha-20
+      {
+        sha: "sha-21",
+        commit: {
+          message: "Commit 21",
+          author: { name: "Alice", date: "2026-11-30T00:00:00Z" },
+        },
+      },
+    ];
+
+    const fetchMock: typeof fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requestedUrls.push(url);
+      if (url === "https://api.github.com/repos/acme/docs") {
+        return Response.json({ default_branch: "main" });
+      }
+      if (url.includes("git/trees/main")) {
+        return Response.json({
+          tree: [{ path: "docs/spec.md", type: "blob", sha: "blob-1" }],
+          truncated: false,
+        });
+      }
+      if (url.includes("/commits?") && url.includes("sha=main")) {
+        return Response.json(page1Commits);
+      }
+      if (url.includes("/commits?") && url.includes("sha=sha-20")) {
+        return Response.json(page2Commits);
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const session = new WebSessionStore({
+      fetchImpl: fetchMock,
+      storage: createMemoryStorage(),
+      defaultHubUrl: "https://hub.example.workers.dev",
+    });
+    session.setAuth({
+      accessToken: "ghu_test",
+      refreshToken: null,
+      expiresAtMs: Date.now() + 3_600_000,
+      user: { id: 1, login: "alice", avatarUrl: "" },
+    });
+    session.setSharedWorkspaces([
+      {
+        workspaceId: "ws-1",
+        installationId: 77,
+        baseRepositoryId: "repo-docs",
+        baseRepositoryFullName: "acme/docs",
+        name: "Docs Workspace",
+        docsRepositoryId: "repo-docs",
+        docsRepositoryFullName: "acme/docs",
+        projectOwner: null,
+        projectNumber: null,
+        projectTitle: null,
+        updatedAt: "2026-12-01T00:00:00Z",
+        updatedByLogin: "alice",
+      },
+    ]);
+    session.setActiveWorkspaceId("ws-1");
+
+    const docsGateway = new WebDocumentsGateway(session);
+    const snapshot = await docsGateway.startSession("req-1");
+
+    const firstPage = await docsGateway.listDocumentHistory(
+      snapshot.sessionId,
+      "docs/spec.md",
+      null,
+    );
+    expect(firstPage.items).toHaveLength(20);
+    expect(firstPage.items[0]?.commitOid).toBe("sha-1");
+    expect(firstPage.items[19]?.commitOid).toBe("sha-20");
+    expect(firstPage.nextCursor).toEqual({
+      beforeCommitOid: "sha-20",
+      trackedPath: "docs/spec.md",
+    });
+
+    const secondPage = await docsGateway.listDocumentHistory(
+      snapshot.sessionId,
+      "docs/spec.md",
+      firstPage.nextCursor,
+    );
+    expect(secondPage.items).toHaveLength(1);
+    expect(secondPage.items[0]?.commitOid).toBe("sha-21");
+    expect(secondPage.nextCursor).toBeNull();
+    expect(requestedUrls.some((u) => u.includes("sha=sha-20&per_page=22"))).toBe(
+      true,
+    );
   });
 });

@@ -17,6 +17,7 @@ import type {
   WorkspaceTeamAssignees,
   WorkspaceTeamAssigneesSnapshot,
 } from "@/features/project-board/model";
+import type { SharedWorkspaceRecord } from "@/features/realtime/model";
 import {
   sharedWorkspaceToHubWorkspace,
   type WebSessionStore,
@@ -284,10 +285,14 @@ function findMatchingOption(
 export class WebProjectBoardGateway implements ProjectBoardGateway {
   private cachedBoards = new Map<string, ProjectBoard>();
   private cachedItemMeta = new Map<string, Map<string, ParsedItemMeta>>();
+  private cachedItemsByNumber = new Map<string, Map<number, ParsedItemMeta[]>>();
   private cachedProjectIds = new Map<string, string>();
   private cachedFields = new Map<string, ProjectSchemaField[]>();
 
-  constructor(private readonly session: WebSessionStore) {}
+  constructor(
+    private readonly session: WebSessionStore,
+    private readonly loadSharedWorkspaces?: () => Promise<SharedWorkspaceRecord[]>,
+  ) {}
 
   private getActiveProject(): ResolvedGithubProject | null {
     return this.session.getActiveHubWorkspace()?.project ?? null;
@@ -299,6 +304,27 @@ export class WebProjectBoardGateway implements ProjectBoardGateway {
 
   private itemKey(issueNumber: number, repoFullName?: string | null): string {
     return `${(repoFullName ?? "").toLowerCase()}#${issueNumber}`;
+  }
+
+  private lookupItemMeta(
+    key: string,
+    issueNumber: number,
+    repositoryFullName?: string | null,
+  ): ParsedItemMeta | null {
+    const metaMap = this.cachedItemMeta.get(key);
+    if (!metaMap) {
+      return null;
+    }
+    if (repositoryFullName) {
+      return metaMap.get(this.itemKey(issueNumber, repositoryFullName)) ?? null;
+    }
+    const candidates = this.cachedItemsByNumber.get(key)?.get(issueNumber) ?? [];
+    if (candidates.length > 1) {
+      throw new Error(
+        `#${issueNumber} 이슈가 여러 저장소에 존재합니다. 저장소를 지정해 주세요.`,
+      );
+    }
+    return candidates[0] ?? null;
   }
 
   async getProjectBoard(): Promise<ProjectBoard> {
@@ -379,6 +405,7 @@ export class WebProjectBoardGateway implements ProjectBoardGateway {
     this.cachedProjectIds.set(key, projectNodeId);
 
     const metaMap = new Map<string, ParsedItemMeta>();
+    const byNumber = new Map<number, ParsedItemMeta[]>();
     const byUrl = new Map<string, ParsedItemMeta>();
     let skipped = 0;
 
@@ -459,7 +486,9 @@ export class WebProjectBoardGateway implements ProjectBoardGateway {
       };
 
       metaMap.set(this.itemKey(issueContent.number, repoFullName), meta);
-      metaMap.set(this.itemKey(issueContent.number, null), meta);
+      const list = byNumber.get(issueContent.number) ?? [];
+      list.push(meta);
+      byNumber.set(issueContent.number, list);
       byUrl.set(issueContent.url, meta);
     }
 
@@ -490,6 +519,7 @@ export class WebProjectBoardGateway implements ProjectBoardGateway {
     };
 
     this.cachedItemMeta.set(key, metaMap);
+    this.cachedItemsByNumber.set(key, byNumber);
     this.cachedBoards.set(key, board);
     return board;
   }
@@ -596,8 +626,19 @@ export class WebProjectBoardGateway implements ProjectBoardGateway {
   }
 
   async listLinkedProjects(): Promise<ResolvedGithubProject[]> {
-    return this.session
-      .getSharedWorkspaces()
+    let workspaces = this.session.getSharedWorkspaces();
+    if (
+      workspaces.length === 0 &&
+      this.session.getAuth() &&
+      this.loadSharedWorkspaces
+    ) {
+      try {
+        workspaces = await this.loadSharedWorkspaces();
+      } catch {
+        workspaces = this.session.getSharedWorkspaces();
+      }
+    }
+    return workspaces
       .map(sharedWorkspaceToHubWorkspace)
       .map((w) => w.project)
       .filter((p): p is ResolvedGithubProject => p !== null);
@@ -617,9 +658,7 @@ export class WebProjectBoardGateway implements ProjectBoardGateway {
       await this.syncProjectBoard();
       metaMap = this.cachedItemMeta.get(key);
     }
-    const meta =
-      metaMap?.get(this.itemKey(issueNumber, repositoryFullName)) ??
-      metaMap?.get(this.itemKey(issueNumber, null));
+    const meta = this.lookupItemMeta(key, issueNumber, repositoryFullName);
     if (!meta) {
       throw new Error(`#${issueNumber} 이슈 정보를 보드에서 찾을 수 없습니다.`);
     }
@@ -636,11 +675,20 @@ export class WebProjectBoardGateway implements ProjectBoardGateway {
       priorityOptions = [];
     }
 
-    const predecessor =
-      meta.issue.dependsOn && metaMap
-        ? metaMap.get(this.itemKey(meta.issue.dependsOn, meta.repositoryFullName)) ??
-          metaMap.get(this.itemKey(meta.issue.dependsOn, null))
-        : null;
+    let predecessor: ParsedItemMeta | null = null;
+    if (meta.issue.dependsOn && metaMap) {
+      predecessor =
+        metaMap.get(
+          this.itemKey(meta.issue.dependsOn, meta.repositoryFullName),
+        ) ?? null;
+      if (!predecessor) {
+        const candidates =
+          this.cachedItemsByNumber.get(key)?.get(meta.issue.dependsOn) ?? [];
+        if (candidates.length === 1) {
+          predecessor = candidates[0] ?? null;
+        }
+      }
+    }
     const predecessorDone = predecessor
       ? predecessor.issue.status === "done"
       : true;
@@ -686,10 +734,11 @@ export class WebProjectBoardGateway implements ProjectBoardGateway {
       await this.syncProjectBoard();
       metaMap = this.cachedItemMeta.get(key);
     }
-    const meta =
-      metaMap?.get(
-        this.itemKey(request.issueNumber, request.repositoryFullName),
-      ) ?? metaMap?.get(this.itemKey(request.issueNumber, null));
+    const meta = this.lookupItemMeta(
+      key,
+      request.issueNumber,
+      request.repositoryFullName,
+    );
     if (!meta) {
       throw new Error("보드 항목을 찾을 수 없습니다.");
     }

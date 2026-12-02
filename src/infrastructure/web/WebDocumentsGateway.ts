@@ -670,14 +670,17 @@ export class WebDocumentsGateway implements DocumentsGateway {
   async listDocumentHistory(
     sessionId: string,
     path: string,
-    _cursor: HistoryCursor | null,
+    cursor: HistoryCursor | null,
   ): Promise<HistoryPage> {
     const session = this.sessions.get(sessionId);
     if (!session) {
       return { items: [], nextCursor: null };
     }
+    const targetPath = cursor?.trackedPath || path;
+    const targetSha = cursor?.beforeCommitOid || session.branch;
+    const perPage = cursor ? 22 : 21;
     const res = await this.sessionStore.githubRestFetch(
-      `/repos/${session.repositoryFullName}/commits?path=${encodeURIComponent(path)}&sha=${encodeURIComponent(session.branch)}&per_page=20`,
+      `/repos/${session.repositoryFullName}/commits?path=${encodeURIComponent(targetPath)}&sha=${encodeURIComponent(targetSha)}&per_page=${perPage}`,
     );
     if (!res.ok) {
       return { items: [], nextCursor: null };
@@ -689,22 +692,30 @@ export class WebDocumentsGateway implements DocumentsGateway {
         author?: { name?: string; date?: string };
       };
     }>;
-    const items = commits
-      .filter((c): c is { sha: string; commit?: typeof c.commit } => Boolean(c.sha))
-      .map((c) => {
-        const ms = Date.parse(c.commit?.author?.date ?? "");
-        return {
-          commitOid: c.sha,
-          shortOid: c.sha.slice(0, 7),
-          pathAtCommit: path,
-          authorName: c.commit?.author?.name ?? "Unknown",
-          authoredAtUnix: Number.isFinite(ms)
-            ? Math.floor(ms / 1000)
-            : Math.floor(Date.now() / 1000),
-          message: (c.commit?.message ?? "").split("\n")[0] ?? "",
-        };
-      });
-    return { items, nextCursor: null };
+    const validCommits = commits.filter(
+      (c): c is { sha: string; commit?: typeof c.commit } =>
+        Boolean(c.sha) && c.sha !== cursor?.beforeCommitOid,
+    );
+    const hasMore = validCommits.length > 20;
+    const items = validCommits.slice(0, 20).map((c) => {
+      const ms = Date.parse(c.commit?.author?.date ?? "");
+      return {
+        commitOid: c.sha,
+        shortOid: c.sha.slice(0, 7),
+        pathAtCommit: targetPath,
+        authorName: c.commit?.author?.name ?? "Unknown",
+        authoredAtUnix: Number.isFinite(ms)
+          ? Math.floor(ms / 1000)
+          : Math.floor(Date.now() / 1000),
+        message: (c.commit?.message ?? "").split("\n")[0] ?? "",
+      };
+    });
+    const lastItem = items[items.length - 1];
+    const nextCursor: HistoryCursor | null =
+      hasMore && lastItem
+        ? { beforeCommitOid: lastItem.commitOid, trackedPath: targetPath }
+        : null;
+    return { items, nextCursor };
   }
 
   async readDocumentVersion(

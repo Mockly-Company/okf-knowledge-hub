@@ -46,11 +46,11 @@ export class WebDocsRepositoryGateway implements DocsRepositoryGateway {
     }
 
     let records = this.session.getSharedWorkspaces();
-    if (records.length === 0) {
+    if (this.session.getAuth()) {
       try {
         records = await this.realtime.listSharedWorkspaces();
       } catch {
-        records = [];
+        records = this.session.getSharedWorkspaces();
       }
     }
 

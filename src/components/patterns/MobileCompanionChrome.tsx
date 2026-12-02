@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useOptionalActiveProject } from "@/features/active-project/ActiveProjectProvider";
 import { useOptionalPersonalDashboard } from "@/features/dashboard/PersonalDashboardProvider";
-import { useDocuments } from "@/features/documents/DocumentsProvider";
+import { useOptionalDocuments } from "@/features/documents/DocumentsProvider";
 import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider";
 import { resolveWorkspaceDisplayTitle } from "@/features/realtime/workspaceAlias";
 import { useWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
@@ -166,7 +166,7 @@ export function MobileBottomNav() {
   const activeProject = useOptionalActiveProject();
   const dashboard = useOptionalPersonalDashboard();
   const realtime = useOptionalRealtimeHub();
-  const { showDocumentsHome } = useDocuments();
+  const documents = useOptionalDocuments();
 
   const currentWorkspace = activeProject?.activeWorkspace ?? null;
   const unreadDashboardCount =
@@ -187,12 +187,16 @@ export function MobileBottomNav() {
             : to === "/chat"
               ? unreadChatCount
               : 0;
+        const badgeDisplay = badgeCount > 99 ? "99+" : String(badgeCount);
+        const ariaLabel =
+          badgeCount > 0 ? `${label} (읽지 않은 항목 ${badgeDisplay}개)` : undefined;
         return (
           <NavLink
             key={to}
             to={to}
             end={end}
-            beforeNavigate={to === "/documents" ? showDocumentsHome : undefined}
+            aria-label={ariaLabel}
+            beforeNavigate={to === "/documents" ? documents?.showDocumentsHome : undefined}
             className={({ isActive }) =>
               cn(
                 "mobile-bottom-nav__item",
