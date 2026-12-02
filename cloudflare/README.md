@@ -57,5 +57,5 @@ GitHub Secrets에 Cloudflare API 토큰을 저장하지 않고, Cloudflare 대�
 - **Root directory**: `/`
 - **Build command**: `pnpm build && cd cloudflare && pnpm install --frozen-lockfile && pnpm test && pnpm typecheck`
 - **Deploy command**: `cd cloudflare && pnpm exec wrangler deploy`
-- **Build variables**: `NODE_VERSION=22.12.0`
+- **Build variables**: `NODE_VERSION=22` (`22.13.0` 이상 권장, `22.12.0`에서도 `vitest.config.ts`가 `--experimental-sqlite`를 자동 적용)
 - **Build watch paths (Include)**: `src/*`, `public/*`, `index.html`, `package.json`, `pnpm-lock.yaml`, `vite.config.ts`, `tsconfig*`, `cloudflare/*` (**Exclude**: `*.md`)
