@@ -1098,11 +1098,7 @@ impl LocalSettingsService {
                 return Ok(None);
             }
             if !trimmed.is_empty() {
-                let normalized = normalize_realtime_hub_url(trimmed)?;
-                if normalized == LEGACY_OFFICIAL_REALTIME_HUB_URL {
-                    return Ok(Some(OFFICIAL_REALTIME_HUB_URL.to_owned()));
-                }
-                return Ok(Some(normalized));
+                return resolve_realtime_hub_url_value(trimmed).map(Some);
             }
         }
         let runtime = std::env::var("OKHUB_REALTIME_HUB_URL").ok();
@@ -1116,7 +1112,7 @@ impl LocalSettingsService {
                     .filter(|s| !s.is_empty())
             });
         let resolved = env_url.unwrap_or(default_realtime_hub_url());
-        normalize_realtime_hub_url(resolved).map(Some)
+        resolve_realtime_hub_url_value(resolved).map(Some)
     }
 
     pub fn set_realtime_hub_url(&self, url: Option<&str>) -> Result<Option<String>, AppError> {
@@ -1129,6 +1125,14 @@ impl LocalSettingsService {
         self.store.write(REALTIME_HUB_URL_KEY, &normalized)?;
         Ok(Some(normalized))
     }
+}
+
+pub(crate) fn resolve_realtime_hub_url_value(raw: &str) -> Result<String, AppError> {
+    let normalized = normalize_realtime_hub_url(raw)?;
+    if normalized == LEGACY_OFFICIAL_REALTIME_HUB_URL {
+        return Ok(OFFICIAL_REALTIME_HUB_URL.to_owned());
+    }
+    Ok(normalized)
 }
 
 pub(crate) fn normalize_realtime_hub_url(raw: &str) -> Result<String, AppError> {
@@ -2389,6 +2393,11 @@ mod tests {
         assert_eq!(
             service.get_realtime_hub_url().unwrap().as_deref(),
             Some(OFFICIAL_REALTIME_HUB_URL)
+        );
+        assert_eq!(
+            resolve_realtime_hub_url_value("https://okhub-realtime-hub.ehdrmsdl9999.workers.dev/")
+                .unwrap(),
+            OFFICIAL_REALTIME_HUB_URL
         );
 
         assert!(service
