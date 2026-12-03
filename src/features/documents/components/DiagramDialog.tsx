@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type PointerEvent } from "react";
 import { Maximize, Minus, Plus, RotateCcw } from "lucide-react";
-import { Button, IconButton } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/button";
 import {
   Dialog,
   DialogCloseButton,
@@ -105,9 +105,9 @@ export function DiagramDialog({ svg, open, onOpenChange }: DiagramDialogProps) {
         <DialogTitle className="sr-only">다이어그램 크게 보기</DialogTitle>
         <div className="diagram-dialog__toolbar">
           <div className="diagram-dialog__controls" role="group" aria-label="다이어그램 보기 조정">
-            <Button type="button" variant="secondary" onClick={fit}>
-              <Maximize aria-hidden="true" strokeWidth={1.75} />화면에 맞춤
-            </Button>
+            <IconButton label="화면에 맞춤" tooltip onClick={fit}>
+              <Maximize aria-hidden="true" strokeWidth={1.75} />
+            </IconButton>
             <IconButton label="축소" tooltip={false} disabled={view.zoom <= 0.5} onClick={() => zoomBy(-0.25)}>
               <Minus aria-hidden="true" strokeWidth={1.75} />
             </IconButton>

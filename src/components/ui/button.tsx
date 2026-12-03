@@ -91,10 +91,11 @@ export interface IconButtonProps
   extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "aria-label"> {
   label: string;
   tooltip?: boolean;
+  loading?: boolean;
 }
 
 export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
-  ({ className, label, tooltip = false, children, ...props }, ref) => {
+  ({ className, label, tooltip = false, loading = false, children, ...props }, ref) => {
     if (!label.trim()) {
       throw new Error("IconButton requires a nonempty label");
     }
@@ -106,9 +107,10 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
         data-variant="icon"
         aria-label={label}
         className={cn(iconButtonClassName, className)}
+        loading={loading}
         {...props}
       >
-        {children}
+        {loading ? null : children}
       </Button>
     );
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { ArrowLeft, ArrowRight, ExternalLink, Map as MapIcon, X } from "lucide-react";
-import { Button, IconButton } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/button";
 import { UnstyledButton } from "@/components/ui/unstyled-button";
 import { normalizeDocumentPath } from "../model";
 
@@ -237,15 +237,15 @@ export function DocumentWorkbenchTabs({
       </div>
 
       {activePath && onOpenNewWindow ? (
-        <Button
+        <IconButton
           type="button"
-          variant="ghost"
+          label="새 창으로 열기"
+          tooltip
           className="document-workbench-tabs__popout"
           onClick={() => onOpenNewWindow(activePath)}
         >
-          <ExternalLink aria-hidden="true" />
-          새 창으로 열기
-        </Button>
+          <ExternalLink aria-hidden="true" strokeWidth={1.75} />
+        </IconButton>
       ) : null}
     </div>
   );

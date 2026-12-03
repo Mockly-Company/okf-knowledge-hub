@@ -79,6 +79,13 @@ describe("StandaloneDocumentWindowPage", () => {
     )) as HTMLIFrameElement;
     expect(firstFrame).toBeVisible();
 
+    const duplicate = screen.getByRole("button", { name: "새 창으로 복제" });
+    expect(duplicate).not.toHaveTextContent(/\S/);
+    await user.click(duplicate);
+    expect(gateway.openedWindows).toContainEqual(
+      expect.objectContaining({ path: "docs/domains/dashboard/prd.md", viewMode: "html" }),
+    );
+
     const srcDoc = firstFrame.getAttribute("srcdoc") ?? "";
     const channel = /var ch="([^"]+)"/.exec(srcDoc)![1]!;
 

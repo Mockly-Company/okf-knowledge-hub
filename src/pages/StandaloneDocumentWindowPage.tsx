@@ -351,9 +351,10 @@ export function StandaloneDocumentWindowPage({
             </TabsList>
           ) : null}
           {documentsGateway.openDocumentWindow ? (
-            <Button
+            <IconButton
               type="button"
-              variant="secondary"
+              label="새 창으로 복제"
+              tooltip
               onClick={() =>
                 void documentsGateway.openDocumentWindow?.(
                   currentEntry.path,
@@ -363,9 +364,8 @@ export function StandaloneDocumentWindowPage({
                 )
               }
             >
-              <ExternalLink aria-hidden="true" size={14} />
-              새 창으로 복제
-            </Button>
+              <ExternalLink aria-hidden="true" strokeWidth={1.75} />
+            </IconButton>
           ) : null}
         </div>
       </header>

@@ -54,7 +54,9 @@ describe("DiagramDialog", () => {
 
   it("fits with 24px margins and zooms around the canvas center", async () => {
     const { user, drawing } = setup();
-    await user.click(screen.getByRole("button", { name: "화면에 맞춤" }));
+    const fitButton = screen.getByRole("button", { name: "화면에 맞춤" });
+    expect(fitButton).not.toHaveTextContent(/\S/);
+    await user.click(fitButton);
     expect(screen.getByText("150%")).toBeVisible();
     expect(drawing).toHaveStyle({ width: "640px", height: "320px", transform: "translate(24px, 24px) scale(1.5)" });
     await user.click(screen.getByRole("button", { name: "확대" }));

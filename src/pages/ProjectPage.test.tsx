@@ -1826,6 +1826,7 @@ describe("ProjectPage project switching", () => {
       name: "담당 설정",
     });
     const refreshBtn = screen.getByRole("button", { name: "새로고침" });
+    expect(refreshBtn).not.toHaveTextContent(/\S/);
     expect(
       disabledSettingsBtn.compareDocumentPosition(refreshBtn) &
         Node.DOCUMENT_POSITION_FOLLOWING,
