@@ -15,6 +15,7 @@ export function StandaloneChatWindowPage({
   const realtime = useOptionalRealtimeHub();
   const workspaceId = searchParams.get("workspaceId")?.trim() || null;
   const title = searchParams.get("title")?.trim() || null;
+  const transferId = searchParams.get("draftTransfer") || undefined;
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
 
   async function toggleAlwaysOnTop() {
@@ -31,6 +32,7 @@ export function StandaloneChatWindowPage({
   return (
     <ChatPage
       standalone
+      draftTransferId={transferId}
       workspaceIdOverride={workspaceId}
       workspaceTitleOverride={title}
       projectBoardGateway={projectBoardGateway}

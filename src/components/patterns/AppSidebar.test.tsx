@@ -1,6 +1,6 @@
 import { createRef } from "react";
 import axe from "axe-core";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -55,6 +55,41 @@ describe("AppSidebar", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("focuses only the current workspace's separate chat and opens the main chat after it closes", async () => {
+    const user = userEvent.setup();
+    const account = FakeWorkspaceConnectionGateway.connected();
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{ id: "alpha", title: "Alpha", project: null, docsRepository: null }];
+    docs.activeWorkspaceId = "alpha";
+    const realtime = FakeRealtimeHubGateway.connected();
+    realtime.openChatWindows = new Set(["alpha", "beta"]);
+    function CurrentPage() {
+      const route = useLocation();
+      return <output aria-label="현재 페이지">{route.pathname}{route.search}</output>;
+    }
+    render(<TestQueryProvider><MemoryRouter initialEntries={["/project?view=mine"]}>
+      <WorkspaceConnectionProvider gateway={account}>
+        <ActiveProjectProvider projectGateway={FakeProjectBoardGateway.empty()} docsRepositoryGateway={docs}>
+          <RealtimeHubProvider gateway={realtime}>
+            <DocumentsProvider gateway={new FakeDocumentsGateway()}>
+              <AppSidebar collapseButtonRef={createRef()} onCollapse={() => {}} />
+              <CurrentPage />
+            </DocumentsProvider>
+          </RealtimeHubProvider>
+        </ActiveProjectProvider>
+      </WorkspaceConnectionProvider>
+    </MemoryRouter></TestQueryProvider>);
+    await screen.findByRole("button", { name: /워크스페이스 전환, 현재 Alpha/ });
+    const chat = screen.getByRole("link", { name: "팀 채팅" });
+    await user.click(chat);
+    await waitFor(() => expect(realtime.calls).toContainEqual({ method: "focusChatWindow", args: { workspaceId: "alpha" } }));
+    expect(screen.getByLabelText("현재 페이지")).toHaveTextContent("/project?view=mine");
+    realtime.openChatWindows.delete("alpha");
+    await user.click(chat);
+    await waitFor(() => expect(screen.getByLabelText("현재 페이지")).toHaveTextContent("/chat"));
+    expect(realtime.calls).not.toContainEqual(expect.objectContaining({ method: "openChatWindow" }));
   });
 
   it("shows the authenticated GitHub identity without duplicating workspace context", async () => {

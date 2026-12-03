@@ -58,6 +58,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .manage(realtime::chat_window_draft::ChatWindowDrafts::default())
         .setup(|app| {
             use tauri::Manager;
 
@@ -240,6 +241,9 @@ pub fn run() {
             commands::realtime::realtime_set_chat_reaction,
             commands::realtime::get_workspace_chat_image_data_url,
             commands::realtime::open_chat_window,
+            commands::realtime::focus_chat_window,
+            commands::realtime::abort_chat_window,
+            commands::realtime::chat_window_draft,
             commands::realtime::set_chat_window_always_on_top,
         ])
         .run(tauri::generate_context!())

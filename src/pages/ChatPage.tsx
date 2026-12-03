@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -41,7 +41,6 @@ import type { ProjectBoardGateway } from "@/features/project-board/ProjectBoardG
 import {
   compressImageToWebp,
   ALLOWED_IMAGE_MIME_TYPES,
-  type CompressedWebpImage,
 } from "@/features/realtime/imageCompression";
 import {
   ChatEmojiPicker,
@@ -68,11 +67,14 @@ import { useOptionalWorkspaceConnection } from "@/features/workspace-connection/
 import { copyChatImage } from "@/infrastructure/realtime/copyChatImage";
 import { copyToClipboard } from "@/infrastructure/web/webRuntime";
 import { usePwaRuntime } from "@/features/pwa/PwaRuntimeContext";
+import { fileBytesBase64, loadWindowDraft, stageWindowDraft, waitForWindowDraft, type ChatWindowDraft, type DraftAttachment, type MentionRange } from "@/features/realtime/chatWindowDraft";
+import { useNavigationGuard } from "@/features/navigation/NavigationGuard";
 
 export interface ChatPageProps {
   workspaceIdOverride?: string | null;
   workspaceTitleOverride?: string | null;
   standalone?: boolean;
+  draftTransferId?: string;
   projectBoardGateway?: ProjectBoardGateway;
   headerExtraActions?: ReactNode;
 }
@@ -85,11 +87,6 @@ interface MergedMemberItem {
   roleLabel?: string;
 }
 
-type DraftAttachment = { localId: string } & (
-  | { kind: "image"; image: CompressedWebpImage; fileName: string }
-  | { kind: "file"; file: File }
-);
-type MentionRange = { start: number; end: number };
 const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_CHAT_ATTACHMENTS = 10;
 
@@ -120,20 +117,6 @@ function DraftMentionText({ text, ranges }: { text: string; ranges: MentionRange
       {text.endsWith("\n") ? "\u200b" : null}
     </>
   );
-}
-
-function fileBytesBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const data = typeof reader.result === "string" ? reader.result.split(",", 2)[1] : undefined;
-      if (data) resolve(data);
-      else reject(new Error("첨부 파일을 읽지 못했어요."));
-    };
-    reader.onerror = () => reject(new Error("첨부 파일을 읽지 못했어요."));
-    reader.onabort = () => reject(new Error("첨부 파일 읽기가 취소됐어요."));
-    reader.readAsDataURL(file);
-  });
 }
 
 function formatFileSize(bytes: number): string {
@@ -283,10 +266,14 @@ export function ChatPage({
   workspaceIdOverride = null,
   workspaceTitleOverride = null,
   standalone = false,
+  draftTransferId,
   projectBoardGateway,
   headerExtraActions,
 }: ChatPageProps = {}) {
   const { isWebPwa } = usePwaRuntime();
+  const navigate = useNavigate();
+  const { chatReturnTo } = useOutletContext<{ chatReturnTo?: string | null }>() ?? {};
+  const navigationGuard = useNavigationGuard();
   const isMobileViewport = useIsMobileViewport();
   const queryClient = useQueryClient();
   const activeProject = useOptionalActiveProject();
@@ -347,6 +334,9 @@ export function ChatPage({
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<DraftAttachment[]>([]);
+  const [movingDraft, setMovingDraft] = useState(false);
+  const [loadingWindowDraft, setLoadingWindowDraft] = useState(Boolean(draftTransferId));
+  const [receivedWindowDraft, setReceivedWindowDraft] = useState<string | null>(null);
   const [attachmentProgress, setAttachmentProgress] = useState<{ total: number; completed: number } | null>(null);
   const [stagingAttachments, setStagingAttachments] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -367,8 +357,12 @@ export function ChatPage({
   const attachmentRowRef = useRef<HTMLDivElement>(null);
   const attachmentLimitAnimation = useRef<Animation | null>(null);
   const stageTokenRef = useRef<symbol | null>(null);
+  const moveLock = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const attachmentSequence = useRef(0);
   const uploadedDraftAttachments = useRef(new Map<string, ChatAttachmentRecord>());
+  const receivedDraftId = useRef<string | null>(null);
   const lightboxCloseRef = useRef<HTMLButtonElement | null>(null);
   const lastFocusedBeforeLightboxRef = useRef<HTMLElement | null>(null);
   const lastTypingSentAtRef = useRef<number>(0);
@@ -378,6 +372,9 @@ export function ChatPage({
   const chatScope = JSON.stringify([workspaceId, currentUserId]);
   const scopeRef = useRef(chatScope);
   scopeRef.current = chatScope;
+  const gateway = realtime?.gateway;
+  const draftRelay = useMemo(() => !isWebPwa && gateway?.chatWindowDraft ? gateway.chatWindowDraft.bind(gateway) : null, [gateway, isWebPwa]);
+  const draftScope = useMemo(() => workspaceId && currentUserId !== null ? { workspaceId, userId: currentUserId } : null, [workspaceId, currentUserId]);
   const setActiveChatWorkspace = realtime?.setActiveChatWorkspaceId;
 
   const cancelLongPress = useCallback(() => {
@@ -454,6 +451,7 @@ export function ChatPage({
     setPendingAttachments([]);
     setAttachmentProgress(null);
     uploadedDraftAttachments.current.clear();
+    receivedDraftId.current = null;
     setLightboxUrl(null);
     return () => {
       cancelLongPress();
@@ -463,6 +461,45 @@ export function ChatPage({
       }
     };
   }, [cancelLongPress, chatScope]);
+
+  useEffect(() => {
+    if (!draftRelay || !draftScope) return;
+    let active = true;
+    setLoadingWindowDraft(true);
+    void (async () => {
+      try {
+        const saved = await loadWindowDraft(draftRelay, draftScope, draftTransferId);
+        if (!active || scopeRef.current !== chatScope) return;
+        if (!saved) {
+          if (draftTransferId) setSendError("초안을 가져오지 못했어요. 원래 채팅에 초안이 남아 있어요.");
+          return;
+        }
+        if (draftTransferId && !(await draftRelay<boolean>(draftScope, { kind: "accept", id: saved.id }))) {
+          throw new Error("Draft transfer was cancelled");
+        }
+        if (!active || scopeRef.current !== chatScope) return;
+        receivedDraftId.current = saved.id;
+        setDraft(saved.draft.body);
+        setDraftMentions(saved.draft.mentions);
+        setCursorIndex(saved.draft.body.length);
+        setPendingAttachments(saved.draft.attachments);
+        for (const item of saved.draft.attachments) {
+          attachmentSequence.current = Math.max(attachmentSequence.current, Number(item.localId) || 0);
+        }
+        uploadedDraftAttachments.current = new Map(saved.draft.uploaded);
+        if (draftTransferId) setReceivedWindowDraft(JSON.stringify([chatScope, draftTransferId]));
+        if (!standalone) {
+          await draftRelay(draftScope, { kind: "clear", id: saved.id });
+          if (active) receivedDraftId.current = null;
+        }
+      } catch {
+        if (active && scopeRef.current === chatScope) setSendError("채팅 초안을 가져오지 못했어요.");
+      } finally {
+        if (active && scopeRef.current === chatScope) setLoadingWindowDraft(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [chatScope, draftRelay, draftScope, draftTransferId, standalone]);
 
   // 로컬 디스크 캐시를 즉시(0ms) 불러와 React Query 캐시에 선반영
   useEffect(() => {
@@ -750,6 +787,10 @@ export function ChatPage({
     },
     onSuccess: (created, { scope }) => {
       if (scopeRef.current !== scope) return;
+      const recoveredId = receivedDraftId.current;
+      if (recoveredId && draftRelay && draftScope) {
+        void draftRelay(draftScope, { kind: "clear", id: recoveredId }).catch(() => undefined);
+      }
       setDraft("");
       setDraftMentions([]);
       setPendingAttachments([]);
@@ -788,6 +829,110 @@ export function ChatPage({
       );
     },
   });
+
+  const draftSnapshot = useRef<ChatWindowDraft>({ body: "", mentions: [], attachments: [], uploaded: [] });
+  draftSnapshot.current = {
+    body: draft,
+    mentions: draftMentions,
+    attachments: pendingAttachments,
+    uploaded: [...uploadedDraftAttachments.current],
+  };
+  const draftTransferPending = Boolean(draftTransferId && receivedWindowDraft !== JSON.stringify([chatScope, draftTransferId]));
+  const draftLocked = movingDraft || loadingWindowDraft || draftTransferPending;
+  const closeBusy = movingDraft || loadingWindowDraft || stagingAttachments || sendMutation.isPending || composing;
+  const composerBusy = closeBusy || draftTransferPending;
+  const closeBusyRef = useRef(closeBusy);
+  closeBusyRef.current = closeBusy;
+
+  useEffect(() => {
+    if (!standalone || !draftRelay || !draftScope || !gateway?.onChatWindowClose) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void gateway.onChatWindowClose(async () => {
+      if (!active || closeBusyRef.current || moveLock.current) return false;
+      moveLock.current = true;
+      setMovingDraft(true);
+      try {
+        const current = draftSnapshot.current;
+        if (current.body || current.attachments.length > 0) {
+          const id = crypto.randomUUID();
+          await stageWindowDraft(draftRelay, draftScope, id, current);
+          receivedDraftId.current = id;
+        } else if (receivedDraftId.current) {
+          await draftRelay(draftScope, { kind: "clear", id: receivedDraftId.current });
+        }
+        return true;
+      } catch {
+        if (active) setSendError("작성 중인 내용을 보관하지 못했어요. 창을 다시 닫아 주세요.");
+        return false;
+      } finally {
+        moveLock.current = false;
+        if (active) setMovingDraft(false);
+      }
+    }).then(stop => { if (active) unlisten = stop; else stop(); }).catch(() => undefined);
+    return () => { active = false; unlisten?.(); };
+  }, [standalone, draftRelay, draftScope, gateway]);
+
+  async function detachChatWindow() {
+    if (!gateway || !workspaceId || composerBusy || moveLock.current) return;
+    const stillCurrent = () => mounted.current && scopeRef.current === chatScope;
+    let id: string | undefined;
+    let opened = false;
+    moveLock.current = true;
+    setMovingDraft(true);
+    closeComposerEmoji();
+    setSendError(null);
+    const unblock = navigationGuard.register((_continue, cancel) => cancel?.());
+    try {
+      const current = draftSnapshot.current;
+      const hasDraft = Boolean(current.body || current.attachments.length > 0);
+      if (hasDraft && (!draftRelay || !draftScope)) throw new Error("Draft relay unavailable");
+      if (!hasDraft && await gateway.focusChatWindow(workspaceId)) {
+        if (stillCurrent()) {
+          unblock();
+          void navigate(chatReturnTo ?? "/home", { replace: true });
+        }
+        return;
+      }
+      if (draftRelay && draftScope) {
+        id = crypto.randomUUID();
+        await stageWindowDraft(draftRelay, draftScope, id, current);
+      }
+      if (!stillCurrent()) throw new Error("Chat scope changed");
+      await gateway.openChatWindow(workspaceId, workspaceDisplayTitle ?? undefined, id);
+      opened = true;
+      if (id && draftRelay && draftScope && !(await waitForWindowDraft(draftRelay, draftScope, id, stillCurrent))) {
+        throw new Error("Draft not received");
+      }
+      if (id && draftRelay && draftScope) {
+        void draftRelay(draftScope, { kind: "finish", id }).catch(() => undefined);
+      }
+      if (stillCurrent()) {
+        unblock();
+        void navigate(chatReturnTo ?? "/home", { replace: true });
+      }
+    } catch {
+      const accepted = id && draftRelay && draftScope
+        ? await draftRelay<boolean>(draftScope, { kind: "cancel", id }).catch(() => null)
+        : false;
+      if (opened && id && accepted === false) {
+        await gateway.abortChatWindow?.(workspaceId, id).catch(() => undefined);
+      }
+      if (stillCurrent()) {
+        if (accepted) {
+          if (id && draftRelay && draftScope) void draftRelay(draftScope, { kind: "finish", id }).catch(() => undefined);
+          unblock();
+          void navigate(chatReturnTo ?? "/home", { replace: true });
+        } else {
+          setSendError(opened ? "초안을 옮기지 못했어요. 작성 중인 내용은 그대로예요." : "새 채팅 창을 열지 못했어요.");
+        }
+      }
+    } finally {
+      unblock();
+      moveLock.current = false;
+      if (mounted.current) setMovingDraft(false);
+    }
+  }
 
   const editMutation = useMutation({
     mutationFn: async ({
@@ -961,6 +1106,7 @@ export function ChatPage({
   }
 
   function insertComposerEmoji(emoji: string) {
+    if (draftLocked || moveLock.current) return;
     const start = composerRef.current?.selectionStart ?? cursorIndex;
     const end = composerRef.current?.selectionEnd ?? cursorIndex;
     const next = draft.slice(0, start) + emoji + draft.slice(end);
@@ -982,6 +1128,7 @@ export function ChatPage({
   }
 
   function insertMentionFromMemberClick(login: string) {
+    if (draftLocked || moveLock.current) return;
     if (!isRealtimeReady) return;
     const prefix =
       draft && !draft.endsWith(" ") && !draft.endsWith("\n") ? " " : "";
@@ -992,6 +1139,7 @@ export function ChatPage({
   }
 
   async function handleAttachFiles(fileList: FileList | File[]) {
+    if (draftLocked || moveLock.current) return;
     if (!isRealtimeReady || stageTokenRef.current || sendMutation.isPending) return;
     const availableSlots = Math.max(0, MAX_CHAT_ATTACHMENTS - pendingAttachments.length);
     if (fileList.length > availableSlots) {
@@ -1111,6 +1259,7 @@ export function ChatPage({
   }
 
   function submitDraft() {
+    if (draftLocked || moveLock.current) return;
     const trimmed = draft.trim();
     if (
       (!trimmed && pendingAttachments.length === 0) ||
@@ -1245,20 +1394,8 @@ export function ChatPage({
                 type="button"
                 label="새 창으로 열기"
                 tooltip
-                onClick={() =>
-                  void realtime.gateway
-                    .openChatWindow(
-                      workspace.id,
-                      workspaceDisplayTitle ?? undefined,
-                    )
-                    .catch((err) => {
-                      setSendError(
-                        err instanceof Error
-                          ? err.message
-                          : "새 채팅 창을 열지 못했습니다.",
-                      );
-                    })
-                }
+                disabled={composerBusy}
+                onClick={() => void detachChatWindow()}
               >
                 <ExternalLink aria-hidden="true" strokeWidth={1.75} />
               </IconButton>
@@ -1666,7 +1803,7 @@ export function ChatPage({
               {pendingAttachments.length > 0 && (
                 <div className="chat-composer__detail chat-composer__attachments"
                   role="region" aria-label="전송 전 첨부 목록" tabIndex={0}>
-                  <ChatDraftAttachments rowRef={attachmentRowRef} attachments={pendingAttachments} sending={sendMutation.isPending}
+                  <ChatDraftAttachments rowRef={attachmentRowRef} attachments={pendingAttachments} sending={sendMutation.isPending || draftLocked}
                     onRemove={(id) => {
                       uploadedDraftAttachments.current.delete(id);
                       setPendingAttachments((previous) => previous.filter((entry) => entry.localId !== id));
@@ -1703,7 +1840,7 @@ export function ChatPage({
                   label="파일 첨부"
                   className="chat-composer__attach"
                   tooltip
-                  disabled={!isRealtimeReady || stagingAttachments || sendMutation.isPending}
+                  disabled={!isRealtimeReady || stagingAttachments || sendMutation.isPending || draftLocked}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <Paperclip aria-hidden="true" strokeWidth={1.75} />
@@ -1803,13 +1940,13 @@ export function ChatPage({
                         submitDraft();
                       }
                     }}
-                    disabled={!isRealtimeReady || sendMutation.isPending}
+                    disabled={!isRealtimeReady || sendMutation.isPending || draftLocked}
                     className="chat-composer__input"
                   />
                 </div>
                 <div className="chat-composer__actions">
                   <IconButton type="button" label="이모지 넣기" tooltip ref={emojiTriggerRef}
-                    disabled={!isRealtimeReady || sendMutation.isPending} aria-expanded={emojiOpen}
+                    disabled={!isRealtimeReady || sendMutation.isPending || draftLocked} aria-expanded={emojiOpen}
                     onClick={() => setEmojiOpen((open) => !open)}>
                     <Smile aria-hidden="true" strokeWidth={1.75} />
                   </IconButton>
@@ -1825,6 +1962,7 @@ export function ChatPage({
                       className="w-[var(--control-height)] shrink-0 p-0"
                       disabled={
                         !isRealtimeReady ||
+                        draftLocked ||
                         (!draft.trim() && pendingAttachments.length === 0) ||
                         stagingAttachments ||
                         sendMutation.isPending

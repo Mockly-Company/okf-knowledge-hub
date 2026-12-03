@@ -905,6 +905,10 @@ export class WebRealtimeHubGateway implements RealtimeHubGateway {
     // Web PWA runs in a single window; chat is already open in the current tab.
   }
 
+  async focusChatWindow(): Promise<boolean> {
+    return false;
+  }
+
   async setChatWindowAlwaysOnTop(): Promise<void> {
     // Desktop-only window flag; no-op on web.
   }
