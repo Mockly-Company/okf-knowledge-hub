@@ -1,4 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -189,10 +196,34 @@ describe("Mobile PWA companion mode", () => {
       expect.stringMatching(/^\/\?_okhub_v=\d+$/),
       expect.objectContaining({ cache: "no-store" }),
     );
+
+    const absoluteSameFetch = vi.fn().mockResolvedValue(
+      new Response(
+        '<script type="module" crossorigin src="https://hub.example.com/assets/index-OLD111.js"></script>',
+        { status: 200 },
+      ),
+    );
+    expect(await webRuntime.checkForPwaUpdate(absoluteSameFetch)).toBe(false);
+
+    const querySameFetch = vi.fn().mockResolvedValue(
+      new Response(
+        '<script type="module" crossorigin src="/assets/index-OLD111.js?v=1"></script>',
+        { status: 200 },
+      ),
+    );
+    expect(await webRuntime.checkForPwaUpdate(querySameFetch)).toBe(false);
+
+    const absoluteUpdatedFetch = vi.fn().mockResolvedValue(
+      new Response(
+        '<script type="module" crossorigin src="https://hub.example.com/assets/index-NEW222.js"></script>',
+        { status: 200 },
+      ),
+    );
+    expect(await webRuntime.checkForPwaUpdate(absoluteUpdatedFetch)).toBe(true);
   });
 
-  it("hardRefreshPwa clears okhub shell caches, wakes waiting SW, and reloads", async () => {
-    const deleted: string[] = [];
+  it("hardRefreshPwa waits for controllerchange after SKIP_WAITING, preserves shell caches, and reloads", async () => {
+    const deleteCache = vi.fn().mockResolvedValue(true);
     const originalCaches = globalThis.caches;
     Object.defineProperty(globalThis, "caches", {
       configurable: true,
@@ -200,12 +231,24 @@ describe("Mobile PWA companion mode", () => {
         keys: vi
           .fn()
           .mockResolvedValue(["okhub-pwa-shell-v1", "okhub-pwa-shell-v2", "other-cache"]),
-        delete: vi.fn().mockImplementation(async (key: string) => {
-          deleted.push(key);
-          return true;
-        }),
+        delete: deleteCache,
       },
     });
+
+    const listeners = new Map<string, Set<EventListener>>();
+    const addEventListener = vi.fn((type: string, listener: EventListener) => {
+      const set = listeners.get(type) ?? new Set<EventListener>();
+      set.add(listener);
+      listeners.set(type, set);
+    });
+    const removeEventListener = vi.fn((type: string, listener: EventListener) => {
+      listeners.get(type)?.delete(listener);
+    });
+    const emit = (type: string) => {
+      for (const listener of [...(listeners.get(type) ?? [])]) {
+        listener(new Event(type));
+      }
+    };
 
     const postMessage = vi.fn();
     const update = vi.fn().mockResolvedValue(undefined);
@@ -217,21 +260,94 @@ describe("Mobile PWA companion mode", () => {
           waiting: { postMessage },
           update,
         }),
+        addEventListener,
+        removeEventListener,
       },
     });
 
     const reload = vi.fn();
     try {
-      await webRuntime.hardRefreshPwa(reload);
-      expect(postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+      const refreshPromise = webRuntime.hardRefreshPwa(reload, 1000);
+      await waitFor(() => {
+        expect(postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+      });
       expect(update).toHaveBeenCalledTimes(1);
-      expect(deleted).toEqual(["okhub-pwa-shell-v1", "okhub-pwa-shell-v2"]);
+      expect(reload).not.toHaveBeenCalled();
+
+      emit("controllerchange");
+      await refreshPromise;
+
+      expect(deleteCache).not.toHaveBeenCalled();
       expect(reload).toHaveBeenCalledTimes(1);
+      expect(removeEventListener).toHaveBeenCalledWith(
+        "controllerchange",
+        expect.any(Function),
+      );
+
+      // Timeout fallback still reloads and cleans up listener if controllerchange never fires.
+      const fallbackReload = vi.fn();
+      await webRuntime.hardRefreshPwa(fallbackReload, 20);
+      expect(fallbackReload).toHaveBeenCalledTimes(1);
+      expect(listeners.get("controllerchange")?.size ?? 0).toBe(0);
     } finally {
       Object.defineProperty(globalThis, "caches", {
         configurable: true,
         value: originalCaches,
       });
+      if (originalSw) {
+        Object.defineProperty(navigator, "serviceWorker", originalSw);
+      } else {
+        delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+      }
+    }
+  });
+
+  it("ignores initial SW controllerclaim and shows update banner on subsequent controllerchange", async () => {
+    const listeners = new Map<string, Set<EventListener>>();
+    const swMock: {
+      controller: Record<string, unknown> | null;
+      addEventListener: (type: string, listener: EventListener) => void;
+      removeEventListener: (type: string, listener: EventListener) => void;
+    } = {
+      controller: null,
+      addEventListener: (type, listener) => {
+        const set = listeners.get(type) ?? new Set<EventListener>();
+        set.add(listener);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type, listener) => {
+        listeners.get(type)?.delete(listener);
+      },
+    };
+    const emit = (type: string) => {
+      for (const listener of [...(listeners.get(type) ?? [])]) {
+        listener(new Event(type));
+      }
+    };
+    const originalSw = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: swMock,
+    });
+
+    try {
+      renderWebPwaApp("#/home");
+      await screen.findByRole("banner", { name: "모바일 상단 바" });
+
+      // First install claim (null -> controller): must NOT trigger update banner.
+      act(() => {
+        swMock.controller = {};
+        emit("controllerchange");
+      });
+      expect(screen.queryByText("새 버전이 있어요.")).not.toBeInTheDocument();
+
+      // Subsequent update (controller -> new controller): MUST show update banner.
+      act(() => {
+        swMock.controller = {};
+        emit("controllerchange");
+      });
+      expect(await screen.findByText("새 버전이 있어요.")).toBeInTheDocument();
+    } finally {
       if (originalSw) {
         Object.defineProperty(navigator, "serviceWorker", originalSw);
       } else {
@@ -252,8 +368,14 @@ describe("Mobile PWA companion mode", () => {
 
     fireEvent(window, new Event("focus"));
 
-    expect(await screen.findByText("새 버전이 있어요.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "업데이트" }));
+    const region = await screen.findByRole("region", { name: "앱 업데이트 알림" });
+    expect(region).toBeInTheDocument();
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("새 버전이 있어요.");
+    const updateButton = screen.getByRole("button", { name: "업데이트" });
+    expect(status).not.toContainElement(updateButton);
+
+    await user.click(updateButton);
     expect(hardRefreshSpy).toHaveBeenCalledTimes(1);
   });
 

@@ -350,14 +350,20 @@ export function MobileUpdateBanner() {
     return null;
   }
   return (
-    <div className="mobile-update-banner" role="status" aria-live="polite">
+    <div
+      className="mobile-update-banner"
+      role="region"
+      aria-label="앱 업데이트 알림"
+    >
       <div className="flex min-w-0 items-center gap-[var(--space-2)]">
         <RefreshCw
           aria-hidden="true"
           strokeWidth={1.75}
           className="size-4 shrink-0 text-[var(--color-primary-text)]"
         />
-        <span className="truncate">새 버전이 있어요.</span>
+        <span role="status" aria-live="polite" className="truncate">
+          새 버전이 있어요.
+        </span>
       </div>
       <Button
         type="button"
