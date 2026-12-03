@@ -489,7 +489,9 @@ describe("ChatPage", () => {
     const renderedImg = await screen.findByAltText("채팅 첨부 이미지");
     expect(renderedImg).toBeVisible();
 
-    await user.click(renderedImg);
+    const composer = screen.getByRole("textbox", { name: "팀 채팅 메시지 입력" });
+    const previewButton = screen.getByRole("button", { name: "채팅 첨부 이미지 확대 보기" });
+    await user.click(previewButton);
     const imageDialog = await screen.findByRole("dialog", { name: "이미지 확대 보기" });
     expect(imageDialog).toBeVisible();
     const copyButton = within(imageDialog).getByRole("button", { name: "이미지 복사" });
@@ -503,14 +505,24 @@ describe("ChatPage", () => {
       await waitFor(() => expect(copyButton).toBeEnabled());
     }
     copy.mockClear();
-    const composer = screen.getByRole("textbox", { name: "팀 채팅 메시지 입력" });
-    expect(fireEvent.copy(composer)).toBe(false);
+    expect(fireEvent.copy(composer)).toBe(true);
+    expect(fireEvent.keyDown(composer, { key: "c", metaKey: true })).toBe(true);
+    expect(copy).not.toHaveBeenCalled();
+    expect(fireEvent.copy(copyButton)).toBe(false);
     await waitFor(() => expect(copy).toHaveBeenCalledOnce());
+    await waitFor(() => expect(copyButton).toBeEnabled());
+    const closeButton = within(imageDialog).getByRole("button", { name: "닫기" });
+    closeButton.focus();
+    await user.tab();
+    expect(copyButton).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(closeButton).toHaveFocus();
     copy.mockRestore();
     await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "이미지 확대 보기" })).toBeNull(),
     );
+    await waitFor(() => expect(previewButton).toHaveFocus());
 
     expect(fireEvent.paste(composer, { clipboardData: { files: [], items: [] } })).toBe(true);
     expect(fireEvent.paste(composer, {

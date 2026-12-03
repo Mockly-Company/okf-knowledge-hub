@@ -7,6 +7,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -370,7 +371,7 @@ export function ChatPage({
   const attachmentSequence = useRef(0);
   const uploadedDraftAttachments = useRef(new Map<string, ChatAttachmentRecord>());
   const lightboxCloseRef = useRef<HTMLButtonElement | null>(null);
-  const lastFocusedBeforeLightboxRef = useRef<HTMLElement | null>(null);
+  const lightboxOpenerRef = useRef<HTMLButtonElement | null>(null);
   const lastTypingSentAtRef = useRef<number>(0);
   const typingStopTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
@@ -1049,65 +1050,10 @@ export function ChatPage({
     }
   }
 
-  useEffect(() => {
-    if (!lightboxUrl) {
-      return;
-    }
-    const previousFocus = document.activeElement;
-    if (previousFocus instanceof HTMLElement) {
-      lastFocusedBeforeLightboxRef.current = previousFocus;
-    }
-    requestAnimationFrame(() => {
-      lightboxCloseRef.current?.focus();
-    });
-
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closeLightbox();
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [lightboxUrl]);
-
-  useEffect(() => {
-    if (!lightboxUrl) return;
-    const onCopy = (event: Event) => {
-      event.preventDefault();
-      copyLightboxImage();
-    };
-    const onShortcut = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "c") {
-        onCopy(event);
-      }
-    };
-    // WebKit may dispatch Copy through the native Edit menu, even if the
-    // previous field still has focus when the image opens.
-    window.addEventListener("copy", onCopy, true);
-    window.addEventListener("keydown", onShortcut, true);
-    return () => {
-      window.removeEventListener("copy", onCopy, true);
-      window.removeEventListener("keydown", onShortcut, true);
-    };
-  }, [copyLightboxImage, lightboxUrl]);
-
-  function openLightbox(url: string) {
+  function openLightbox(url: string, opener: HTMLButtonElement) {
+    lightboxOpenerRef.current = opener;
     copyImage.reset();
     setLightboxUrl(url);
-  }
-
-  function closeLightbox() {
-    setLightboxUrl(null);
-    const restoreTarget = lastFocusedBeforeLightboxRef.current;
-    lastFocusedBeforeLightboxRef.current = null;
-    if (restoreTarget && restoreTarget.isConnected) {
-      requestAnimationFrame(() => {
-        restoreTarget.focus();
-      });
-    }
   }
 
   function submitDraft() {
@@ -2133,27 +2079,36 @@ export function ChatPage({
         </DialogContent>
       </Dialog>
 
-      {lightboxUrl ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="이미지 확대 보기"
-          onClick={closeLightbox}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              closeLightbox();
-            }
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-[var(--space-6)]"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative max-h-[90vh] max-w-[90vw]"
+      <Dialog open={lightboxUrl !== null} onOpenChange={(open) => { if (!open) setLightboxUrl(null); }}>
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/75" />
+          <DialogPrimitive.Content
+            aria-describedby={undefined}
+            className="fixed left-1/2 top-1/2 z-50 w-max max-h-[90vh] max-w-[90vw] -translate-x-1/2 -translate-y-1/2"
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              lightboxCloseRef.current?.focus();
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              lightboxOpenerRef.current?.focus({ preventScroll: true });
+              lightboxOpenerRef.current = null;
+            }}
+            onCopy={(event) => {
+              event.preventDefault();
+              copyLightboxImage();
+            }}
+            onKeyDown={(event) => {
+              if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "c") {
+                event.preventDefault();
+                copyLightboxImage();
+              }
+            }}
           >
+            <DialogPrimitive.Title className="sr-only">이미지 확대 보기</DialogPrimitive.Title>
             <img
               ref={lightboxImageRef}
-              src={lightboxUrl}
+              src={lightboxUrl ?? undefined}
               alt="확대된 채팅 이미지"
               className="max-h-[75dvh] max-w-[85vw] rounded-[var(--radius-lg)] object-contain shadow-2xl"
             />
@@ -2170,19 +2125,16 @@ export function ChatPage({
               >
                 {copyImage.isSuccess ? <Check aria-hidden="true" strokeWidth={1.75} /> : <Copy aria-hidden="true" strokeWidth={1.75} />}
               </IconButton>
-              <Button
-                ref={lightboxCloseRef}
-                type="button"
-                variant="secondary"
-                onClick={closeLightbox}
-              >
-                <X aria-hidden="true" strokeWidth={1.75} />
-                닫기
-              </Button>
+              <DialogPrimitive.Close asChild>
+                <Button ref={lightboxCloseRef} type="button" variant="secondary">
+                  <X aria-hidden="true" strokeWidth={1.75} />
+                  닫기
+                </Button>
+              </DialogPrimitive.Close>
             </div>
-          </div>
-        </div>
-      ) : null}
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </Dialog>
     </section>
   );
 }
@@ -2251,7 +2203,7 @@ function ChatSentAttachments({ attachments, workspaceId, gateway, enabled, onPre
   workspaceId: string;
   gateway: RealtimeHubGateway;
   enabled: boolean;
-  onPreview: (url: string) => void;
+  onPreview: (url: string, opener: HTMLButtonElement) => void;
 }) {
   const images: ReactNode[] = [], files: ReactNode[] = [];
   for (const attachment of attachments) {
@@ -2308,7 +2260,7 @@ function ChatAttachmentImage({
   attachment: ChatAttachmentRecord;
   gateway: RealtimeHubGateway;
   enabled: boolean;
-  onPreview: (url: string) => void;
+  onPreview: (url: string, opener: HTMLButtonElement) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [isVisible, setIsVisible] = useState(
@@ -2349,7 +2301,7 @@ function ChatAttachmentImage({
     <div className="chat-attachment-thumb" ref={containerRef}>
       {url ? (
         <Button type="button" variant="ghost" aria-label="채팅 첨부 이미지 확대 보기"
-          onClick={() => onPreview(url)} className="chat-attachment-thumb__open">
+          onClick={(event) => onPreview(url, event.currentTarget)} className="chat-attachment-thumb__open">
           <img src={url} alt="채팅 첨부 이미지" />
           <span className="chat-attachment-thumb__expand"><Maximize2 aria-hidden="true" strokeWidth={1.75} /></span>
         </Button>
