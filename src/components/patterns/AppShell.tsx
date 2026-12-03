@@ -20,7 +20,12 @@ import {
   type ProjectRepositoryGateway,
 } from "@/features/docs-repository/ProjectDocsRepository";
 import { AppSidebar } from "./AppSidebar";
-import { MobileBottomNav, MobileTopBar } from "./MobileCompanionChrome";
+import {
+  MobileBottomNav,
+  MobilePullToRefresh,
+  MobileTopBar,
+  MobileUpdateBanner,
+} from "./MobileCompanionChrome";
 import { usePwaRuntime } from "@/features/pwa/PwaRuntimeContext";
 
 function AppShellContent({
@@ -33,6 +38,7 @@ function AppShellContent({
   aiGateway?: AiGateway;
 }) {
   const { isWebPwa } = usePwaRuntime();
+  const shellRef = useRef<HTMLDivElement>(null);
   const location = useLocation();
   const navigate = useNavigate();
   const { account } = useWorkspaceConnection();
@@ -110,9 +116,16 @@ function AppShellContent({
   }, []);
 
   return (
-    <div className={isWebPwa ? "app-shell app-shell--pwa-mobile" : "app-shell"}>
+    <div
+      ref={shellRef}
+      className={isWebPwa ? "app-shell app-shell--pwa-mobile" : "app-shell"}
+    >
       {isWebPwa ? (
-        <MobileTopBar onOpenSidebar={() => updateSidebar(true)} />
+        <>
+          <MobileTopBar onOpenSidebar={() => updateSidebar(true)} />
+          <MobilePullToRefresh containerRef={shellRef} />
+          <MobileUpdateBanner />
+        </>
       ) : null}
       {isWebPwa && isSidebarOpen ? (
         <UnstyledButton
