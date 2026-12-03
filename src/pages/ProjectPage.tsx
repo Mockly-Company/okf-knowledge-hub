@@ -9,7 +9,7 @@ import { RefreshCw, Users } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PageHeader } from "@/components/patterns/PageHeader";
 import { StatusBadge } from "@/components/patterns/StatusBadge";
-import { Button } from "@/components/ui/button";
+import { Button, IconButton } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectOption } from "@/components/ui/select";
 import { StatusFeedback } from "@/components/ui/status-feedback";
@@ -1242,9 +1242,10 @@ export function ProjectPage({
                 </Button>
               </span>
             </Tooltip>
-            <Button
+            <IconButton
               type="button"
-              variant="secondary"
+              label="새로고침"
+              tooltip
               onClick={() => {
                 if (queryProjectId !== null) {
                   mutateBoardSync(queryProjectId);
@@ -1254,8 +1255,7 @@ export function ProjectPage({
               loading={isFetchingBoard || isSyncingBoard}
             >
               <RefreshCw aria-hidden="true" strokeWidth={1.75} />
-              새로고침
-            </Button>
+            </IconButton>
           </div>
         }
       />

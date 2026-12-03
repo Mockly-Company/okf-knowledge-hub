@@ -7,6 +7,7 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowB
 use tauri_plugin_dialog::DialogExt;
 
 use crate::error::{AppError, CommandResult, ErrorCode};
+use crate::realtime::chat_window_draft::{ChatWindowDrafts, DraftOperation, DraftWindow};
 use crate::realtime::model::{
     ChatAttachmentRecord, ChatHistoryPage, ChatMessageDeletedEvent, ChatMessageRecord,
     ChatParticipantRecord, ChatReactionRecord, ChatReactionsByMessage, ChatSyncResult,
@@ -402,10 +403,112 @@ fn chat_window_label(workspace_id: &str) -> String {
 }
 
 #[tauri::command]
+pub async fn chat_window_draft(
+    window: WebviewWindow,
+    services: State<'_, AppServices>,
+    drafts: State<'_, ChatWindowDrafts>,
+    workspace_id: String,
+    user_id: u64,
+    operation: DraftOperation,
+) -> CommandResult<serde_json::Value> {
+    let workspace = workspace_id.trim();
+    let label = chat_window_label(workspace);
+    if workspace.is_empty()
+        || workspace.len() > 512
+        || (window.label() != "main" && window.label() != label)
+    {
+        return Err(AppError::new(
+            ErrorCode::WorkspaceInvalid,
+            "채팅 창에 연결된 워크스페이스를 확인할 수 없어요.",
+        ));
+    }
+    let auth = services.auth.as_ref().ok_or_else(|| {
+        AppError::new(
+            ErrorCode::ReauthenticationRequired,
+            "GitHub 로그인이 필요해요.",
+        )
+    })?;
+    if auth.authenticated_principal().await?.id != user_id {
+        return Err(AppError::new(
+            ErrorCode::ReauthenticationRequired,
+            "GitHub 계정이 변경됐어요.",
+        ));
+    }
+    let source = if window.label() == "main" {
+        DraftWindow::Main {
+            detached_open: window.get_webview_window(&label).is_some(),
+        }
+    } else {
+        DraftWindow::Detached
+    };
+    drafts.apply((user_id, workspace.to_owned()), source, operation)
+}
+
+#[tauri::command]
+pub fn focus_chat_window(app: AppHandle, workspace_id: String) -> CommandResult<bool> {
+    let Some(window) = app.get_webview_window(&chat_window_label(workspace_id.trim())) else {
+        return Ok(false);
+    };
+    let _ = window.unminimize();
+    window
+        .show()
+        .and_then(|()| window.set_focus())
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::LocalSettingsUnavailable,
+                "채팅 창을 앞으로 가져오지 못했습니다.",
+            )
+        })?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn abort_chat_window(
+    window: WebviewWindow,
+    workspace_id: String,
+    transfer_id: uuid::Uuid,
+) -> CommandResult<()> {
+    if window.label() != "main" {
+        return Ok(());
+    }
+    let Some(detached) = window.get_webview_window(&chat_window_label(workspace_id.trim())) else {
+        return Ok(());
+    };
+    let expected = transfer_id.to_string();
+    let matches = detached
+        .url()
+        .ok()
+        .and_then(|url| {
+            let (route, query) = url.fragment()?.split_once('?')?;
+            (route == "/chat-window").then(|| {
+                url::form_urlencoded::parse(query.as_bytes())
+                    .any(|(key, val)| key == "draftTransfer" && val == expected)
+            })
+        })
+        .unwrap_or(false);
+    if matches {
+        detached.destroy().map_err(|_| {
+            AppError::new(
+                ErrorCode::LocalSettingsUnavailable,
+                "채팅 창을 닫지 못했어요.",
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn chat_window_title(workspace_name: Option<&str>) -> String {
+    workspace_name
+        .map(|name| format!("팀 채팅 · {name}"))
+        .unwrap_or_else(|| "팀 채팅".to_owned())
+}
+
+#[tauri::command]
 pub async fn open_chat_window(
     app: AppHandle,
     workspace_id: String,
     title: Option<String>,
+    transfer_id: Option<uuid::Uuid>,
 ) -> CommandResult<()> {
     let trimmed_ws = workspace_id.trim();
     if trimmed_ws.is_empty() {
@@ -420,6 +523,12 @@ pub async fn open_chat_window(
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
+        if transfer_id.is_some() {
+            return Err(AppError::new(
+                ErrorCode::LocalSettingsUnavailable,
+                "이미 열린 채팅 창에 초안을 옮기지 못했습니다.",
+            ));
+        }
         return Ok(());
     }
 
@@ -431,14 +540,14 @@ pub async fn open_chat_window(
 
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
     serializer.append_pair("workspaceId", trimmed_ws);
+    if let Some(id) = transfer_id {
+        serializer.append_pair("draftTransfer", &id.to_string());
+    }
     if let Some(title_value) = trimmed_title.as_deref() {
         serializer.append_pair("title", title_value);
     }
     let route = format!("index.html#/chat-window?{}", serializer.finish());
-    let window_title = trimmed_title
-        .as_deref()
-        .map(|name| format!("{name} — 팀 채팅"))
-        .unwrap_or_else(|| "팀 채팅 — OkHub".to_owned());
+    let window_title = chat_window_title(trimmed_title.as_deref());
 
     WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(PathBuf::from(route)))
         .title(&window_title)
@@ -473,6 +582,13 @@ pub async fn set_chat_window_always_on_top(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_window_title_identifies_chat_and_its_workspace() {
+        assert_eq!(chat_window_title(Some("OkHub")), "팀 채팅 · OkHub");
+        assert_eq!(chat_window_title(Some("디자인 팀")), "팀 채팅 · 디자인 팀");
+        assert_eq!(chat_window_title(None), "팀 채팅");
+    }
 
     #[test]
     fn save_file_suggestion_handles_nonportable_basenames() {

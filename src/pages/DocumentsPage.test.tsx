@@ -1313,12 +1313,11 @@ describe("DocumentsPage", () => {
     ).toBeVisible();
 
     // Popout opens current document in an independent OS window.
-    await user.click(
-      within(screen.getByRole("navigation", { name: "열린 문서 탭" })).getByRole(
-        "button",
-        { name: "새 창으로 열기" },
-      ),
-    );
+    const popoutButton = within(
+      screen.getByRole("navigation", { name: "열린 문서 탭" }),
+    ).getByRole("button", { name: "새 창으로 열기" });
+    expect(popoutButton).not.toHaveTextContent(/\S/);
+    await user.click(popoutButton);
     expect(gateway.openedWindows).toContainEqual({
       path: "docs/domains/documents/screen-spec.md",
       viewMode: undefined,

@@ -2,7 +2,7 @@ import { RefreshCw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { StatusBadge } from "@/components/patterns/StatusBadge";
-import { Button } from "@/components/ui/button";
+import { Button, IconButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   StatusFeedback,
@@ -100,16 +100,16 @@ export function ProjectPickerList({
           className="min-w-0 flex-1"
           disabled={busy}
         />
-        <Button
+        <IconButton
           type="button"
-          variant="secondary"
+          label="새로고침"
+          tooltip
           onClick={() => void projectsQuery.refetch()}
           disabled={projectsQuery.isFetching || busy}
           loading={projectsQuery.isFetching}
         >
           <RefreshCw aria-hidden="true" strokeWidth={1.75} />
-          새로고침
-        </Button>
+        </IconButton>
       </div>
 
       {projectsQuery.isError ? (

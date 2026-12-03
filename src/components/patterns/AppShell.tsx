@@ -70,6 +70,12 @@ function AppShellContent({
   const collapseButtonRef = useRef<HTMLButtonElement>(null);
   const openButtonRef = useRef<HTMLButtonElement>(null);
   const shouldMoveFocus = useRef(false);
+  const chatReturnTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (location.pathname !== "/" && !location.pathname.startsWith("/chat")) {
+      chatReturnTo.current = location.pathname + location.search + location.hash;
+    }
+  }, [location.pathname, location.search, location.hash]);
 
   useEffect(() => {
     const media = window.matchMedia?.("(max-width: 1023px)");
@@ -185,7 +191,7 @@ function AppShellContent({
           onGoHome={() => navigate("/home", { replace: true })}
           onGoDocuments={() => navigate("/documents", { replace: true })}
         >
-          <Outlet />
+          <Outlet context={{ chatReturnTo: chatReturnTo.current }} />
         </AppErrorBoundary>
       </main>
       {isWebPwa ? <MobileBottomNav /> : null}

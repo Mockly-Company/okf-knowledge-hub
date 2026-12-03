@@ -15,6 +15,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type RefObject,
@@ -150,6 +151,9 @@ export function AppSidebar({
     : "GH";
 
   const currentWorkspace = activeProject?.activeWorkspace ?? null;
+  const chatNavigationScope = JSON.stringify([location.key, currentWorkspace?.id, accountUser?.id]);
+  const chatNavigationScopeRef = useRef(chatNavigationScope);
+  chatNavigationScopeRef.current = chatNavigationScope;
   const workspaces = activeProject?.workspaces ?? [];
   const sharedWorkspaces = realtime?.sharedWorkspaces;
   const currentDisplayTitle = useMemo(
@@ -420,6 +424,17 @@ export function AppSidebar({
               to={to}
               end={end}
               beforeNavigate={to === "/documents" ? showDocumentsHome : undefined}
+              onClick={to === "/chat" && !isWebPwa && currentWorkspace && realtime && account.status === "authenticated"
+                ? (event) => {
+                    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+                    event.preventDefault();
+                    void realtime.gateway.focusChatWindow(currentWorkspace.id).catch(() => false).then((focused) => {
+                      if (!focused && chatNavigationScopeRef.current === chatNavigationScope) {
+                        navigation.request(() => { void navigate("/chat"); });
+                      }
+                    });
+                  }
+                : undefined}
               className={({ isActive }) =>
                 cn(
                   "app-sidebar__link",

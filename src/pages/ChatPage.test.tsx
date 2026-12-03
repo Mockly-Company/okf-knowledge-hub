@@ -1,9 +1,10 @@
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ActiveProjectProvider } from "@/features/active-project/ActiveProjectProvider";
 import { ChatEmojiPicker } from "@/features/realtime/ChatEmoji";
+import { decodeChatWindowDraft, encodeChatWindowDraft, type ChatDraftScope, type DraftOperation } from "@/features/realtime/chatWindowDraft";
 import * as imageCompression from "@/features/realtime/imageCompression";
 import * as imageClipboard from "@/infrastructure/realtime/copyChatImage";
 import { RealtimeHubProvider } from "@/features/realtime/RealtimeHubProvider";
@@ -19,6 +20,168 @@ import { StandaloneChatWindowPage } from "./StandaloneChatWindowPage";
 afterEach(cleanup);
 
 describe("ChatPage", () => {
+  it("does not allow entering text in a detached window whose draft receipt failed", async () => {
+    const gateway = Object.assign(FakeRealtimeHubGateway.connected(), {
+      chatWindowDraft: async <T,>(): Promise<T> => null as T,
+    });
+    render(<TestQueryProvider><MemoryRouter>
+      <WorkspaceConnectionProvider gateway={FakeWorkspaceConnectionGateway.connected()}>
+        <RealtimeHubProvider gateway={gateway}>
+          <ChatPage standalone workspaceIdOverride="ws-alpha" draftTransferId="missing-transfer" />
+        </RealtimeHubProvider>
+      </WorkspaceConnectionProvider>
+    </MemoryRouter></TestQueryProvider>);
+    expect(await screen.findByText(/초안을 가져오지 못했어요/)).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "팀 채팅 메시지 입력" })).toBeDisabled();
+  });
+
+  it("restores a detached draft, then returns the edited draft when the window closes", async () => {
+    const user = userEvent.setup();
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{ id: "ws-alpha", title: "Alpha", project: null, docsRepository: null }];
+    docs.activeWorkspaceId = "ws-alpha";
+    const original = await encodeChatWindowDraft({
+      body: "draft", mentions: [], uploaded: [],
+      attachments: [{ kind: "file", localId: "1", file: new File(["notes"], "notes.txt") }],
+    });
+    let saved: { id: string; chunks: string[] } | null = { id: "old-transfer", chunks: [original] };
+    let staging: { id: string; chunks: string[] } | null = null;
+    let beforeClose: (() => Promise<boolean>) | undefined;
+    const relay = async <T,>(_scope: ChatDraftScope, op: DraftOperation): Promise<T> => {
+      let result: unknown = null;
+      if (op.kind === "info" && saved && (!op.id || op.id === saved.id)) result = { id: saved.id, count: saved.chunks.length };
+      if (op.kind === "chunk") result = saved?.chunks[op.index];
+      if (op.kind === "accept") result = saved?.id === op.id;
+      if (op.kind === "start") staging = { id: op.id, chunks: [] };
+      if (op.kind === "append" && staging?.id === op.id) staging.chunks.push(op.chunk);
+      if (op.kind === "seal") { saved = staging; staging = null; }
+      if (op.kind === "clear" && saved?.id === op.id) saved = null;
+      return result as T;
+    };
+    const gateway = Object.assign(FakeRealtimeHubGateway.connected(), {
+      chatWindowDraft: relay,
+      async onChatWindowClose(save: () => Promise<boolean>) {
+        beforeClose = save;
+        return () => { beforeClose = undefined; };
+      },
+    });
+    function renderWindow(standalone: boolean) {
+      return render(<TestQueryProvider><MemoryRouter>
+        <WorkspaceConnectionProvider gateway={FakeWorkspaceConnectionGateway.connected()}>
+          <ActiveProjectProvider projectGateway={FakeProjectBoardGateway.empty()} docsRepositoryGateway={docs}>
+            <RealtimeHubProvider gateway={gateway}>
+              <ChatPage standalone={standalone} draftTransferId={standalone ? "old-transfer" : undefined} />
+            </RealtimeHubProvider>
+          </ActiveProjectProvider>
+        </WorkspaceConnectionProvider>
+      </MemoryRouter></TestQueryProvider>);
+    }
+    const detached = renderWindow(true);
+    const input = await screen.findByRole("textbox", { name: "팀 채팅 메시지 입력" });
+    await waitFor(() => expect(input).toHaveValue("draft"));
+    expect(screen.getByText("notes.txt")).toBeVisible();
+    await user.type(input, " continued");
+    expect(beforeClose).toBeDefined();
+    await act(async () => { expect(await beforeClose?.()).toBe(true); });
+    detached.unmount();
+
+    renderWindow(false);
+    const restored = await screen.findByRole("textbox", { name: "팀 채팅 메시지 입력" });
+    await waitFor(() => expect(restored).toHaveValue("draft continued"));
+    expect(screen.getByText("notes.txt")).toBeVisible();
+    expect(gateway.calls.map(call => call.method)).not.toContain("sendChatMessage");
+  });
+
+  it("keeps a failed pop-out draft and moves it without sending only after receipt", async () => {
+    const user = userEvent.setup();
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{ id: "ws-alpha", title: "Alpha", project: null, docsRepository: null }];
+    docs.activeWorkspaceId = "ws-alpha";
+    const chunks: string[] = [];
+    let receipt = false;
+    const gateway = Object.assign(FakeRealtimeHubGateway.connected(), {
+      chatWindowDraft: async <T,>(scope: ChatDraftScope, op: DraftOperation): Promise<T> => {
+        expect(scope.workspaceId).toBe("ws-alpha");
+        if (op.kind === "start") chunks.length = 0;
+        if (op.kind === "append") chunks.push(op.chunk);
+        return (op.kind === "accepted" || op.kind === "cancel" ? receipt : null) as T;
+      },
+    });
+    const open = vi.spyOn(gateway, "openChatWindow")
+      .mockRejectedValueOnce(new Error("Window unavailable"))
+      .mockResolvedValueOnce(undefined);
+    render(<TestQueryProvider><MemoryRouter initialEntries={["/chat"]}>
+      <WorkspaceConnectionProvider gateway={FakeWorkspaceConnectionGateway.connected()}>
+        <ActiveProjectProvider projectGateway={FakeProjectBoardGateway.empty()} docsRepositoryGateway={docs}>
+          <RealtimeHubProvider gateway={gateway}>
+            <Routes>
+              <Route path="/chat" element={<ChatPage />} />
+              <Route path="/home" element={<p>Dashboard destination</p>} />
+            </Routes>
+          </RealtimeHubProvider>
+        </ActiveProjectProvider>
+      </WorkspaceConnectionProvider>
+    </MemoryRouter></TestQueryProvider>);
+    const input = await screen.findByRole("textbox", { name: "팀 채팅 메시지 입력" });
+    await user.type(input, "draft before moving");
+    await user.upload(screen.getByLabelText("첨부할 파일 선택"), new File(["test"], "draft.txt"));
+    expect(await screen.findByText("draft.txt")).toBeVisible();
+    const detach = screen.getByRole("button", { name: "새 창으로 열기" });
+    await user.click(detach);
+    expect(await screen.findByText("새 채팅 창을 열지 못했어요.")).toBeVisible();
+    expect(input).toHaveValue("draft before moving");
+    expect(screen.getByText("draft.txt")).toBeVisible();
+    await user.click(detach);
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+    expect(decodeChatWindowDraft(chunks.join(""))).toMatchObject({
+      body: "draft before moving", attachments: [{ kind: "file", file: { name: "draft.txt" } }],
+    });
+    expect(screen.queryByText("Dashboard destination")).not.toBeInTheDocument();
+    receipt = true;
+    expect(await screen.findByText("Dashboard destination")).toBeVisible();
+    expect(gateway.calls.map(call => call.method)).not.toContain("sendChatMessage");
+    expect(gateway.calls.map(call => call.method)).not.toContain("uploadChatFile");
+  });
+
+  it("returns to the exact previous app route only after the separate chat has received even an empty draft", async () => {
+    const user = userEvent.setup();
+    const docs = new FakeDocsRepositoryGateway();
+    docs.workspaces = [{ id: "ws-alpha", title: "Alpha", project: null, docsRepository: null }];
+    docs.activeWorkspaceId = "ws-alpha";
+    let accepted = false;
+    const gateway = Object.assign(FakeRealtimeHubGateway.connected(), {
+      chatWindowDraft: async <T,>(_scope: ChatDraftScope, op: DraftOperation): Promise<T> =>
+        (op.kind === "accepted" ? accepted : null) as T,
+    });
+    let confirmOpen!: () => void;
+    const open = vi.spyOn(gateway, "openChatWindow").mockImplementation(() => new Promise(resolve => { confirmOpen = resolve; }));
+    function PreviousPage() {
+      const location = useLocation();
+      return <p>{location.pathname}{location.search}{location.hash}</p>;
+    }
+    render(<TestQueryProvider><MemoryRouter initialEntries={["/chat"]}>
+      <WorkspaceConnectionProvider gateway={FakeWorkspaceConnectionGateway.connected()}>
+        <ActiveProjectProvider projectGateway={FakeProjectBoardGateway.empty()} docsRepositoryGateway={docs}>
+          <RealtimeHubProvider gateway={gateway}>
+            <Routes>
+              <Route element={<Outlet context={{ chatReturnTo: "/project?view=mine#items" }} />}>
+                <Route path="/chat" element={<ChatPage />} />
+                <Route path="/project" element={<PreviousPage />} />
+              </Route>
+            </Routes>
+          </RealtimeHubProvider>
+        </ActiveProjectProvider>
+      </WorkspaceConnectionProvider>
+    </MemoryRouter></TestQueryProvider>);
+    await user.click(await screen.findByRole("button", { name: "새 창으로 열기" }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith("ws-alpha", "Alpha", expect.any(String)));
+    expect(screen.getByRole("heading", { name: "팀 채팅" })).toBeVisible();
+    await act(async () => confirmOpen());
+    expect(screen.getByRole("heading", { name: "팀 채팅" })).toBeVisible();
+    accepted = true;
+    expect(await screen.findByText("/project?view=mine#items")).toBeVisible();
+  });
+
   it("shows the next emoji batch when the results scroll near the bottom", async () => {
     render(<ChatEmojiPicker placement="composer" label="이모지 넣기" trigger={{ current: null }}
       onClose={() => {}} onChoose={() => {}} />);
@@ -347,12 +510,6 @@ describe("ChatPage", () => {
     await user.click(within(confirm).getByRole("button", { name: "삭제" }));
     expect(await screen.findByText("삭제된 메시지입니다.")).toBeVisible();
 
-    // 새 창 열기 호출
-    await user.click(screen.getByRole("button", { name: "새 창으로 열기" }));
-    expect(
-      realtimeGateway.calls.some((c) => c.method === "openChatWindow"),
-    ).toBe(true);
-
     act(() => {
       realtimeGateway.emitStatus({ ...realtimeGateway.status, state: "error" });
     });
@@ -368,7 +525,18 @@ describe("ChatPage", () => {
     expect(textarea).toBeEnabled();
   });
 
-  it("renders standalone chat window with always-on-top toggle", async () => {
+  it.each([
+    { width: "wide", narrow: false },
+    { width: "narrow", narrow: true },
+  ])("renders the pin at the end of the $width standalone chat header", async ({ narrow }) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: narrow && query === "(max-width: 767px)",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
     const user = userEvent.setup();
     const realtimeGateway = FakeRealtimeHubGateway.connected();
     realtimeGateway.chatByWorkspace.set("ws-alpha", [
@@ -409,11 +577,22 @@ describe("ChatPage", () => {
       await screen.findByRole("heading", { name: "팀 채팅", level: 1 }),
     ).toBeVisible();
     expect(await screen.findByText("팝아웃 창 확인")).toBeVisible();
-    expect(screen.getByText("OkHub 워크스페이스")).toBeVisible();
-    expect(screen.getByRole("complementary", { name: "팀원 목록" })).toBeVisible();
+    expect(screen.queryByText("OkHub 워크스페이스")).not.toBeInTheDocument();
+    if (narrow) {
+      expect(screen.queryByRole("complementary", { name: "팀원 목록" })).not.toBeInTheDocument();
+    } else {
+      expect(screen.getByRole("complementary", { name: "팀원 목록" })).toBeVisible();
+    }
     expect(screen.queryByRole("button", { name: "새 창으로 열기" })).toBeNull();
 
     const pinButton = screen.getByRole("button", { name: "항상 위 고정" });
+    const header = screen.getByRole("heading", { name: "팀 채팅", level: 1 }).closest("header")!;
+    const headerButtons = within(header).getAllByRole("button");
+    expect(headerButtons).toEqual(
+      narrow ? [within(header).getByRole("button", { name: "참여자 목록" }), pinButton] : [pinButton],
+    );
+    expect(pinButton).toHaveTextContent(/^$/);
+    expect(pinButton).toHaveAttribute("aria-pressed", "false");
     await user.click(pinButton);
     expect(realtimeGateway.alwaysOnTop).toBe(true);
     expect(pinButton).toHaveAttribute("aria-pressed", "true");

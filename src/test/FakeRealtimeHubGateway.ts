@@ -482,11 +482,19 @@ export class FakeRealtimeHubGateway implements RealtimeHubGateway {
     return Array.from(map.values());
   }
 
-  async openChatWindow(workspaceId: string, title?: string): Promise<void> {
+  openChatWindows = new Set<string>();
+
+  async openChatWindow(workspaceId: string, title?: string, transferId?: string): Promise<void> {
     this.calls.push({
       method: "openChatWindow",
-      args: { workspaceId, title },
+      args: { workspaceId, title, ...(transferId === undefined ? {} : { transferId }) },
     });
+    this.openChatWindows.add(workspaceId);
+  }
+
+  async focusChatWindow(workspaceId: string): Promise<boolean> {
+    this.calls.push({ method: "focusChatWindow", args: { workspaceId } });
+    return this.openChatWindows.has(workspaceId);
   }
 
   async setChatWindowAlwaysOnTop(alwaysOnTop: boolean): Promise<void> {

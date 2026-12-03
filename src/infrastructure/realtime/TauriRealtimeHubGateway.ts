@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { ChatDraftScope, DraftOperation } from "@/features/realtime/chatWindowDraft";
 import type {
   RealtimeHubGateway,
   Unlisten,
@@ -299,13 +301,47 @@ export class TauriRealtimeHubGateway implements RealtimeHubGateway {
     });
   }
 
-  async openChatWindow(workspaceId: string, title?: string): Promise<void> {
+  async openChatWindow(workspaceId: string, title?: string, transferId?: string): Promise<void> {
     if (!isTauriRuntime()) {
       throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
     }
     await invoke<void>("open_chat_window", {
       workspaceId,
       title: title ?? null,
+      transferId: transferId ?? null,
+    });
+  }
+
+  async focusChatWindow(workspaceId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("focus_chat_window", { workspaceId });
+  }
+
+  async abortChatWindow(workspaceId: string, transferId: string): Promise<void> {
+    await invoke<void>("abort_chat_window", { workspaceId, transferId });
+  }
+
+  async chatWindowDraft<T>(scope: ChatDraftScope, operation: DraftOperation): Promise<T> {
+    if (!isTauriRuntime()) throw new Error("데스크톱 앱에서만 사용할 수 있습니다.");
+    return invoke<T>("chat_window_draft", { ...scope, operation });
+  }
+
+  async onChatWindowClose(saveDraft: () => Promise<boolean>): Promise<Unlisten> {
+    if (!isTauriRuntime()) return () => undefined;
+    const appWindow = getCurrentWindow();
+    let closing = false;
+    return appWindow.onCloseRequested(async event => {
+      event.preventDefault();
+      if (closing) return;
+      closing = true;
+      try {
+        if (await saveDraft()) await appWindow.destroy();
+      } catch (error) {
+        // Failed native close leaves the still-editable draft in its window.
+        console.warn("Could not close the detached chat window", error);
+      } finally {
+        closing = false;
+      }
     });
   }
 

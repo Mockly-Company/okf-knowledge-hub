@@ -41,6 +41,24 @@ select {
   --chat-composer-border: 1px;
 }
 
+.team-chat-page.team-chat-page--standalone {
+  padding-block: var(--space-4) var(--space-5);
+  padding-inline: calc(var(--space-6) + var(--space-1));
+}
+
+.team-chat-page--standalone > header {
+  --chat-title-line: var(--font-h1-line);
+  align-items: flex-start;
+}
+
+.team-chat-page--standalone > header > :first-child {
+  padding-block-start: var(--space-1);
+}
+
+.team-chat-page--standalone > header > :nth-child(2) {
+  margin-block-start: calc(var(--space-1) + (var(--chat-title-line) - var(--control-height)) / 2);
+}
+
 @media (min-width: 1024px) {
   .app-shell .team-chat-page {
     padding-block-end: calc((var(--app-account-row-size) - var(--control-height)) / 2 - var(--chat-composer-block-padding) - var(--chat-composer-border));
@@ -59,6 +77,10 @@ select {
 .chat-conversation__log {
   padding-inline: var(--chat-log-inset) calc(var(--chat-log-inset) + var(--space-2));
   padding-block-end: var(--space-5);
+}
+
+.team-chat-page--standalone .chat-conversation__log {
+  padding-block-end: var(--space-6);
 }
 
 .chat-avatar {
@@ -1019,6 +1041,14 @@ a.app-sidebar__user:focus-visible {
 }
 
 @media (max-width: 767px) {
+  .team-chat-page--standalone > header {
+    --chat-title-line: var(--font-section-line);
+  }
+
+  .team-chat-page--standalone .chat-conversation__log {
+    padding-block-end: var(--space-4);
+  }
+
   .app-shell {
     display: block;
   }

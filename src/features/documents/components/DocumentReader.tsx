@@ -398,9 +398,10 @@ export function DocumentReader({
           ) : null}
           {state.selectedVersion === null && !readOnly ? (
             <>
-              <Button
+              <IconButton
                 type="button"
-                variant="secondary"
+                label="새 창으로 열기"
+                tooltip
                 onClick={() =>
                   void openDocumentInNewWindow(
                     document.summary.path,
@@ -409,9 +410,8 @@ export function DocumentReader({
                   )
                 }
               >
-                <ExternalLink aria-hidden="true" size={14} />
-                새 창으로 열기
-              </Button>
+                <ExternalLink aria-hidden="true" strokeWidth={1.75} />
+              </IconButton>
               <Button
                 type="button"
                 variant="secondary"

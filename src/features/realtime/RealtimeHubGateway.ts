@@ -14,6 +14,7 @@ import type {
   RealtimeStatus,
   SharedWorkspaceRecord,
 } from "./model";
+import type { ChatDraftScope, DraftOperation } from "./chatWindowDraft";
 
 export type Unlisten = () => void;
 
@@ -78,7 +79,11 @@ export interface RealtimeHubGateway {
   sendTypingIndicator(workspaceId: string, isTyping: boolean): Promise<void>;
   listPresence(): Promise<PresenceUser[]>;
   listChatParticipants(workspaceId: string): Promise<ChatParticipantRecord[]>;
-  openChatWindow(workspaceId: string, title?: string): Promise<void>;
+  openChatWindow(workspaceId: string, title?: string, transferId?: string): Promise<void>;
+  focusChatWindow(workspaceId: string): Promise<boolean>;
+  abortChatWindow?(workspaceId: string, transferId: string): Promise<void>;
+  chatWindowDraft?<T>(scope: ChatDraftScope, operation: DraftOperation): Promise<T>;
+  onChatWindowClose?(saveDraft: () => Promise<boolean>): Promise<Unlisten>;
   setChatWindowAlwaysOnTop(alwaysOnTop: boolean): Promise<void>;
   markChatRead(
     workspaceId: string,

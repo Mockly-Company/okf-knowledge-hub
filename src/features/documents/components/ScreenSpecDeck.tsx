@@ -7,7 +7,7 @@ import {
   GalleryHorizontalEnd,
   Rows3,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button, IconButton } from "@/components/ui/button";
 import { UnstyledButton } from "@/components/ui/unstyled-button";
 import { useOptionalDocuments } from "../DocumentsProvider";
 import {
@@ -442,16 +442,16 @@ export function ScreenSpecDeck({
                     탭으로 열기
                   </Button>
                   {onOpenInNewWindow ? (
-                    <Button
+                    <IconButton
                       type="button"
-                      variant="ghost"
+                      label="새 창으로 열기"
+                      tooltip
                       onClick={() =>
                         onOpenInNewWindow(spec.path, preferredView, spec.title)
                       }
                     >
-                      <ExternalLink aria-hidden="true" size={14} />
-                      새 창으로 열기
-                    </Button>
+                      <ExternalLink aria-hidden="true" strokeWidth={1.75} />
+                    </IconButton>
                   ) : null}
                 </div>
               </header>
