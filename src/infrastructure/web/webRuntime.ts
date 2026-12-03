@@ -54,9 +54,15 @@ export async function copyToClipboard(text: string): Promise<void> {
 }
 
 const ENTRY_SCRIPT_SRC_PATTERNS = [
-  /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']*\/assets\/index-[^"']+\.js)["']/i,
-  /<script\b[^>]*\bsrc=["']([^"']*\/assets\/index-[^"']+\.js)["'][^>]*\btype=["']module["']/i,
+  /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']*\/assets\/index-[^"']+\.js(?:[?#][^"']*)?)["']/i,
+  /<script\b[^>]*\bsrc=["']([^"']*\/assets\/index-[^"']+\.js(?:[?#][^"']*)?)["'][^>]*\btype=["']module["']/i,
 ];
+
+function normalizeEntryBundleFilename(src: string): string | null {
+  const withoutQueryOrHash = src.split(/[?#]/, 1)[0] ?? "";
+  const filename = withoutQueryOrHash.split("/").pop() ?? "";
+  return filename.length > 0 ? filename : null;
+}
 
 export function extractEntryBundleScriptSrc(html: string): string | null {
   for (const pattern of ENTRY_SCRIPT_SRC_PATTERNS) {
@@ -95,38 +101,64 @@ export async function checkForPwaUpdate(
     }
     const html = await res.text();
     const latestSrc = extractEntryBundleScriptSrc(html);
-    return Boolean(latestSrc && latestSrc !== currentSrc);
+    const currentFile = normalizeEntryBundleFilename(currentSrc);
+    const latestFile = latestSrc ? normalizeEntryBundleFilename(latestSrc) : null;
+    return Boolean(currentFile && latestFile && latestFile !== currentFile);
   } catch {
     return false;
   }
 }
 
-export async function hardRefreshPwa(reloadImpl?: () => void): Promise<void> {
+const CONTROLLER_CHANGE_TIMEOUT_MS = 1500;
+
+function waitForControllerChange(
+  sw: ServiceWorkerContainer,
+  timeoutMs: number,
+): Promise<void> {
+  if (typeof sw.addEventListener !== "function") {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      sw.removeEventListener?.("controllerchange", done);
+      resolve();
+    };
+    timer = setTimeout(done, timeoutMs);
+    sw.addEventListener("controllerchange", done);
+  });
+}
+
+export async function hardRefreshPwa(
+  reloadImpl?: () => void,
+  controllerChangeTimeoutMs = CONTROLLER_CHANGE_TIMEOUT_MS,
+): Promise<void> {
   try {
     if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
-      const reg = await navigator.serviceWorker.getRegistration();
+      const sw = navigator.serviceWorker;
+      const reg = await sw.getRegistration();
       if (reg) {
-        if (reg.waiting) {
-          reg.waiting.postMessage({ type: "SKIP_WAITING" });
-        }
         await reg.update().catch(() => undefined);
+        if (reg.waiting) {
+          const controllerChanged = waitForControllerChange(
+            sw,
+            controllerChangeTimeoutMs,
+          );
+          reg.waiting.postMessage({ type: "SKIP_WAITING" });
+          await controllerChanged;
+        }
       }
     }
   } catch {
     // Continue reload even if SW update fails.
-  }
-
-  try {
-    if (typeof caches !== "undefined") {
-      const keys = await caches.keys();
-      await Promise.all(
-        keys
-          .filter((key) => key.startsWith("okhub-pwa-shell-"))
-          .map((key) => caches.delete(key)),
-      );
-    }
-  } catch {
-    // Continue reload even if Cache Storage is unavailable.
   }
 
   if (reloadImpl) {

@@ -157,11 +157,13 @@ export function PwaRuntimeProvider({
 
     const swContainer =
       typeof navigator !== "undefined" ? navigator.serviceWorker : undefined;
-    const hadInitialController = Boolean(swContainer?.controller);
+    let hasController = Boolean(swContainer?.controller);
     const onControllerChange = () => {
-      if (hadInitialController) {
+      const nextHasController = Boolean(swContainer?.controller);
+      if (hasController && nextHasController) {
         setHasUpdate(true);
       }
+      hasController = nextHasController;
     };
     swContainer?.addEventListener?.("controllerchange", onControllerChange);
 
