@@ -7,7 +7,7 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowB
 use tauri_plugin_dialog::DialogExt;
 
 use crate::error::{AppError, CommandResult, ErrorCode};
-use crate::realtime::chat_window_draft::{ChatWindowDrafts, DraftOperation};
+use crate::realtime::chat_window_draft::{ChatWindowDrafts, DraftOperation, DraftWindow};
 use crate::realtime::model::{
     ChatAttachmentRecord, ChatHistoryPage, ChatMessageDeletedEvent, ChatMessageRecord,
     ChatParticipantRecord, ChatReactionRecord, ChatReactionsByMessage, ChatSyncResult,
@@ -434,16 +434,14 @@ pub async fn chat_window_draft(
             "GitHub 계정이 변경됐어요.",
         ));
     }
-    if window.label() == "main"
-        && window.get_webview_window(&label).is_some()
-        && matches!(
-            operation,
-            DraftOperation::Info { .. } | DraftOperation::Chunk { .. }
-        )
-    {
-        return Ok(serde_json::Value::Null);
-    }
-    drafts.apply((user_id, workspace.to_owned()), operation)
+    let source = if window.label() == "main" {
+        DraftWindow::Main {
+            detached_open: window.get_webview_window(&label).is_some(),
+        }
+    } else {
+        DraftWindow::Detached
+    };
+    drafts.apply((user_id, workspace.to_owned()), source, operation)
 }
 
 #[tauri::command]
