@@ -81,6 +81,30 @@ export function splitChatDraft(value: string, size = 1024 * 1024): string[] {
 type Relay = <T>(scope: ChatDraftScope, operation: DraftOperation) => Promise<T>;
 type DraftInfo = { id: string; count: number };
 
+const WINDOW_DRAFT_RESPONSE_MS = 4_000;
+export const WINDOW_DRAFT_HANDOFF_MS = 15_000;
+
+export function withWindowDraftDeadline<T>(
+  request: () => Promise<T>,
+  signal?: AbortSignal,
+  timeoutMs = WINDOW_DRAFT_RESPONSE_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  let onAbort: () => void;
+  return new Promise<T>((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("Draft request timed out")), timeoutMs);
+    onAbort = () => reject(new Error("Draft handoff interrupted"));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    void Promise.resolve().then(() => {
+      signal?.throwIfAborted();
+      return request();
+    }).then(resolve, reject);
+  }).finally(() => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  });
+}
+
 export async function stageWindowDraft(relay: Relay, scope: ChatDraftScope, id: string, draft: ChatWindowDraft) {
   const chunks = splitChatDraft(await encodeChatWindowDraft(draft));
   await relay(scope, { kind: "start", id });
@@ -103,12 +127,15 @@ export async function loadWindowDraft(relay: Relay, scope: ChatDraftScope, id?: 
   return { id: info.id, draft: decodeChatWindowDraft(chunks.join("")) };
 }
 
-export async function waitForWindowDraft(relay: Relay, scope: ChatDraftScope, id: string, isCurrent: () => boolean) {
-  const deadline = Date.now() + 15_000;
-  while (isCurrent() && Date.now() < deadline) {
-    if (await relay<boolean>(scope, { kind: "accepted", id })) return true;
+export async function waitForWindowDraft(relay: Relay, scope: ChatDraftScope, id: string, signal: AbortSignal) {
+  const deadline = Date.now() + WINDOW_DRAFT_HANDOFF_MS;
+  while (Date.now() < deadline) {
+    if (await withWindowDraftDeadline(
+      () => relay<boolean>(scope, { kind: "accepted", id }),
+      signal,
+      Math.min(WINDOW_DRAFT_RESPONSE_MS, deadline - Date.now()),
+    )) return;
     await new Promise<void>(resolve => setTimeout(resolve, 150));
   }
-  // Cancellation and acceptance are ordered by the native relay.
-  return relay<boolean>(scope, { kind: "cancel", id });
+  throw new Error("Draft was not received");
 }

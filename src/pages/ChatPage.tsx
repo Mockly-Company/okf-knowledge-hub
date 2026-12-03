@@ -67,7 +67,7 @@ import { useOptionalWorkspaceConnection } from "@/features/workspace-connection/
 import { copyChatImage } from "@/infrastructure/realtime/copyChatImage";
 import { copyToClipboard } from "@/infrastructure/web/webRuntime";
 import { usePwaRuntime } from "@/features/pwa/PwaRuntimeContext";
-import { fileBytesBase64, loadWindowDraft, stageWindowDraft, waitForWindowDraft, type ChatWindowDraft, type DraftAttachment, type MentionRange } from "@/features/realtime/chatWindowDraft";
+import { fileBytesBase64, loadWindowDraft, stageWindowDraft, waitForWindowDraft, WINDOW_DRAFT_HANDOFF_MS, withWindowDraftDeadline, type ChatDraftScope, type ChatWindowDraft, type DraftAttachment, type DraftOperation, type MentionRange } from "@/features/realtime/chatWindowDraft";
 import { useNavigationGuard } from "@/features/navigation/NavigationGuard";
 
 export interface ChatPageProps {
@@ -335,6 +335,7 @@ export function ChatPage({
   const [editingBody, setEditingBody] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<DraftAttachment[]>([]);
   const [movingDraft, setMovingDraft] = useState(false);
+  const [handoffStatus, setHandoffStatus] = useState<"moving" | "checking" | "unknown" | null>(null);
   const [loadingWindowDraft, setLoadingWindowDraft] = useState(Boolean(draftTransferId));
   const [receivedWindowDraft, setReceivedWindowDraft] = useState<string | null>(null);
   const [attachmentProgress, setAttachmentProgress] = useState<{ total: number; completed: number } | null>(null);
@@ -358,6 +359,7 @@ export function ChatPage({
   const attachmentLimitAnimation = useRef<Animation | null>(null);
   const stageTokenRef = useRef<symbol | null>(null);
   const moveLock = useRef(false);
+  const handoffRef = useRef<{ cancel(): void; retry(): void; dispose(): void } | null>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const attachmentSequence = useRef(0);
@@ -376,6 +378,8 @@ export function ChatPage({
   const draftRelay = useMemo(() => !isWebPwa && gateway?.chatWindowDraft ? gateway.chatWindowDraft.bind(gateway) : null, [gateway, isWebPwa]);
   const draftScope = useMemo(() => workspaceId && currentUserId !== null ? { workspaceId, userId: currentUserId } : null, [workspaceId, currentUserId]);
   const setActiveChatWorkspace = realtime?.setActiveChatWorkspaceId;
+
+  useEffect(() => () => handoffRef.current?.dispose(), [chatScope]);
 
   const cancelLongPress = useCallback(() => {
     if (longPressTimerRef.current !== null) {
@@ -448,6 +452,8 @@ export function ChatPage({
     attachmentLimitAnimation.current = null;
     stageTokenRef.current = null;
     setStagingAttachments(false);
+    setMovingDraft(false);
+    setHandoffStatus(null);
     setPendingAttachments([]);
     setAttachmentProgress(null);
     uploadedDraftAttachments.current.clear();
@@ -875,62 +881,128 @@ export function ChatPage({
 
   async function detachChatWindow() {
     if (!gateway || !workspaceId || composerBusy || moveLock.current) return;
-    const stillCurrent = () => mounted.current && scopeRef.current === chatScope;
+    const transferGateway = gateway;
+    const transferWorkspace = workspaceId;
+    const signalController = new AbortController();
+    const { signal } = signalController;
+    const stillCurrent = () => handoffRef.current === handoff && mounted.current && scopeRef.current === chatScope;
     let id: string | undefined;
+    let opening: Promise<void> | undefined;
+    let openSettled = false;
     let opened = false;
+    let cancelledByUser = false;
+    let checking = false;
     moveLock.current = true;
     setMovingDraft(true);
     closeComposerEmoji();
     setSendError(null);
     const unblock = navigationGuard.register((_continue, cancel) => cancel?.());
+    const progressTimer = setTimeout(() => {
+      if (stillCurrent()) setHandoffStatus(checking ? "checking" : "moving");
+    }, 500);
+
+    function release() {
+      clearTimeout(progressTimer);
+      unblock();
+      if (handoffRef.current !== handoff) return;
+      const current = stillCurrent();
+      handoffRef.current = null;
+      moveLock.current = false;
+      if (current) {
+        setHandoffStatus(null);
+        setMovingDraft(false);
+      }
+    }
+
+    function continueInNewWindow() {
+      if (id && draftRelay && draftScope) {
+        void draftRelay(draftScope, { kind: "finish", id }).catch(() => undefined);
+      }
+      const current = stillCurrent();
+      release();
+      if (current) void navigate(chatReturnTo ?? "/home", { replace: true });
+    }
+
+    async function settleFailedHandoff() {
+      if (checking) return;
+      checking = true;
+      if (stillCurrent()) setHandoffStatus(previous => previous ? "checking" : null);
+      try {
+        // The native relay orders cancellation against acceptance. A timeout is not proof
+        // of cancellation, so the original composer must stay locked until we know.
+        if (id && draftRelay && draftScope) {
+          const operation = { kind: "cancel", id } as const;
+          const accepted = await withWindowDraftDeadline(() => draftRelay<boolean>(draftScope, operation));
+          if (accepted === true) {
+            continueInNewWindow();
+            return;
+          }
+          if (accepted !== false) throw new Error("Unknown draft handoff outcome");
+          const discardWindow = () => {
+            void transferGateway.abortChatWindow?.(transferWorkspace, operation.id).catch(() => undefined);
+          };
+          if (opening) {
+            discardWindow();
+            if (!openSettled) void opening.then(discardWindow, () => undefined);
+          }
+        }
+        if (stillCurrent() && !cancelledByUser) {
+          setSendError(opened ? "초안을 옮기지 못했어요. 작성 중인 내용은 그대로예요." : "새 채팅 창을 열지 못했어요.");
+        }
+        release();
+      } catch {
+        clearTimeout(progressTimer);
+        if (stillCurrent()) setHandoffStatus("unknown");
+        else release();
+      } finally {
+        checking = false;
+      }
+    }
+
+    const handoff = {
+      cancel() {
+        cancelledByUser = true;
+        signalController.abort();
+      },
+      retry() { void settleFailedHandoff(); },
+      dispose() {
+        signalController.abort();
+        release();
+      },
+    };
+    handoffRef.current = handoff;
     try {
       const current = draftSnapshot.current;
       const hasDraft = Boolean(current.body || current.attachments.length > 0);
       if (hasDraft && (!draftRelay || !draftScope)) throw new Error("Draft relay unavailable");
-      if (!hasDraft && await gateway.focusChatWindow(workspaceId)) {
-        if (stillCurrent()) {
-          unblock();
-          void navigate(chatReturnTo ?? "/home", { replace: true });
-        }
+      if (!hasDraft && await withWindowDraftDeadline(() => gateway.focusChatWindow(workspaceId), signal)) {
+        continueInNewWindow();
         return;
       }
       if (draftRelay && draftScope) {
-        id = crypto.randomUUID();
-        await stageWindowDraft(draftRelay, draftScope, id, current);
+        const transferId = id = crypto.randomUUID();
+        const boundedRelay = <T,>(scope: ChatDraftScope, operation: DraftOperation) =>
+          withWindowDraftDeadline(() => draftRelay<T>(scope, operation), signal);
+        await withWindowDraftDeadline(
+          () => stageWindowDraft(boundedRelay, draftScope, transferId, current),
+          signal,
+          WINDOW_DRAFT_HANDOFF_MS,
+        );
       }
       if (!stillCurrent()) throw new Error("Chat scope changed");
-      await gateway.openChatWindow(workspaceId, workspaceDisplayTitle ?? undefined, id);
-      opened = true;
-      if (id && draftRelay && draftScope && !(await waitForWindowDraft(draftRelay, draftScope, id, stillCurrent))) {
-        throw new Error("Draft not received");
-      }
+      await withWindowDraftDeadline(() => {
+        opening = gateway.openChatWindow(workspaceId, workspaceDisplayTitle ?? undefined, id)
+          .then(() => { opened = true; })
+          .finally(() => { openSettled = true; });
+        return opening;
+      }, signal, WINDOW_DRAFT_HANDOFF_MS);
       if (id && draftRelay && draftScope) {
-        void draftRelay(draftScope, { kind: "finish", id }).catch(() => undefined);
+        await waitForWindowDraft(draftRelay, draftScope, id, signal);
       }
-      if (stillCurrent()) {
-        unblock();
-        void navigate(chatReturnTo ?? "/home", { replace: true });
-      }
+      continueInNewWindow();
     } catch {
-      const accepted = id && draftRelay && draftScope
-        ? await draftRelay<boolean>(draftScope, { kind: "cancel", id }).catch(() => null)
-        : false;
-      if (opened && id && accepted === false) {
-        await gateway.abortChatWindow?.(workspaceId, id).catch(() => undefined);
-      }
-      if (stillCurrent()) {
-        if (accepted) {
-          if (id && draftRelay && draftScope) void draftRelay(draftScope, { kind: "finish", id }).catch(() => undefined);
-          unblock();
-          void navigate(chatReturnTo ?? "/home", { replace: true });
-        } else {
-          setSendError(opened ? "초안을 옮기지 못했어요. 작성 중인 내용은 그대로예요." : "새 채팅 창을 열지 못했어요.");
-        }
-      }
-    } finally {
-      unblock();
-      moveLock.current = false;
-      if (mounted.current) setMovingDraft(false);
+      signalController.abort();
+      await settleFailedHandoff();
     }
   }
 
@@ -1794,6 +1866,23 @@ export function ChatPage({
               ) : null}
 
               <div className="chat-composer__surface">
+              {handoffStatus && (
+                <div className="chat-composer__detail flex flex-wrap items-center gap-[var(--space-2)]">
+                  <p role="status" className="chat-attachment-status min-w-0 flex-1">
+                    {handoffStatus === "unknown" ? "초안 이동 상태를 확인하지 못했어요."
+                      : handoffStatus === "checking" ? "초안 이동 상태를 확인하는 중…"
+                      : "초안을 옮기는 중…"}
+                  </p>
+                  {handoffStatus !== "checking" && (
+                    <Button type="button" variant="ghost" onClick={() => {
+                      if (handoffStatus === "unknown") handoffRef.current?.retry();
+                      else handoffRef.current?.cancel();
+                    }}>
+                      {handoffStatus === "unknown" ? "다시 확인" : "취소"}
+                    </Button>
+                  )}
+                </div>
+              )}
               {sendError ? (
                 <p
                   role="alert"
