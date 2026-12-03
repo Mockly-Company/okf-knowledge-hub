@@ -499,6 +499,12 @@ pub fn abort_chat_window(
     Ok(())
 }
 
+fn chat_window_title(workspace_name: Option<&str>) -> String {
+    workspace_name
+        .map(|name| format!("팀 채팅 · {name}"))
+        .unwrap_or_else(|| "팀 채팅".to_owned())
+}
+
 #[tauri::command]
 pub async fn open_chat_window(
     app: AppHandle,
@@ -543,10 +549,7 @@ pub async fn open_chat_window(
         serializer.append_pair("title", title_value);
     }
     let route = format!("index.html#/chat-window?{}", serializer.finish());
-    let window_title = trimmed_title
-        .as_deref()
-        .map(|name| format!("{name} — 팀 채팅"))
-        .unwrap_or_else(|| "팀 채팅 — OkHub".to_owned());
+    let window_title = chat_window_title(trimmed_title.as_deref());
 
     WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(PathBuf::from(route)))
         .title(&window_title)
@@ -581,6 +584,13 @@ pub async fn set_chat_window_always_on_top(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_window_title_identifies_chat_and_its_workspace() {
+        assert_eq!(chat_window_title(Some("OkHub")), "팀 채팅 · OkHub");
+        assert_eq!(chat_window_title(Some("디자인 팀")), "팀 채팅 · 디자인 팀");
+        assert_eq!(chat_window_title(None), "팀 채팅");
+    }
 
     #[test]
     fn save_file_suggestion_handles_nonportable_basenames() {

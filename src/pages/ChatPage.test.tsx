@@ -1,7 +1,7 @@
 import { MemoryRouter, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ActiveProjectProvider } from "@/features/active-project/ActiveProjectProvider";
 import { ChatEmojiPicker } from "@/features/realtime/ChatEmoji";
 import { decodeChatWindowDraft, encodeChatWindowDraft, type ChatDraftScope, type DraftOperation } from "@/features/realtime/chatWindowDraft";
@@ -525,7 +525,18 @@ describe("ChatPage", () => {
     expect(textarea).toBeEnabled();
   });
 
-  it("renders standalone chat window with always-on-top toggle", async () => {
+  it.each([
+    { width: "wide", narrow: false },
+    { width: "narrow", narrow: true },
+  ])("renders the pin at the end of the $width standalone chat header", async ({ narrow }) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: narrow && query === "(max-width: 767px)",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
     const user = userEvent.setup();
     const realtimeGateway = FakeRealtimeHubGateway.connected();
     realtimeGateway.chatByWorkspace.set("ws-alpha", [
@@ -566,11 +577,22 @@ describe("ChatPage", () => {
       await screen.findByRole("heading", { name: "팀 채팅", level: 1 }),
     ).toBeVisible();
     expect(await screen.findByText("팝아웃 창 확인")).toBeVisible();
-    expect(screen.getByText("OkHub 워크스페이스")).toBeVisible();
-    expect(screen.getByRole("complementary", { name: "팀원 목록" })).toBeVisible();
+    expect(screen.queryByText("OkHub 워크스페이스")).not.toBeInTheDocument();
+    if (narrow) {
+      expect(screen.queryByRole("complementary", { name: "팀원 목록" })).not.toBeInTheDocument();
+    } else {
+      expect(screen.getByRole("complementary", { name: "팀원 목록" })).toBeVisible();
+    }
     expect(screen.queryByRole("button", { name: "새 창으로 열기" })).toBeNull();
 
     const pinButton = screen.getByRole("button", { name: "항상 위 고정" });
+    const header = screen.getByRole("heading", { name: "팀 채팅", level: 1 }).closest("header")!;
+    const headerButtons = within(header).getAllByRole("button");
+    expect(headerButtons).toEqual(
+      narrow ? [within(header).getByRole("button", { name: "참여자 목록" }), pinButton] : [pinButton],
+    );
+    expect(pinButton).toHaveTextContent(/^$/);
+    expect(pinButton).toHaveAttribute("aria-pressed", "false");
     await user.click(pinButton);
     expect(realtimeGateway.alwaysOnTop).toBe(true);
     expect(pinButton).toHaveAttribute("aria-pressed", "true");

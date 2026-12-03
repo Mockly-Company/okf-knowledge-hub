@@ -1343,7 +1343,7 @@ export function ChatPage({
     <section
       className={
         standalone
-          ? "team-chat-page flex h-screen min-h-0 flex-col bg-[var(--color-surface)] px-[var(--space-4)] pt-[var(--space-3)] pb-[var(--space-4)]"
+          ? "team-chat-page team-chat-page--standalone flex h-screen min-h-0 flex-col bg-[var(--color-surface)]"
           : "team-chat-page flex h-full min-h-0 flex-col bg-[var(--color-surface)] px-[var(--page-padding-inline)] pt-[var(--page-block-start)] pb-[var(--space-6)]"
       }
       aria-labelledby="team-chat-title"
@@ -1351,10 +1351,9 @@ export function ChatPage({
       <PageHeader
         titleId="team-chat-title"
         title="팀 채팅"
-        description={workspaceDisplayTitle ? `${workspaceDisplayTitle} 워크스페이스` : undefined}
+        description={!standalone && workspaceDisplayTitle ? `${workspaceDisplayTitle} 워크스페이스` : undefined}
         actions={
           <div className="flex flex-wrap items-center gap-[var(--space-2)]">
-            {headerExtraActions}
             {isMobileViewport &&
             workspace &&
             isAuthenticated &&
@@ -1400,6 +1399,7 @@ export function ChatPage({
                 <ExternalLink aria-hidden="true" strokeWidth={1.75} />
               </IconButton>
             ) : null}
+            {headerExtraActions}
           </div>
         }
       />
@@ -1542,7 +1542,11 @@ export function ChatPage({
                     return (
                       <li key={msg.id} className="min-w-0">
                         {date && (!previous || date !== formatMessageDate(previous.createdAt)) ? (
-                          <div className="mb-[var(--space-3)] flex items-center gap-[var(--space-2)] text-[length:var(--font-meta-size)] text-[var(--color-text-muted)] before:h-px before:flex-1 before:bg-[var(--color-border)] after:h-px after:flex-1 after:bg-[var(--color-border)]">
+                          <div className={`mb-[var(--space-3)] flex items-center text-[length:var(--font-meta-size)] text-[var(--color-text-muted)] ${
+                            standalone
+                              ? "justify-center"
+                              : "gap-[var(--space-2)] before:h-px before:flex-1 before:bg-[var(--color-border)] after:h-px after:flex-1 after:bg-[var(--color-border)]"
+                          }`}>
                             {date}
                           </div>
                         ) : null}
