@@ -1,4 +1,4 @@
-const CACHE_NAME = "okhub-pwa-shell-v1";
+const CACHE_NAME = "okhub-pwa-shell-v2";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
@@ -33,26 +33,34 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    void self.skipWaiting();
+  }
+});
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") {
     return;
   }
   const url = new URL(request.url);
-  // Never cache cross-origin APIs (GitHub, external media) or Worker APIs/WebSockets.
+  // Never cache cross-origin APIs, Worker APIs/WebSockets, or explicit version probes.
   if (
     url.origin !== self.location.origin ||
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/webhooks/") ||
-    url.pathname === "/health"
+    url.pathname === "/health" ||
+    url.searchParams.has("_okhub_v") ||
+    request.cache === "no-store"
   ) {
     return;
   }
 
-  // Navigation requests: network-first with cached app shell fallback.
+  // Navigation requests: network-first (always revalidate HTTP cache) with cached app shell fallback.
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: "no-cache" })
         .then((response) => {
           if (response.ok) {
             const copy = response.clone();

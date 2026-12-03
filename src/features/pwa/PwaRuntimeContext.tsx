@@ -4,9 +4,11 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type PropsWithChildren,
 } from "react";
+import * as webRuntime from "@/infrastructure/web/webRuntime";
 
 export type AppRuntimeMode = "desktop" | "web-pwa";
 
@@ -21,7 +23,11 @@ export interface PwaRuntimeContextValue {
   isStandalone: boolean;
   isIosSafari: boolean;
   canPromptInstall: boolean;
+  hasUpdate: boolean;
+  isRefreshing: boolean;
   promptInstall(): Promise<"accepted" | "dismissed" | "unavailable">;
+  checkForUpdate(): Promise<boolean>;
+  applyUpdate(): Promise<void>;
 }
 
 const PwaRuntimeContext = createContext<PwaRuntimeContextValue>({
@@ -30,8 +36,15 @@ const PwaRuntimeContext = createContext<PwaRuntimeContextValue>({
   isStandalone: false,
   isIosSafari: false,
   canPromptInstall: false,
+  hasUpdate: false,
+  isRefreshing: false,
   promptInstall: async () => "unavailable",
+  checkForUpdate: async () => false,
+  applyUpdate: async () => undefined,
 });
+
+const UPDATE_CHECK_THROTTLE_MS = 30_000;
+const UPDATE_CHECK_INTERVAL_MS = 5 * 60_000;
 
 function detectStandalone(): boolean {
   if (typeof window === "undefined") return false;
@@ -62,6 +75,9 @@ export function PwaRuntimeProvider({
   const [isStandalone, setIsStandalone] = useState(() =>
     mode === "web-pwa" ? detectStandalone() : false,
   );
+  const [hasUpdate, setHasUpdate] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const lastUpdateCheckRef = useRef(0);
   const isIosSafari = useMemo(
     () => (mode === "web-pwa" ? detectIosSafari() : false),
     [mode],
@@ -90,6 +106,74 @@ export function PwaRuntimeProvider({
     };
   }, [mode]);
 
+  const checkForUpdate = useCallback(async () => {
+    if (mode !== "web-pwa") {
+      return false;
+    }
+    lastUpdateCheckRef.current = Date.now();
+    const updated = await webRuntime.checkForPwaUpdate();
+    if (updated) {
+      setHasUpdate(true);
+    }
+    return updated;
+  }, [mode]);
+
+  const applyUpdate = useCallback(async () => {
+    if (mode !== "web-pwa" || isRefreshing) {
+      return;
+    }
+    setIsRefreshing(true);
+    await webRuntime.hardRefreshPwa();
+  }, [isRefreshing, mode]);
+
+  useEffect(() => {
+    if (mode !== "web-pwa" || typeof window === "undefined") {
+      return;
+    }
+
+    const maybeCheck = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return;
+      }
+      if (Date.now() - lastUpdateCheckRef.current < UPDATE_CHECK_THROTTLE_MS) {
+        return;
+      }
+      void checkForUpdate();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        maybeCheck();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", maybeCheck);
+    window.addEventListener("online", maybeCheck);
+    const intervalId = window.setInterval(maybeCheck, UPDATE_CHECK_INTERVAL_MS);
+
+    const swContainer =
+      typeof navigator !== "undefined" ? navigator.serviceWorker : undefined;
+    const hadInitialController = Boolean(swContainer?.controller);
+    const onControllerChange = () => {
+      if (hadInitialController) {
+        setHasUpdate(true);
+      }
+    };
+    swContainer?.addEventListener?.("controllerchange", onControllerChange);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", maybeCheck);
+      window.removeEventListener("online", maybeCheck);
+      window.clearInterval(intervalId);
+      swContainer?.removeEventListener?.("controllerchange", onControllerChange);
+    };
+  }, [checkForUpdate, mode]);
+
   const promptInstall = useCallback(async () => {
     if (!deferredPrompt) {
       return "unavailable" as const;
@@ -110,9 +194,23 @@ export function PwaRuntimeProvider({
       isStandalone,
       isIosSafari,
       canPromptInstall: Boolean(deferredPrompt) && !isStandalone,
+      hasUpdate,
+      isRefreshing,
       promptInstall,
+      checkForUpdate,
+      applyUpdate,
     }),
-    [deferredPrompt, isIosSafari, isStandalone, mode, promptInstall],
+    [
+      applyUpdate,
+      checkForUpdate,
+      deferredPrompt,
+      hasUpdate,
+      isIosSafari,
+      isRefreshing,
+      isStandalone,
+      mode,
+      promptInstall,
+    ],
   );
 
   return (

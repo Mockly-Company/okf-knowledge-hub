@@ -53,6 +53,89 @@ export async function copyToClipboard(text: string): Promise<void> {
   throw new Error("Clipboard API is unavailable");
 }
 
+const ENTRY_SCRIPT_SRC_PATTERNS = [
+  /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']*\/assets\/index-[^"']+\.js)["']/i,
+  /<script\b[^>]*\bsrc=["']([^"']*\/assets\/index-[^"']+\.js)["'][^>]*\btype=["']module["']/i,
+];
+
+export function extractEntryBundleScriptSrc(html: string): string | null {
+  for (const pattern of ENTRY_SCRIPT_SRC_PATTERNS) {
+    const match = html.match(pattern);
+    if (match?.[1]) {
+      return match[1];
+    }
+  }
+  return null;
+}
+
+export function getCurrentEntryBundleScriptSrc(): string | null {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  const script = document.querySelector<HTMLScriptElement>(
+    'script[type="module"][src*="/assets/index-"]',
+  );
+  return script?.getAttribute("src") ?? null;
+}
+
+export async function checkForPwaUpdate(
+  fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+): Promise<boolean> {
+  const currentSrc = getCurrentEntryBundleScriptSrc();
+  if (!currentSrc) {
+    return false;
+  }
+  try {
+    const res = await fetchImpl(`/?_okhub_v=${Date.now()}`, {
+      cache: "no-store",
+      headers: { Accept: "text/html" },
+    });
+    if (!res.ok) {
+      return false;
+    }
+    const html = await res.text();
+    const latestSrc = extractEntryBundleScriptSrc(html);
+    return Boolean(latestSrc && latestSrc !== currentSrc);
+  } catch {
+    return false;
+  }
+}
+
+export async function hardRefreshPwa(reloadImpl?: () => void): Promise<void> {
+  try {
+    if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) {
+        if (reg.waiting) {
+          reg.waiting.postMessage({ type: "SKIP_WAITING" });
+        }
+        await reg.update().catch(() => undefined);
+      }
+    }
+  } catch {
+    // Continue reload even if SW update fails.
+  }
+
+  try {
+    if (typeof caches !== "undefined") {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((key) => key.startsWith("okhub-pwa-shell-"))
+          .map((key) => caches.delete(key)),
+      );
+    }
+  } catch {
+    // Continue reload even if Cache Storage is unavailable.
+  }
+
+  if (reloadImpl) {
+    reloadImpl();
+  } else if (typeof window !== "undefined") {
+    window.location.reload();
+  }
+}
+
 export function registerPwaServiceWorker(): void {
   if (
     import.meta.env.DEV ||
@@ -72,6 +155,19 @@ export function registerPwaServiceWorker(): void {
     return;
   }
   window.addEventListener("load", () => {
-    void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    void navigator.serviceWorker
+      .register("/sw.js")
+      .then((registration) => {
+        let lastSwUpdateCheckAt = Date.now();
+        const checkSwUpdate = () => {
+          if (document.visibilityState !== "visible") return;
+          const now = Date.now();
+          if (now - lastSwUpdateCheckAt < 60_000) return;
+          lastSwUpdateCheckAt = now;
+          void registration.update().catch(() => undefined);
+        };
+        document.addEventListener("visibilitychange", checkSwUpdate);
+      })
+      .catch(() => undefined);
   });
 }

@@ -1,11 +1,12 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { App } from "@/app/App";
 import { MobileBottomNav } from "@/components/patterns/MobileCompanionChrome";
 import { WorkspaceConnectionProvider } from "@/features/workspace-connection/WorkspaceConnectionProvider";
+import * as webRuntime from "@/infrastructure/web/webRuntime";
 import { FakeAiGateway } from "@/test/FakeAiGateway";
 import { FakeDocsRepositoryGateway } from "@/test/FakeDocsRepositoryGateway";
 import { FakeDocumentsGateway } from "@/test/FakeDocumentsGateway";
@@ -17,7 +18,11 @@ import { FakeWorkspaceConnectionGateway } from "@/test/FakeWorkspaceConnectionGa
 
 describe("Mobile PWA companion mode", () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     cleanup();
+    document
+      .querySelectorAll('script[data-test-entry-bundle="true"]')
+      .forEach((node) => node.remove());
   });
 
   beforeEach(() => {
@@ -139,5 +144,158 @@ describe("Mobile PWA companion mode", () => {
         name: "채팅 (읽지 않은 항목 3개)",
       }),
     ).toBeInTheDocument();
+  });
+
+  it("extracts entry bundle hash and detects newer deployed index.html", async () => {
+    expect(
+      webRuntime.extractEntryBundleScriptSrc(
+        '<html><head><script type="module" crossorigin src="/assets/index-NEW123.js"></script></head></html>',
+      ),
+    ).toBe("/assets/index-NEW123.js");
+    expect(
+      webRuntime.extractEntryBundleScriptSrc(
+        '<script src="/assets/index-ALT999.js" type="module"></script>',
+      ),
+    ).toBe("/assets/index-ALT999.js");
+    expect(webRuntime.extractEntryBundleScriptSrc("<html></html>")).toBeNull();
+
+    // Without an entry script in DOM, returns false without fetching.
+    const unusedFetch = vi.fn();
+    expect(await webRuntime.checkForPwaUpdate(unusedFetch)).toBe(false);
+    expect(unusedFetch).not.toHaveBeenCalled();
+
+    const script = document.createElement("script");
+    script.type = "module";
+    script.src = "/assets/index-OLD111.js";
+    script.dataset.testEntryBundle = "true";
+    document.head.appendChild(script);
+
+    const sameFetch = vi.fn().mockResolvedValue(
+      new Response(
+        '<script type="module" crossorigin src="/assets/index-OLD111.js"></script>',
+        { status: 200 },
+      ),
+    );
+    expect(await webRuntime.checkForPwaUpdate(sameFetch)).toBe(false);
+
+    const updatedFetch = vi.fn().mockResolvedValue(
+      new Response(
+        '<script type="module" crossorigin src="/assets/index-NEW222.js"></script>',
+        { status: 200 },
+      ),
+    );
+    expect(await webRuntime.checkForPwaUpdate(updatedFetch)).toBe(true);
+    expect(updatedFetch).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/\?_okhub_v=\d+$/),
+      expect.objectContaining({ cache: "no-store" }),
+    );
+  });
+
+  it("hardRefreshPwa clears okhub shell caches, wakes waiting SW, and reloads", async () => {
+    const deleted: string[] = [];
+    const originalCaches = globalThis.caches;
+    Object.defineProperty(globalThis, "caches", {
+      configurable: true,
+      value: {
+        keys: vi
+          .fn()
+          .mockResolvedValue(["okhub-pwa-shell-v1", "okhub-pwa-shell-v2", "other-cache"]),
+        delete: vi.fn().mockImplementation(async (key: string) => {
+          deleted.push(key);
+          return true;
+        }),
+      },
+    });
+
+    const postMessage = vi.fn();
+    const update = vi.fn().mockResolvedValue(undefined);
+    const originalSw = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        getRegistration: vi.fn().mockResolvedValue({
+          waiting: { postMessage },
+          update,
+        }),
+      },
+    });
+
+    const reload = vi.fn();
+    try {
+      await webRuntime.hardRefreshPwa(reload);
+      expect(postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(deleted).toEqual(["okhub-pwa-shell-v1", "okhub-pwa-shell-v2"]);
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(globalThis, "caches", {
+        configurable: true,
+        value: originalCaches,
+      });
+      if (originalSw) {
+        Object.defineProperty(navigator, "serviceWorker", originalSw);
+      } else {
+        delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+      }
+    }
+  });
+
+  it("shows update banner when focus detects a new bundle and triggers hardRefreshPwa on click", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(webRuntime, "checkForPwaUpdate").mockResolvedValue(true);
+    const hardRefreshSpy = vi
+      .spyOn(webRuntime, "hardRefreshPwa")
+      .mockResolvedValue(undefined);
+
+    renderWebPwaApp("#/home");
+    await screen.findByRole("banner", { name: "모바일 상단 바" });
+
+    fireEvent(window, new Event("focus"));
+
+    expect(await screen.findByText("새 버전이 있어요.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "업데이트" }));
+    expect(hardRefreshSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports pull-to-refresh from top or mobile top bar while ignoring scrolled content", async () => {
+    const hardRefreshSpy = vi
+      .spyOn(webRuntime, "hardRefreshPwa")
+      .mockResolvedValue(undefined);
+
+    renderWebPwaApp("#/home");
+    const topBar = await screen.findByRole("banner", { name: "모바일 상단 바" });
+    const main = screen.getByRole("main", { name: "OkHub" });
+
+    // When scrolled down inside main, pulling on main must not activate PTR.
+    main.scrollTop = 120;
+    fireEvent.touchStart(main, {
+      touches: [{ clientX: 120, clientY: 100 }],
+    });
+    fireEvent.touchMove(main, {
+      touches: [{ clientX: 120, clientY: 280 }],
+    });
+    expect(screen.queryByText("당겨서 새로고침")).not.toBeInTheDocument();
+    expect(screen.queryByText("놓으면 새로고침")).not.toBeInTheDocument();
+    fireEvent.touchEnd(main);
+    expect(hardRefreshSpy).not.toHaveBeenCalled();
+
+    // Even when main is scrolled down, pulling down from the top bar triggers PTR.
+    fireEvent.touchStart(topBar, {
+      touches: [{ clientX: 120, clientY: 20 }],
+    });
+    fireEvent.touchMove(topBar, {
+      touches: [{ clientX: 120, clientY: 80 }],
+    });
+    expect(screen.getByText("당겨서 새로고침")).toBeInTheDocument();
+
+    fireEvent.touchMove(topBar, {
+      touches: [{ clientX: 120, clientY: 180 }],
+    });
+    expect(screen.getByText("놓으면 새로고침")).toBeInTheDocument();
+
+    fireEvent.touchEnd(topBar);
+    await waitFor(() => {
+      expect(hardRefreshSpy).toHaveBeenCalledTimes(1);
+    });
   });
 });

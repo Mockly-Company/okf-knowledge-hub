@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   ChevronsUpDown,
   FolderGit2,
@@ -5,6 +6,7 @@ import {
   LayoutDashboard,
   Menu,
   MessageSquare,
+  RefreshCw,
   Settings,
   SquareKanban,
 } from "lucide-react";
@@ -13,7 +15,7 @@ import {
   GuardedNavLink as NavLink,
   useNavigationGuard,
 } from "@/features/navigation/NavigationGuard";
-import { IconButton } from "@/components/ui/button";
+import { Button, IconButton } from "@/components/ui/button";
 import { UnstyledButton } from "@/components/ui/unstyled-button";
 import {
   DropdownMenu,
@@ -25,6 +27,7 @@ import {
 import { useOptionalActiveProject } from "@/features/active-project/ActiveProjectProvider";
 import { useOptionalPersonalDashboard } from "@/features/dashboard/PersonalDashboardProvider";
 import { useOptionalDocuments } from "@/features/documents/DocumentsProvider";
+import { usePwaRuntime } from "@/features/pwa/PwaRuntimeContext";
 import { useOptionalRealtimeHub } from "@/features/realtime/RealtimeHubProvider";
 import { resolveWorkspaceDisplayTitle } from "@/features/realtime/workspaceAlias";
 import { useWorkspaceConnection } from "@/features/workspace-connection/WorkspaceConnectionProvider";
@@ -157,6 +160,216 @@ export function MobileTopBar({
         <span>{hubState === "connected" ? "실시간" : hubState === "connecting" ? "연결 중" : "대기"}</span>
       </span>
     </header>
+  );
+}
+
+const PULL_DEADZONE_PX = 10;
+const PULL_THRESHOLD_PX = 64;
+const PULL_MAX_PX = 108;
+
+function isTargetAtTop(target: EventTarget | null, boundary: HTMLElement): boolean {
+  if (!(target instanceof Element)) {
+    return true;
+  }
+  if (
+    target.closest(
+      '[role="dialog"], [role="listbox"], [role="menu"], input, textarea, select, [contenteditable="true"]',
+    )
+  ) {
+    return false;
+  }
+  // Pulling down directly from the mobile top bar always allows refresh even when scrolled down.
+  if (target.closest(".mobile-top-bar")) {
+    return true;
+  }
+  let node: HTMLElement | null = target as HTMLElement;
+  while (node && node !== boundary) {
+    if (node.scrollTop > 2) {
+      return false;
+    }
+    node = node.parentElement;
+  }
+  return boundary.scrollTop <= 2;
+}
+
+export function MobilePullToRefresh({
+  containerRef,
+}: {
+  containerRef: RefObject<HTMLDivElement | null>;
+}) {
+  const { isWebPwa, isRefreshing, applyUpdate } = usePwaRuntime();
+  const [pullDistance, setPullDistance] = useState(0);
+  const startRef = useRef<{ x: number; y: number } | null>(null);
+  const pullingRef = useRef(false);
+  const thresholdReachedRef = useRef(false);
+  const pullDistanceRef = useRef(0);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!isWebPwa || !container) {
+      return;
+    }
+
+    const reset = () => {
+      startRef.current = null;
+      pullingRef.current = false;
+      thresholdReachedRef.current = false;
+      pullDistanceRef.current = 0;
+      setPullDistance(0);
+    };
+
+    const onTouchStart = (event: TouchEvent) => {
+      if (isRefreshing || event.touches.length !== 1) {
+        reset();
+        return;
+      }
+      if (!isTargetAtTop(event.target, container)) {
+        reset();
+        return;
+      }
+      const touch = event.touches[0];
+      if (!touch) return;
+      startRef.current = { x: touch.clientX, y: touch.clientY };
+      pullingRef.current = false;
+      thresholdReachedRef.current = false;
+    };
+
+    const onTouchMove = (event: TouchEvent) => {
+      const start = startRef.current;
+      if (!start || isRefreshing || event.touches.length !== 1) {
+        return;
+      }
+      const touch = event.touches[0];
+      if (!touch) return;
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+
+      if (!pullingRef.current) {
+        if (dy < -4 || Math.abs(dx) > Math.abs(dy)) {
+          startRef.current = null;
+          return;
+        }
+        if (dy <= PULL_DEADZONE_PX) {
+          return;
+        }
+        if (!isTargetAtTop(event.target, container)) {
+          startRef.current = null;
+          return;
+        }
+        pullingRef.current = true;
+      }
+
+      if (dy <= PULL_DEADZONE_PX) {
+        pullDistanceRef.current = 0;
+        setPullDistance(0);
+        return;
+      }
+
+      if (event.cancelable) {
+        event.preventDefault();
+      }
+      const next = Math.min(PULL_MAX_PX, (dy - PULL_DEADZONE_PX) * 0.52);
+      pullDistanceRef.current = next;
+      setPullDistance(next);
+
+      if (next >= PULL_THRESHOLD_PX && !thresholdReachedRef.current) {
+        thresholdReachedRef.current = true;
+        try {
+          navigator.vibrate?.(10);
+        } catch {
+          // Optional haptic feedback.
+        }
+      } else if (next < PULL_THRESHOLD_PX && thresholdReachedRef.current) {
+        thresholdReachedRef.current = false;
+      }
+    };
+
+    const onTouchEnd = () => {
+      if (!pullingRef.current) {
+        startRef.current = null;
+        return;
+      }
+      const reached = pullDistanceRef.current >= PULL_THRESHOLD_PX;
+      reset();
+      if (reached) {
+        void applyUpdate();
+      }
+    };
+
+    container.addEventListener("touchstart", onTouchStart, { passive: true });
+    container.addEventListener("touchmove", onTouchMove, { passive: false });
+    container.addEventListener("touchend", onTouchEnd, { passive: true });
+    container.addEventListener("touchcancel", reset, { passive: true });
+    return () => {
+      container.removeEventListener("touchstart", onTouchStart);
+      container.removeEventListener("touchmove", onTouchMove);
+      container.removeEventListener("touchend", onTouchEnd);
+      container.removeEventListener("touchcancel", reset);
+    };
+  }, [applyUpdate, containerRef, isRefreshing, isWebPwa]);
+
+  const visible = isRefreshing || pullDistance > 4;
+  if (!isWebPwa || !visible) {
+    return null;
+  }
+
+  const ready = pullDistance >= PULL_THRESHOLD_PX;
+  const offset = isRefreshing ? 44 : Math.min(64, pullDistance * 0.72);
+  const rotation = Math.round((pullDistance / PULL_THRESHOLD_PX) * 180);
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={cn(
+        "mobile-ptr-indicator",
+        (ready || isRefreshing) && "mobile-ptr-indicator--ready",
+      )}
+      style={{ transform: `translate(-50%, ${offset}px)` }}
+    >
+      <RefreshCw
+        aria-hidden="true"
+        strokeWidth={1.75}
+        className={cn("size-4 shrink-0", isRefreshing && "animate-spin")}
+        style={isRefreshing ? undefined : { transform: `rotate(${rotation}deg)` }}
+      />
+      <span>
+        {isRefreshing
+          ? "새로고침 중…"
+          : ready
+            ? "놓으면 새로고침"
+            : "당겨서 새로고침"}
+      </span>
+    </div>
+  );
+}
+
+export function MobileUpdateBanner() {
+  const { isWebPwa, hasUpdate, isRefreshing, applyUpdate } = usePwaRuntime();
+  if (!isWebPwa || !hasUpdate) {
+    return null;
+  }
+  return (
+    <div className="mobile-update-banner" role="status" aria-live="polite">
+      <div className="flex min-w-0 items-center gap-[var(--space-2)]">
+        <RefreshCw
+          aria-hidden="true"
+          strokeWidth={1.75}
+          className="size-4 shrink-0 text-[var(--color-primary-text)]"
+        />
+        <span className="truncate">새 버전이 있어요.</span>
+      </div>
+      <Button
+        type="button"
+        variant="primary"
+        loading={isRefreshing}
+        disabled={isRefreshing}
+        className="h-7 shrink-0 px-2.5 text-[length:var(--font-meta-size)]"
+        onClick={() => void applyUpdate()}
+      >
+        업데이트
+      </Button>
+    </div>
   );
 }
 
